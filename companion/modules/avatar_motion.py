@@ -126,8 +126,13 @@ def _clip(prompt: str, first_frame: str) -> tuple[Optional[Path], str]:
             raw_video, _ = net_safety.fetch_bytes(video, max_bytes=200_000_000, timeout=120)
         except Exception as exc:
             return None, str(exc) or type(exc).__name__
-        target = Path(tempfile.mkdtemp(prefix="companion-motion-")) / "clip.mp4"
-        target.write_bytes(raw_video)
+        tmp_dir = Path(tempfile.mkdtemp(prefix="companion-motion-"))
+        target = tmp_dir / "clip.mp4"
+        try:
+            target.write_bytes(raw_video)
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
         return target, ""
     return Path(video), ""
 
@@ -175,11 +180,20 @@ def animate(avatar_id: str, states: Optional[list[str]] = None) -> dict[str, Any
         video, why = _clip(prompt, _first_frame(folder, state))
         if video is None:
             return state, None, why
-        file_clip(avatar_id, state, video)
+        temp_dir = (
+            video.parent
+            if video.parent.name.startswith("companion-motion-")
+            and Path(tempfile.gettempdir()).resolve() in video.parent.resolve().parents
+            else None
+        )
         try:
+            file_clip(avatar_id, state, video)
             return state, loop_from(video), ""
         except Exception as exc:
             return state, None, str(exc) or type(exc).__name__
+        finally:
+            if temp_dir is not None:
+                shutil.rmtree(temp_dir, ignore_errors=True)
 
     with ThreadPoolExecutor(len(states)) as pool:
         results = list(pool.map(one, states))

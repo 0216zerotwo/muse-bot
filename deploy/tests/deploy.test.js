@@ -223,6 +223,12 @@ test("check-bundle accepts clean v2.0 bundle and rejects secrets, DBs, homes, or
     "musebot-server-v2.0.0/state.db",
     "musebot-server-v2.0.0/state.db-wal",
     "musebot-server-v2.0.0/state.db-shm",
+    "musebot-server-v2.0.0/knowledge.db",
+    "musebot-server-v2.0.0/knowledge.db-wal",
+    "musebot-server-v2.0.0/knowledge.db-shm",
+    "musebot-server-v2.0.0/bookmarks.db",
+    "musebot-server-v2.0.0/bookmarks.db-wal",
+    "musebot-server-v2.0.0/bookmarks.db-shm",
     "musebot-server-v2.0.0/projects.db",
     "musebot-server-v2.0.0/signing/companion.jks",
     "musebot-server-v2.0.0/signing/keystore-password.txt",
@@ -239,6 +245,8 @@ test("check-bundle accepts clean v2.0 bundle and rejects secrets, DBs, homes, or
   for (const leakyEntry of [
     "musebot-server-v2.0.0/companion/.env.production",
     "musebot-server-v2.0.0/muse.db-wal",
+    "musebot-server-v2.0.0/knowledge.db",
+    "musebot-server-v2.0.0/bookmarks.db-wal",
     "musebot-server-v2.0.0/muse-home/auth.json",
   ]) {
     const leakyDir = makeTempDir("musebot-leaky-");
@@ -308,6 +316,10 @@ test("Dockerfile, VPS shell scripts, and host companion-pair.py enforce v2.0 inv
   assert.match(installSh, /docker-compose\.yml\.prev/);
   assert.match(installSh, /plugins\/companion\.prev/);
   assert.match(installSh, /chmod 600 "\$DATA\/muse\.db"/);
+  assert.match(installSh, /"\$DATA\/knowledge\.db"/);
+  assert.match(installSh, /"\$DATA\/bookmarks\.db"/);
+  assert.match(installSh, /"\$DATA\/knowledge\.db-wal"/);
+  assert.match(installSh, /"\$DATA\/bookmarks\.db-wal"/);
   assert.match(installSh, /boot_code=.*"200".*"401"/s);
   assert.match(installSh, /chmod 700 "\$DATA"/);
   assert.match(installSh, /chmod 600 "\$secret_file"/);
@@ -450,9 +462,9 @@ test("Shell syntax, --help flags, and end-to-end v2.0 pack.sh (clean & --with-da
       "-c",
       [
         "import sqlite3, sys",
-        "for idx, tag in ((1, 'muse-wal'), (2, 'state-ro')):",
+        "for idx, tag in ((1, 'muse-wal'), (2, 'state-ro'), (3, 'kb-wal'), (4, 'bm-wal')):",
         "    c = sqlite3.connect(sys.argv[idx])",
-        "    if idx == 1:",
+        "    if idx in (1, 3, 4):",
         "        c.execute('PRAGMA journal_mode=WAL')",
         "    c.execute('CREATE TABLE t (v TEXT)')",
         "    c.execute('INSERT INTO t VALUES (?)', (tag,))",
@@ -461,6 +473,8 @@ test("Shell syntax, --help flags, and end-to-end v2.0 pack.sh (clean & --with-da
       ].join("\n"),
       path.join(fakeHome, "muse.db"),
       path.join(fakeHome, "state.db"),
+      path.join(fakeHome, "knowledge.db"),
+      path.join(fakeHome, "bookmarks.db"),
     ],
     { encoding: "utf8" }
   );
@@ -506,8 +520,10 @@ test("Shell syntax, --help flags, and end-to-end v2.0 pack.sh (clean & --with-da
   assert.equal(fs.existsSync(path.join(dataOut, "companion", "mcp")), false);
   assert.equal(fs.existsSync(path.join(dataOut, "muse.db")), true);
   assert.equal(fs.existsSync(path.join(dataOut, "state.db")), true);
+  assert.equal(fs.existsSync(path.join(dataOut, "knowledge.db")), true);
+  assert.equal(fs.existsSync(path.join(dataOut, "bookmarks.db")), true);
 
-  // Verify BOTH backed-up SQLite databases are readable and intact
+  // Verify ALL backed-up SQLite databases are readable and intact
   const dbCheck = childProcess.spawnSync(
     py,
     [
@@ -515,13 +531,15 @@ test("Shell syntax, --help flags, and end-to-end v2.0 pack.sh (clean & --with-da
       "-c",
       [
         "import sqlite3, sys",
-        "for idx, expected in ((1, 'muse-wal'), (2, 'state-ro')):",
+        "for idx, expected in ((1, 'muse-wal'), (2, 'state-ro'), (3, 'kb-wal'), (4, 'bm-wal')):",
         "    c = sqlite3.connect(sys.argv[idx])",
         "    assert c.execute('SELECT v FROM t').fetchone() == (expected,)",
         "    c.close()",
       ].join("\n"),
       path.join(dataOut, "muse.db"),
       path.join(dataOut, "state.db"),
+      path.join(dataOut, "knowledge.db"),
+      path.join(dataOut, "bookmarks.db"),
     ],
     { encoding: "utf8" }
   );

@@ -37,6 +37,8 @@ var FORBIDDEN_BASENAMES = [
   "vapid_private.pem",
   "muse.db",
   "state.db",
+  "knowledge.db",
+  "bookmarks.db",
   "projects.db",
   "keystore-password.txt"
 ];
@@ -193,7 +195,7 @@ function isForbiddenBundlePath(relPath) {
   if (relPath.slice(-1) === "/") return false;
   var base = path.posix.basename(relPath).toLowerCase();
   if (FORBIDDEN_BASENAMES.indexOf(base) !== -1) return true;
-  if (/^(?:muse|state|projects)\.db(?:[-.].*)?$/i.test(base)) return true;
+  if (/^(?:muse|state|projects|knowledge|bookmarks)\.db(?:[-.].*)?$/i.test(base)) return true;
   if (/^\.env(?:\.(?!example$)|[-_]).*$/i.test(base)) return true;
   if (/\.(?:jks|keystore|p12|pfx)$/i.test(base)) return true;
   return false;

@@ -101,15 +101,28 @@ def _prompt(instructions: str) -> str:
 
 
 def _sync_job(data: dict[str, Any]) -> None:
-    from muse.cron.jobs import create_job, remove_job
+    from muse.cron.jobs import create_job, get_job, update_job
 
-    if data.get("job_id"):
-        remove_job(data["job_id"])
-        data["job_id"] = None
+    hour, minute = (int(x) for x in data["time"].split(":"))
+    schedule = f"{minute} {hour} * * *"
+    prompt = _prompt(data["instructions"])
+    existing = get_job(data["job_id"]) if data.get("job_id") else None
+    if existing is not None:
+        update_job(
+            existing["id"],
+            {
+                "name": JOB_NAME,
+                "schedule": schedule,
+                "prompt": prompt,
+                "enabled_toolsets": _TOOLSETS,
+                "enabled": bool(data["daily"]),
+            },
+        )
+        return
+    data["job_id"] = None
     if not data["daily"] or not read_companion_state().get("chat_id"):
         return
-    hour, minute = (int(x) for x in data["time"].split(":"))
-    job = create_job(prompt=_prompt(data["instructions"]), schedule=f"{minute} {hour} * * *", name=JOB_NAME,
+    job = create_job(prompt=prompt, schedule=schedule, name=JOB_NAME,
                      deliver="local", failure_deliver="local", enabled_toolsets=_TOOLSETS)
     data["job_id"] = job.get("id") if isinstance(job, dict) else None
 
@@ -156,11 +169,11 @@ def update(changes: dict[str, Any]) -> dict[str, Any]:
 
 def write_now() -> dict[str, Any]:
     """Run it now (the daily run, or a one-off when the daily one is off)."""
-    from muse.cron.jobs import create_job, trigger_job
+    from muse.cron.jobs import create_job, get_job, trigger_job
 
     with _LOCK:
         data = _read()
-        if data.get("job_id"):
+        if data.get("job_id") and data.get("daily") and get_job(data["job_id"]) is not None:
             trigger_job(data["job_id"])
         else:
             from datetime import datetime, timedelta

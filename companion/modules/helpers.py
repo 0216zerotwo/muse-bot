@@ -385,7 +385,7 @@ def model_override(helper: dict[str, Any]) -> Optional[dict[str, Any]]:
             "request_overrides": {}, "capabilities": {}}
 
 
-def delete(store: Any, helper_id: str) -> None:
+def delete(store: Any, helper_id: str) -> list[str]:
     with _LOCK:
         rows = _read()
         row = next((h for h in rows if h["id"] == helper_id), None)
@@ -396,14 +396,19 @@ def delete(store: Any, helper_id: str) -> None:
         # A group left with nobody in it goes too (one member stays: the user can add more).
         emptied = [g for g in groups if not g["members"]]
         _write_groups([g for g in groups if g["members"]])
+    deleted_chats: list[str] = []
     for group in emptied:
-        store.delete(group["chat_id"])
+        if group.get("chat_id"):
+            store.delete(group["chat_id"])
+            deleted_chats.append(group["chat_id"])
     if row and row.get("chat_id"):
         from .triggers import remove_owned
 
         remove_owned(helper_id)
         _drop_jobs(row["chat_id"])
         store.delete(row["chat_id"])
+        deleted_chats.append(row["chat_id"])
+    return deleted_chats
 
 
 def _drop_jobs(chat_id: str) -> None:
@@ -543,13 +548,15 @@ def update_group(store: Any, group_id: str, name: Optional[str] = None, members:
         _write_groups(groups)
 
 
-def delete_group(store: Any, group_id: str) -> None:
+def delete_group(store: Any, group_id: str) -> list[str]:
     with _LOCK:
         groups = _groups()
         group = next((g for g in groups if g["id"] == group_id), None)
         _write_groups([g for g in groups if g["id"] != group_id])
-    if group:
+    if group and group.get("chat_id"):
         store.delete(group["chat_id"])
+        return [group["chat_id"]]
+    return []
 
 
 # ── the 帮手 page ─────────────────────────────────────────────────────────────────────────────────
