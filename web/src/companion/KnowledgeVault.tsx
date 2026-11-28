@@ -6,10 +6,13 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  ExternalLink,
   FolderOpen,
+  Globe,
   Loader2,
   MessageSquareQuote,
   Pencil,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -22,6 +25,7 @@ import { useClient } from "@/providers/ClientProvider";
 import {
   deleteKnowledgeDocument,
   fetchKnowledge,
+  ingestKnowledgeUrl,
   readKnowledgeDocument,
   updateKnowledgeDocument,
   uploadKnowledgeFile,
@@ -90,7 +94,37 @@ export function splitHighlightedText(text: string, matches: [number, number][] =
   return segments;
 }
 
+/** Validate and normalize an external http(s) URL so unsafe schemes are never rendered or fetched. */
+export function safeExternalHttpUrl(raw?: string | null): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function isWebDocument(doc: Pick<KnowledgeDocument, "origin">): boolean {
+  return doc.origin === "url" || doc.origin === "web";
+}
+
+function formatSourceLinkLabel(href: string): string {
+  try {
+    const parsed = new URL(href);
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    const combined = `${parsed.host}${path}`;
+    return combined.length > 48 ? `${combined.slice(0, 45)}…` : combined;
+  } catch {
+    return href;
+  }
+}
+
 function originLabel(origin: string): string {
+  if (origin === "url" || origin === "web") return "网页抓取";
   if (origin === "creation" || origin.startsWith("creation:")) return "作品导入";
   if (origin === "local") return "本地导入";
   return "手动上传";
@@ -126,6 +160,11 @@ export function KnowledgeVault({
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+
+  const [urlInput, setUrlInput] = useState("");
+  const [urlTitle, setUrlTitle] = useState("");
+  const [ingestingUrl, setIngestingUrl] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -223,6 +262,22 @@ export function KnowledgeVault({
     return payload.stats.doc_count;
   }, [payload]);
 
+  const applyListUpdate = useCallback(
+    (result: KnowledgePayload, addedCollection?: string) => {
+      const hasQuery = Boolean(query.trim());
+      const collectionMismatch =
+        Boolean(collection) &&
+        ((Boolean(addedCollection) && addedCollection !== collection) ||
+          result.documents.some((doc) => doc.collection !== collection));
+      if (hasQuery || collectionMismatch) {
+        runFetch(query, collection);
+      } else {
+        setPayload(result);
+      }
+    },
+    [collection, query, runFetch],
+  );
+
   const handleFilesUpload = useCallback(
     async (fileList: FileList | File[]) => {
       const files = Array.from(fileList);
@@ -240,14 +295,12 @@ export function KnowledgeVault({
               ? `正在上传并切分索引 (${i + 1}/${files.length})：${file.name}…`
               : `正在上传并切分索引：${file.name}…`,
           );
-          const result = await uploadKnowledgeFile(token, file, { collection: targetCol });
+          const result = await uploadKnowledgeFile(token, file, {
+            collection: targetCol,
+            listCollection: collection || undefined,
+          });
           const { added } = result;
-          // Refresh filtered view if a different collection filter is active.
-          if (collection && added.collection !== collection) {
-            runFetch(query, collection);
-          } else {
-            setPayload(result);
-          }
+          applyListUpdate(result, added.collection);
           lastSummary = added.deduplicated
             ? `已存在相同内容，已更新「${added.title}」`
             : `已导入「${added.title}」（${added.chunk_count} 个分块）`;
@@ -261,7 +314,71 @@ export function KnowledgeVault({
         if (fileInputRef.current) fileInputRef.current.value = "";
       }
     },
-    [collection, query, runFetch, token, uploadCollection, uploading],
+    [applyListUpdate, collection, token, uploadCollection, uploading],
+  );
+
+  const handleUrlIngest = useCallback(
+    async (event: FormEvent) => {
+      event.preventDefault();
+      if (ingestingUrl) return;
+      const safeUrl = safeExternalHttpUrl(urlInput);
+      if (!safeUrl) {
+        setUploadStatus(null);
+        setUploadError("请输入以 http:// 或 https:// 开头的有效网页链接");
+        return;
+      }
+      setIngestingUrl(true);
+      setUploadError(null);
+      setUploadStatus(`正在抓取并解析网页：${formatSourceLinkLabel(safeUrl)}…`);
+      const targetCol = uploadCollection.trim() || collection || undefined;
+      try {
+        const result = await ingestKnowledgeUrl(client, safeUrl, {
+          title: urlTitle.trim() || undefined,
+          collection: targetCol,
+          replaceExisting: true,
+          listCollection: collection || undefined,
+        });
+        applyListUpdate(result, result.added.collection);
+        setUrlInput("");
+        setUrlTitle("");
+        setUploadStatus(`已抓取「${result.added.title}」（${result.added.chunk_count} 个分块）`);
+      } catch (err: unknown) {
+        setUploadStatus(null);
+        setUploadError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIngestingUrl(false);
+      }
+    },
+    [applyListUpdate, client, collection, ingestingUrl, uploadCollection, urlInput, urlTitle],
+  );
+
+  const handleRefreshWebDoc = useCallback(
+    async (doc: KnowledgeDocument) => {
+      const safeUrl = safeExternalHttpUrl(doc.source_ref);
+      if (!safeUrl || refreshingId) return;
+      setRefreshingId(doc.id);
+      setUploadError(null);
+      setUploadStatus(`正在重新抓取「${doc.title}」…`);
+      try {
+        const result = await ingestKnowledgeUrl(client, safeUrl, {
+          title: doc.title,
+          collection: doc.collection,
+          replaceExisting: true,
+          listCollection: collection || undefined,
+        });
+        applyListUpdate(result, result.added.collection);
+        setUploadStatus(`已同步最新网页内容：「${result.added.title}」（${result.added.chunk_count} 个分块）`);
+        if (readerDoc?.id === doc.id) {
+          void openDocumentReader(result.added);
+        }
+      } catch (err: unknown) {
+        setUploadStatus(null);
+        setUploadError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setRefreshingId(null);
+      }
+    },
+    [applyListUpdate, client, collection, openDocumentReader, readerDoc?.id, refreshingId],
   );
 
   const handleDrop = useCallback(
@@ -300,7 +417,7 @@ export function KnowledgeVault({
         { title: editTitle.trim(), collection: editCollection.trim() },
         collection || undefined,
       );
-      setPayload(next);
+      applyListUpdate(next);
       setEditingId(null);
     } catch (err: unknown) {
       setEditError(err instanceof Error ? err.message : String(err));
@@ -315,7 +432,7 @@ export function KnowledgeVault({
     setError(null);
     try {
       const next = await deleteKnowledgeDocument(client, docId, collection || undefined);
-      setPayload(next);
+      applyListUpdate(next);
       setConfirmDeleteId(null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -497,9 +614,60 @@ export function KnowledgeVault({
             : "支持拖拽或点击上传 Markdown、PDF、Word、Excel、PPT、HTML 及常见代码文本（单文件上限 20 MB）"}
         </p>
 
+        {/* Paste Web URL Ingest Row */}
+        <form
+          onSubmit={(e) => void handleUrlIngest(e)}
+          noValidate
+          data-testid="knowledge-url-form"
+          className="flex flex-col gap-2 border-t pt-2.5"
+          style={{ borderColor: "var(--c-border)" }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex min-w-[200px] flex-[2] items-center">
+              <Globe className="c-muted pointer-events-none absolute left-3 h-3.5 w-3.5" aria-hidden="true" />
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => {
+                  setUrlInput(e.target.value);
+                  if (uploadError) setUploadError(null);
+                }}
+                disabled={ingestingUrl}
+                aria-label="粘贴网页链接入库"
+                placeholder="粘贴网页链接 https://… 一键抓取入库"
+                className="min-h-10 w-full rounded-full pl-8 pr-3 text-[13px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+                style={{ background: "var(--c-fill)" }}
+              />
+            </div>
+            <input
+              type="text"
+              value={urlTitle}
+              onChange={(e) => setUrlTitle(e.target.value)}
+              disabled={ingestingUrl}
+              aria-label="网页自定义标题"
+              placeholder="自定义标题（可选）"
+              className="min-h-10 min-w-[130px] flex-1 rounded-full px-3.5 text-[13px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+              style={{ background: "var(--c-fill)" }}
+            />
+            <button
+              type="submit"
+              disabled={ingestingUrl || !urlInput.trim()}
+              className="c-pressable inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold disabled:opacity-45"
+              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+            >
+              {ingestingUrl ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {ingestingUrl ? "抓取中…" : "抓取网页"}
+            </button>
+          </div>
+        </form>
+
         {uploadStatus && (
           <div className="flex items-center gap-2 rounded-xl px-3 py-2 text-[12.5px]" style={{ background: "var(--c-fill)" }} role="status">
-            {uploading ? (
+            {uploading || ingestingUrl || refreshingId !== null ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
               <Check className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-online)" }} aria-hidden="true" />
@@ -663,81 +831,131 @@ export function KnowledgeVault({
                     </form>
                   ) : (
                     <div className="flex items-start gap-3">
-                      <button
-                        type="button"
-                        onClick={() => void openDocumentReader(doc)}
-                        aria-label={`阅读「${doc.title}」全部章节分块`}
-                        className="c-pressable flex min-w-0 flex-1 items-start gap-3 rounded-xl text-left"
-                      >
-                        <span
-                          className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl font-mono text-[10px] font-bold"
-                          style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
-                          aria-hidden="true"
-                        >
-                          {fileBadge(doc.filename)}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-[14.5px] font-medium">{doc.title}</span>
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                              style={{ background: "var(--c-fill)", color: "var(--c-text-muted)" }}
-                            >
-                              {doc.collection}
-                            </span>
-                          </div>
-                          <p className="c-muted mt-0.5 truncate text-[12px]">
-                            {doc.filename} · {doc.chunk_count} 分块 · {fileSize(doc.size_bytes)} · {originLabel(doc.origin)} ·{" "}
-                            {dayLabel(Math.round(doc.updated_at * 1000))}
-                          </p>
-                        </div>
-                      </button>
+                      {(() => {
+                        const webDoc = isWebDocument(doc);
+                        const sourceUrl = webDoc ? safeExternalHttpUrl(doc.source_ref) : null;
+                        const isRefreshing = refreshingId === doc.id;
+                        return (
+                          <>
+                            <div className="min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={() => void openDocumentReader(doc)}
+                                aria-label={`阅读「${doc.title}」全部章节分块`}
+                                className="c-pressable flex w-full min-w-0 items-start gap-3 rounded-xl text-left"
+                              >
+                                <span
+                                  className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl font-mono text-[10px] font-bold"
+                                  style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                                  aria-hidden="true"
+                                >
+                                  {webDoc ? <Globe className="h-4 w-4" /> : fileBadge(doc.filename)}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-[14.5px] font-medium">{doc.title}</span>
+                                    <span
+                                      className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                      style={{ background: "var(--c-fill)", color: "var(--c-text-muted)" }}
+                                    >
+                                      {doc.collection}
+                                    </span>
+                                    {webDoc && (
+                                      <span
+                                        data-testid="knowledge-web-badge"
+                                        className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                        style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                                      >
+                                        <Globe className="h-3 w-3" aria-hidden="true" />
+                                        网页抓取
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="c-muted mt-0.5 truncate text-[12px]">
+                                    {doc.filename} · {doc.chunk_count} 分块 · {fileSize(doc.size_bytes)} · {originLabel(doc.origin)} ·{" "}
+                                    {dayLabel(Math.round(doc.updated_at * 1000))}
+                                  </p>
+                                </div>
+                              </button>
+                              {sourceUrl && (
+                                <div className="mt-1 flex items-center gap-2 pl-[52px]">
+                                  <a
+                                    href={sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex max-w-full items-center gap-1 truncate text-[12px] hover:underline"
+                                    style={{ color: "var(--c-primary)" }}
+                                  >
+                                    <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span className="truncate">{formatSourceLinkLabel(sourceUrl)}</span>
+                                  </a>
+                                </div>
+                              )}
+                            </div>
 
-                      {isConfirmingDelete ? (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="c-pressable min-h-8 rounded-full px-2.5 text-[12px]"
-                            style={{ background: "var(--c-fill)" }}
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isDeleting}
-                            onClick={() => void handleDelete(doc.id)}
-                            className="min-h-8 rounded-full px-3 text-[12px] font-semibold text-white disabled:opacity-50"
-                            style={{ background: "var(--c-danger-fill)" }}
-                          >
-                            {isDeleting ? "删除中…" : "确认删除"}
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(doc)}
-                            aria-label={`编辑「${doc.title}」`}
-                            title="编辑标题与分组"
-                            className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:text-om-fg"
-                          >
-                            <Pencil className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmDeleteId(doc.id);
-                              setEditingId(null);
-                            }}
-                            aria-label={`删除「${doc.title}」`}
-                            title="删除文档"
-                            className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:c-danger"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
+                            {isConfirmingDelete ? (
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="c-pressable min-h-8 rounded-full px-2.5 text-[12px]"
+                                  style={{ background: "var(--c-fill)" }}
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => void handleDelete(doc.id)}
+                                  className="min-h-8 rounded-full px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+                                  style={{ background: "var(--c-danger-fill)" }}
+                                >
+                                  {isDeleting ? "删除中…" : "确认删除"}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex shrink-0 items-center gap-1">
+                                {sourceUrl && (
+                                  <button
+                                    type="button"
+                                    disabled={refreshingId !== null}
+                                    onClick={() => void handleRefreshWebDoc(doc)}
+                                    aria-label={`重新抓取「${doc.title}」`}
+                                    title="重新抓取同步最新网页内容"
+                                    className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:text-om-fg disabled:opacity-50"
+                                  >
+                                    <RefreshCw
+                                      className={`h-4 w-4 ${isRefreshing ? "animate-spin motion-reduce:animate-none" : ""}`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(doc)}
+                                  aria-label={`编辑「${doc.title}」`}
+                                  title="编辑标题与分组"
+                                  className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:text-om-fg"
+                                >
+                                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(doc.id);
+                                    setEditingId(null);
+                                  }}
+                                  aria-label={`删除「${doc.title}」`}
+                                  title="删除文档"
+                                  className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:c-danger"
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   )}
                 </li>
@@ -758,10 +976,50 @@ export function KnowledgeVault({
               <span className="rounded-full px-2 py-0.5 font-medium" style={{ background: "var(--c-fill)" }}>
                 {readerDoc.collection}
               </span>
+              {isWebDocument(readerDoc) && (
+                <span
+                  className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-medium"
+                  style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                >
+                  <Globe className="h-3 w-3" aria-hidden="true" />
+                  网页抓取
+                </span>
+              )}
               <span>{readerDoc.filename}</span>
               <span>· {readerDetail?.chunks.length ?? readerDoc.chunk_count} 个分块</span>
               <span>· {fileSize(readerDoc.size_bytes)}</span>
             </div>
+            {isWebDocument(readerDoc) && (() => {
+              const readerSourceUrl = safeExternalHttpUrl(readerDetail?.document.source_ref ?? readerDoc.source_ref);
+              if (!readerSourceUrl) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={readerSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="c-pressable inline-flex min-h-8 max-w-full items-center gap-1 rounded-full px-3 text-[12px] font-medium"
+                    style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">查看原文</span>
+                  </a>
+                  <button
+                    type="button"
+                    disabled={refreshingId !== null}
+                    onClick={() => void handleRefreshWebDoc(readerDoc)}
+                    className="c-pressable inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium disabled:opacity-50"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${refreshingId === readerDoc.id ? "animate-spin motion-reduce:animate-none" : ""}`}
+                      aria-hidden="true"
+                    />
+                    {refreshingId === readerDoc.id ? "同步中…" : "重新抓取"}
+                  </button>
+                </div>
+              );
+            })()}
 
             {readerLoading ? (
               <div className="flex items-center justify-center gap-2 py-10 text-[13.5px] c-muted" role="status">

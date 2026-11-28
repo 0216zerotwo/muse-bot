@@ -73,6 +73,12 @@ function useModels(active: boolean) {
   const [data, setData] = useState<ModelsPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const reload = useCallback(() => {
+    setError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -84,7 +90,7 @@ function useModels(active: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [active, token]);
+  }, [active, token, reloadTick]);
 
   const run = useCallback(async (task: () => Promise<ModelsPayload>) => {
     setBusy(true);
@@ -109,7 +115,7 @@ function useModels(active: boolean) {
     }),
     [client, run, token],
   );
-  return { data, busy, error, setError, save, check, remove, checkPrice, setData };
+  return { data, busy, error, setError, save, check, remove, checkPrice, setData, reload };
 }
 
 function StatusDot({ health }: { health: ModelsPayload["health"][string] | undefined }) {
@@ -117,8 +123,23 @@ function StatusDot({ health }: { health: ModelsPayload["health"][string] | undef
   return <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} aria-hidden="true" />;
 }
 
-function Errors({ error }: { error: string | null }) {
+function Errors({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
+  if (onRetry) {
+    return (
+      <div className="c-card flex items-center gap-2.5 rounded-2xl px-4 py-3" role="alert">
+        <span className="c-danger min-w-0 flex-1 text-[13px]">{error}</span>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+          style={{ background: "var(--c-fill)" }}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
   return (
     <p className="c-danger px-3.5 text-[13px]" role="alert">
       {error}
@@ -254,12 +275,12 @@ function MediaList({
  * models from a company's catalog.
  */
 export function ModelPanel({ active, onOpenModel }: { active: boolean; onOpenModel: (name: string) => void }) {
-  const { data, busy, error, setError, save, check, remove, checkPrice, setData } = useModels(active);
+  const { data, busy, error, setError, save, check, remove, checkPrice, setData, reload } = useModels(active);
   const vendors = useVendors(active);
   const [kind, setKind] = useState<ModelKind>("text");
   const [sheet, setSheet] = useState<"fallbacks" | "add" | null>(null);
 
-  if (!data) return error ? <Errors error={error} /> : <SkeletonRows rows={4} label="正在读取模型" />;
+  if (!data) return error ? <Errors error={error} onRetry={reload} /> : <SkeletonRows rows={4} label="正在读取模型" />;
   const settings = data.settings;
   const names = data.presets.map((preset) => preset.name);
   const enough = names.length >= 2;

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
 export type ArtifactType = "html" | "svg" | "mermaid" | "markdown" | "code";
 
@@ -9,6 +9,8 @@ export interface ArtifactItem {
   language: string;
   code: string;
   initialTab?: "preview" | "source";
+  /** Linked 创意 id when opened from 资源库 or previously saved in this session. */
+  creationId?: string | null;
 }
 
 export interface OpenArtifactInput {
@@ -18,6 +20,8 @@ export interface OpenArtifactInput {
   language?: string;
   code: string;
   initialTab?: "preview" | "source";
+  /** Existing 创意 id for in-place updates and version history. */
+  creationId?: string | null;
 }
 
 export interface ArtifactContextValue {
@@ -25,6 +29,8 @@ export interface ArtifactContextValue {
   openArtifact: (input: OpenArtifactInput) => void;
   closeArtifact: () => void;
   refineArtifact: (artifact: ArtifactItem, editedCode?: string) => void;
+  /** Remember the saved 创意 id for an artifact so reopening it keeps in-place updates. */
+  rememberSavedCreation: (artifact: Pick<ArtifactItem, "id" | "type" | "language" | "title">, creationId: string) => void;
 }
 
 const PREVIEWABLE_LANGUAGES = new Set(["html", "htm", "svg", "mermaid", "mmd", "md", "markdown", "mdx"]);
@@ -99,6 +105,10 @@ export function useArtifact(): ArtifactContextValue | null {
 
 let artifactSeq = 0;
 
+function artifactLookupKey(item: Pick<ArtifactItem, "type" | "language" | "title">): string {
+  return `${item.type}|${item.language.toLowerCase()}|${item.title.trim()}`;
+}
+
 export function ArtifactProvider({
   onRefine,
   children,
@@ -108,12 +118,34 @@ export function ArtifactProvider({
   children: ReactNode;
 }) {
   const [artifact, setArtifact] = useState<ArtifactItem | null>(null);
+  const savedCreationsRef = useRef<Map<string, string>>(new Map());
+
+  const rememberSavedCreation = useCallback(
+    (item: Pick<ArtifactItem, "id" | "type" | "language" | "title">, creationId: string) => {
+      const cleanId = creationId.trim();
+      if (!cleanId) return;
+      savedCreationsRef.current.set(item.id, cleanId);
+      savedCreationsRef.current.set(artifactLookupKey(item), cleanId);
+      setArtifact((prev) => (prev && prev.id === item.id ? { ...prev, creationId: cleanId } : prev));
+    },
+    [],
+  );
 
   const openArtifact = useCallback((input: OpenArtifactInput) => {
     const type = input.type ?? inferArtifactType(input.language);
     const language = (input.language ?? "").trim() || (type === "code" ? "text" : type);
     const title = input.title?.trim() || inferArtifactTitle(input.code, type, language);
     const id = input.id?.trim() || `artifact-${++artifactSeq}`;
+    const explicitCreationId = input.creationId?.trim() || null;
+    const rememberedCreationId =
+      explicitCreationId ??
+      (input.id?.trim() ? savedCreationsRef.current.get(input.id.trim()) : undefined) ??
+      savedCreationsRef.current.get(artifactLookupKey({ type, language, title })) ??
+      null;
+    if (explicitCreationId) {
+      savedCreationsRef.current.set(id, explicitCreationId);
+      savedCreationsRef.current.set(artifactLookupKey({ type, language, title }), explicitCreationId);
+    }
     setArtifact({
       id,
       title,
@@ -121,6 +153,7 @@ export function ArtifactProvider({
       language,
       code: input.code,
       initialTab: input.initialTab ?? (type === "code" ? "source" : "preview"),
+      creationId: rememberedCreationId,
     });
   }, []);
 
@@ -143,8 +176,8 @@ export function ArtifactProvider({
   );
 
   const value = useMemo<ArtifactContextValue>(
-    () => ({ artifact, openArtifact, closeArtifact, refineArtifact }),
-    [artifact, openArtifact, closeArtifact, refineArtifact],
+    () => ({ artifact, openArtifact, closeArtifact, refineArtifact, rememberSavedCreation }),
+    [artifact, openArtifact, closeArtifact, refineArtifact, rememberSavedCreation],
   );
 
   return <ArtifactContext.Provider value={value}>{children}</ArtifactContext.Provider>;

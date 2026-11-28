@@ -157,6 +157,7 @@ export interface GoalChanges {
   due?: string | null;
   category?: GoalCategory | null;
   add_step?: string;
+  remove_step?: number;
   step?: number;
   status?: GoalStep["status"];
 }
@@ -191,6 +192,13 @@ export async function changeGoal(
 }
 
 /** 自动触发: something the companion does when it happens (see the server's modules/triggers). */
+export interface TriggerLastRun {
+  status?: string | null;
+  at?: number | null;
+  error?: string | null;
+  summary?: string | null;
+}
+
 export interface Trigger {
   id: string;
   kind: "webhook" | "page" | "email" | "calendar";
@@ -206,6 +214,20 @@ export interface Trigger {
   /** Set up in a helper's chat: that helper's (it runs there); its id and name. */
   owner?: string | null;
   owner_name?: string;
+  /** Underlying scheduler job id and latest run summary (optional for older servers). */
+  job_id?: string | null;
+  last_run?: TriggerLastRun | null;
+}
+
+export interface TriggerTestResult {
+  ok: boolean;
+  message: string;
+  preview?: string | null;
+}
+
+export interface TestTriggerPayload {
+  triggers: Trigger[];
+  test_result?: TriggerTestResult;
 }
 
 export async function fetchTriggers(token: string): Promise<Trigger[]> {
@@ -225,6 +247,14 @@ export async function changeTrigger(
 ): Promise<Trigger[]> {
   const body = await client.requestMutation<{ triggers: Trigger[] }>("companion.triggers.change", { id, action });
   return body.triggers;
+}
+
+/** Run a dry-run/connectivity test on one trigger and return live feedback + refreshed trigger list. */
+export function testTrigger(
+  client: NanobotClient,
+  id: string,
+): Promise<TestTriggerPayload> {
+  return client.requestMutation<TestTriggerPayload>("companion.triggers.change", { id, action: "test" }, 45_000);
 }
 
 export type ApprovalScope = "once" | "24h" | "always";
@@ -723,6 +753,8 @@ export interface Creation {
   prompt: string | null;
   size: number;
   created_at: string;
+  updated_at?: string | null;
+  version_count?: number;
   url: string | null;
 }
 
@@ -796,6 +828,70 @@ export function saveCreationArtifact(
     content: input.content,
     format: input.format ?? "md",
     ...(input.prompt ? { prompt: input.prompt } : {}),
+  });
+}
+
+export interface CreationVersionSummary {
+  version_id: string;
+  saved_at: string;
+  size: number;
+  title: string;
+}
+
+export interface CreationVersionsPayload {
+  id: string;
+  title: string;
+  updated_at: string | null;
+  current_content: string;
+  versions: CreationVersionSummary[];
+}
+
+export interface CreationVersionReadPayload {
+  id: string;
+  version_id: string;
+  saved_at: string;
+  title: string;
+  content: string;
+  current_content: string;
+}
+
+export interface CreationVersionRestorePayload extends CreationsPayload {
+  restored_id: string;
+  content: string;
+  versions: CreationVersionSummary[];
+}
+
+export function listCreationVersions(
+  client: NanobotClient,
+  id: string,
+): Promise<CreationVersionsPayload> {
+  return client.requestMutation<CreationVersionsPayload>("companion.creations.versions", {
+    id,
+    action: "list",
+  });
+}
+
+export function readCreationVersion(
+  client: NanobotClient,
+  id: string,
+  versionId: string,
+): Promise<CreationVersionReadPayload> {
+  return client.requestMutation<CreationVersionReadPayload>("companion.creations.versions", {
+    id,
+    action: "read",
+    version_id: versionId,
+  });
+}
+
+export function restoreCreationVersion(
+  client: NanobotClient,
+  id: string,
+  versionId: string,
+): Promise<CreationVersionRestorePayload> {
+  return client.requestMutation<CreationVersionRestorePayload>("companion.creations.versions", {
+    id,
+    action: "restore",
+    version_id: versionId,
   });
 }
 
@@ -1509,6 +1605,8 @@ export interface KnowledgeDocument {
   chunk_count: number;
   content_sha256: string;
   origin: string;
+  /** Original source reference (e.g. URL for web-ingested docs or creation id). */
+  source_ref?: string;
   /** Unix epoch seconds (float). */
   created_at: number;
   /** Unix epoch seconds (float). */
@@ -1582,13 +1680,14 @@ export async function fetchKnowledge(
 export async function uploadKnowledgeFile(
   token: string,
   file: File,
-  options: { collection?: string; title?: string; signal?: AbortSignal } = {},
+  options: { collection?: string; title?: string; listCollection?: string; signal?: AbortSignal } = {},
 ): Promise<KnowledgePayload & { added: KnowledgeDocument }> {
   const form = new FormData();
   form.append("file", file, file.name);
   form.append("filename", file.name);
   if (options.collection?.trim()) form.append("collection", options.collection.trim());
   if (options.title?.trim()) form.append("title", options.title.trim());
+  if (options.listCollection?.trim()) form.append("list_collection", options.listCollection.trim());
 
   const res = await fetchWithTimeout(
     "/api/webui/companion/knowledge/upload",
@@ -1667,6 +1766,25 @@ export function importCreationToKnowledge(
   });
 }
 
+export function ingestKnowledgeUrl(
+  client: NanobotClient,
+  url: string,
+  options: { title?: string; collection?: string; replaceExisting?: boolean; listCollection?: string } = {},
+): Promise<KnowledgePayload & { added: KnowledgeDocument }> {
+  return client.requestMutation<KnowledgePayload & { added: KnowledgeDocument }>(
+    "companion.knowledge.change",
+    {
+      action: "ingest_url",
+      url,
+      ...(options.title?.trim() ? { title: options.title.trim() } : {}),
+      ...(options.collection?.trim() ? { collection: options.collection.trim() } : {}),
+      replace_existing: options.replaceExisting ?? true,
+      ...(options.listCollection?.trim() ? { list_collection: options.listCollection.trim() } : {}),
+    },
+    45_000,
+  );
+}
+
 export function searchKnowledge(
   client: NanobotClient,
   query: string,
@@ -1681,4 +1799,104 @@ export function searchKnowledge(
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
     },
   );
+}
+
+/* ---------- 精选消息收藏夹: cross-session starred message bookmarks ---------- */
+
+export interface MessageBookmark {
+  id: string;
+  chat_id: string;
+  key: string;
+  chat_title: string;
+  turn_id: string;
+  role: "user" | "assistant";
+  text: string;
+  speaker: string;
+  note: string;
+  tags: string[];
+  message_at_ms: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+  chat_exists: boolean;
+}
+
+export interface BookmarksPayload {
+  bookmarks: MessageBookmark[];
+  tags: string[];
+  count: number;
+}
+
+export interface BookmarkTogglePayload extends BookmarksPayload {
+  bookmarked: boolean;
+  item: MessageBookmark | null;
+}
+
+export async function fetchBookmarks(
+  token: string,
+  options: { query?: string; chatId?: string; tag?: string; limit?: number; signal?: AbortSignal } = {},
+): Promise<BookmarksPayload> {
+  const params = new URLSearchParams();
+  if (options.query?.trim()) params.set("q", options.query.trim());
+  if (options.chatId?.trim()) params.set("chat_id", options.chatId.trim());
+  if (options.tag?.trim()) params.set("tag", options.tag.trim());
+  if (typeof options.limit === "number") params.set("limit", String(options.limit));
+  const qs = params.toString();
+  const res = await fetchWithTimeout(
+    qs ? `/api/webui/companion/bookmarks?${qs}` : "/api/webui/companion/bookmarks",
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: "same-origin",
+      signal: options.signal,
+    },
+    20_000,
+  );
+  if (!res.ok) throw new Error(await readApiError(res, "bookmarks failed"));
+  return (await res.json()) as BookmarksPayload;
+}
+
+export function toggleBookmark(
+  client: NanobotClient,
+  input: {
+    chat_id: string;
+    turn_id: string;
+    role?: "assistant" | "user";
+    text?: string;
+    speaker?: string;
+    note?: string;
+    tags?: string[];
+  },
+): Promise<BookmarkTogglePayload> {
+  return client.requestMutation<BookmarkTogglePayload>("companion.bookmarks.change", {
+    action: "toggle",
+    chat_id: input.chat_id,
+    turn_id: input.turn_id,
+    role: input.role ?? "assistant",
+    ...(input.text !== undefined ? { text: input.text } : {}),
+    ...(input.speaker !== undefined ? { speaker: input.speaker } : {}),
+    ...(input.note !== undefined ? { note: input.note } : {}),
+    ...(input.tags !== undefined ? { tags: input.tags } : {}),
+  });
+}
+
+export function updateBookmark(
+  client: NanobotClient,
+  id: string,
+  changes: { note?: string; tags?: string[] },
+): Promise<BookmarksPayload & { item?: MessageBookmark | null }> {
+  return client.requestMutation<BookmarksPayload & { item?: MessageBookmark | null }>("companion.bookmarks.change", {
+    action: "update",
+    id,
+    ...(changes.note !== undefined ? { note: changes.note } : {}),
+    ...(changes.tags !== undefined ? { tags: changes.tags } : {}),
+  });
+}
+
+export function removeBookmark(
+  client: NanobotClient,
+  target: { id: string } | { chat_id: string; turn_id: string; role?: "assistant" | "user" },
+): Promise<BookmarksPayload> {
+  return client.requestMutation<BookmarksPayload>("companion.bookmarks.change", {
+    action: "remove",
+    ...target,
+  });
 }

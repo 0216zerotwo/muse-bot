@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle } from "lucide-react";
 
 import { useClient } from "@/providers/ClientProvider";
 
@@ -92,12 +93,21 @@ export function ProactivePanel() {
   const [routines, setRoutines] = useState<Routines | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const reload = useCallback(() => {
+    setError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     fetchRoutines(token)
       .then((value) => {
-        if (!cancelled) setRoutines(value);
+        if (!cancelled) {
+          setRoutines(value);
+          setError(null);
+        }
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -105,7 +115,7 @@ export function ProactivePanel() {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, reloadTick]);
 
   const change = async (changes: Partial<Routines>) => {
     if (!routines) return;
@@ -138,9 +148,18 @@ export function ProactivePanel() {
         )
       )}
       {error && (
-        <p className="c-danger mt-3 text-sm" role="alert">
-          {error}
-        </p>
+        <div className="c-card mt-3 flex items-center gap-2.5 rounded-2xl px-4 py-3" role="alert">
+          <AlertCircle className="c-danger h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="c-danger min-w-0 flex-1 text-sm">{error}</span>
+          <button
+            type="button"
+            onClick={reload}
+            className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+            style={{ background: "var(--c-fill)" }}
+          >
+            重试
+          </button>
+        </div>
       )}
     </div>
   );

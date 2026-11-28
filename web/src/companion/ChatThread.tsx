@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, ListChecks, ListTree, Quote, Target } from "lucide-react";
+import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, ListChecks, ListTree, Quote, Star, Target } from "lucide-react";
 
 import { MarkdownText } from "@/components/MarkdownText";
 import { formatQuotedUserMessage, parseQuotedUserMessage } from "@/lib/user-message-quote";
@@ -132,15 +132,42 @@ function mediaOf(message: UIMessage): UIMediaAttachment[] {
   return [...images, ...(message.media ?? [])];
 }
 
+/** Stable lookup key matching backend `(turn_id, role)` bookmark uniqueness. */
+export function messageBookmarkKey(turnId: string, role: "user" | "assistant" | "reply"): string {
+  return `${turnId}:${role === "reply" ? "assistant" : role}`;
+}
+
+function BookmarkCornerBadge({ align }: { align: "start" | "end" }) {
+  return (
+    <span
+      data-testid="message-bookmark-badge"
+      aria-label="已收藏"
+      title="已收藏"
+      className={`pointer-events-none absolute -top-1.5 z-10 grid h-5 w-5 place-items-center rounded-full shadow-sm ${
+        align === "end" ? "-left-1.5" : "-right-1.5"
+      }`}
+      style={{
+        background: "var(--c-surface)",
+        color: "#f59e0b",
+        boxShadow: "0 1px 3px rgba(0,0,0,0.16)",
+      }}
+    >
+      <Star className="h-3 w-3" fill="currentColor" aria-hidden="true" />
+    </span>
+  );
+}
+
 function UserTurn({
   message,
   me,
   relay,
   editing,
+  bookmarked = false,
 }: {
   message: UIMessage;
   me?: ReactNode;
   relay?: Speaker;
+  bookmarked?: boolean;
   editing?: {
     draft: string;
     busy: boolean;
@@ -236,8 +263,9 @@ function UserTurn({
       ) : (
         text.trim() && (
           <div
-            className={`c-bubble-user c-bubble-text max-w-[80%] whitespace-pre-wrap rounded-[20px] px-4 py-2.5 ${me ? "rounded-tr-[6px]" : "rounded-br-[6px]"}`}
+            className={`c-bubble-user c-bubble-text relative max-w-[80%] whitespace-pre-wrap rounded-[20px] px-4 py-2.5 ${me ? "rounded-tr-[6px]" : "rounded-br-[6px]"}`}
           >
+            {bookmarked && <BookmarkCornerBadge align="end" />}
             {text}
           </div>
         )
@@ -353,6 +381,7 @@ function ReplyTurn({
   speaker,
   byline,
   task,
+  bookmarked = false,
 }: {
   message: UIMessage;
   blocks: ReplyBlock[];
@@ -366,6 +395,8 @@ function ReplyTurn({
   byline?: string;
   /** Its turn's steps, once the turn is over. */
   task?: TurnTask;
+  /** Whether this reply is starred in the cross-session bookmarks list. */
+  bookmarked?: boolean;
 }) {
   const attached = mediaOf(message);
   const media = [...attached, ...linked.filter((item) => !attached.some((own) => own.url === item.url))];
@@ -502,16 +533,19 @@ function ReplyTurn({
           const streaming = Boolean(message.isStreaming && index === visible.length - 1);
           // Chat-app style the tail is at the top, by the face.
           const corners = speaker ? "rounded-tl-[6px]" : `rounded-bl-[6px] ${joined ? "rounded-tl-[6px]" : ""}`;
+          const firstBubbleIndex = visible.findIndex((entry) => entry.type === "bubble");
+          const showStarBadge = bookmarked && index === firstBubbleIndex;
           return (
             <div
               key={key}
               data-reply-body="true"
-              className={`c-bubble-agent c-bubble-text max-w-[85%] rounded-[20px] px-4 py-2.5 ${corners} ${
+              className={`c-bubble-agent c-bubble-text relative max-w-[85%] rounded-[20px] px-4 py-2.5 ${corners} ${
                 streaming
                   ? "[&>div:first-child:not(:has(*))]:inline [&>div:first-child:has(>p:last-child)]:contents [&>div:first-child>p:has(+p:last-child)]:mb-[0.5em] [&>div:first-child>p:last-child]:inline"
                   : ""
               }`}
             >
+              {showStarBadge && <BookmarkCornerBadge align="start" />}
               <MarkdownText streaming={streaming}>{block.text}</MarkdownText>
               {streaming && (
                 <span
@@ -601,6 +635,7 @@ export const ChatThread = memo(function ChatThread({
   onQuoteSelection,
   speakingMessageId,
   speechStatus,
+  bookmarkedKeys,
   companionName,
   draft,
   highlightedTurnId,
@@ -624,7 +659,7 @@ export const ChatThread = memo(function ChatThread({
    * each reply, and the user's own), with what it did and cards lined up after the faces.
    */
   messenger?: { speaker: (message: UIMessage) => Speaker; me: ReactNode; relay?: Speaker };
-  /** Long-press a message: 引用 / 复制 / 删除 (``reply`` is the companion's whole reply). */
+  /** Long-press a message: 引用 / 复制 / 删除 / 收藏 (``reply`` is the companion's whole reply). */
   onMessageAction?: (action: MessageAction, message: UIMessage, role: "user" | "reply") => void;
   /** Inline edit and resubmit a committed user message. */
   onEditMessage?: (message: UIMessage, content: string) => Promise<void> | void;
@@ -636,7 +671,9 @@ export const ChatThread = memo(function ChatThread({
   speakingMessageId?: string | null;
   /** Playback status for the active TTS message. */
   speechStatus?: SpeechPlayerStatus;
-  /** Temporary turn highlight pulse when jumping from a search result. */
+  /** Set of `${turnId}:${role}` keys for messages currently bookmarked in this thread. */
+  bookmarkedKeys?: ReadonlySet<string>;
+  /** Temporary turn highlight pulse when jumping from a search result or bookmark. */
   highlightedTurnId?: string | null;
   /** Opens StatusSheet's 身份与记忆 pane when a memory pill is tapped. */
   onOpenMemory?: () => void;
@@ -827,9 +864,13 @@ export const ChatThread = memo(function ChatThread({
         if (item.type === "user") {
           const isHighlighted = Boolean(highlightedTurnId && item.message.turnId === highlightedTurnId);
           const isEditing = editing?.messageId === item.message.id;
+          const userBookmarked = Boolean(
+            item.message.turnId && bookmarkedKeys?.has(messageBookmarkKey(item.message.turnId, "user")),
+          );
           const userExtra: MessageAction[] = [
             ...(onEditMessage && !item.message.sessionMessage && !isGoalMessage(item.message.content) ? ["edit" as const] : []),
             ...(onForkMessage ? ["fork" as const] : []),
+            ...(bookmarkedKeys && item.message.turnId && onMessageAction ? ["bookmark" as const] : []),
           ];
           const userHasActions = Boolean(onMessageAction || userExtra.length > 0);
           return (
@@ -847,6 +888,7 @@ export const ChatThread = memo(function ChatThread({
                 align="end"
                 timestamp={item.message.createdAt}
                 extra={userExtra}
+                bookmarked={userBookmarked}
                 onAction={
                   isEditing || !userHasActions
                     ? undefined
@@ -861,6 +903,7 @@ export const ChatThread = memo(function ChatThread({
                   message={item.message}
                   me={messenger?.me}
                   relay={messenger?.relay}
+                  bookmarked={userBookmarked}
                   editing={
                     isEditing && editing
                       ? {
@@ -885,10 +928,14 @@ export const ChatThread = memo(function ChatThread({
             </div>
           );
         const isHighlighted = Boolean(highlightedTurnId && item.message.turnId === highlightedTurnId);
+        const replyBookmarked = Boolean(
+          item.message.turnId && bookmarkedKeys?.has(messageBookmarkKey(item.message.turnId, "assistant")),
+        );
         const replyExtra: MessageAction[] = [
           "speak",
           ...(itemIndex === regenerable ? ["regenerate" as const] : []),
           ...(onForkMessage ? ["fork" as const] : []),
+          ...(bookmarkedKeys && item.message.turnId && onMessageAction && !item.message.isStreaming ? ["bookmark" as const] : []),
         ];
         const isSpeakingTarget = speakingMessageId === item.message.id;
         return (
@@ -906,6 +953,7 @@ export const ChatThread = memo(function ChatThread({
               align="start"
               timestamp={item.message.createdAt}
               extra={replyExtra}
+              bookmarked={replyBookmarked}
               speaking={isSpeakingTarget && speechStatus === "playing"}
               speechLoading={isSpeakingTarget && speechStatus === "loading"}
               onAction={
@@ -925,6 +973,7 @@ export const ChatThread = memo(function ChatThread({
                 send={itemIndex === answerable && !typing ? onSend : undefined}
                 task={typing && itemIndex > askedAt ? undefined : item.task}
                 speaker={messenger?.speaker(item.message)}
+                bookmarked={replyBookmarked}
                 byline={
                   !item.message.source && (() => {
                     const before = items[itemIndex - 1];

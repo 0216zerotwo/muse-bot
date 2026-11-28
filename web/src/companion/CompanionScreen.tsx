@@ -9,19 +9,21 @@ import type { ChatSummary, ConnectionStatus, UIMessage } from "@/lib/types";
 import { parseQuotedUserMessage } from "@/lib/user-message-quote";
 import { useClient } from "@/providers/ClientProvider";
 
-import { ChatThread, EmptyThread } from "./ChatThread";
+import { ChatThread, EmptyThread, messageBookmarkKey } from "./ChatThread";
 import {
   decideApproval,
   deleteMessage,
   editAndResubmitMessage,
   fetchAllApprovals,
   fetchApprovals,
+  fetchBookmarks,
   fetchChatContext,
   changeFeed,
   fetchComputer,
   fetchFeed,
   fetchModels,
   regenerateReply,
+  toggleBookmark,
   type ApprovalRecord,
   type ApprovalScope,
   type ChatContextUsage,
@@ -139,6 +141,8 @@ export function CompanionScreen({
   onOpenPalette,
   onSessionChanged,
   creationsSectionRequest,
+  bookmarksVersion,
+  onBookmarksChanged,
   onUpdateCompanion,
   onChangeLook,
   onTurnEnd,
@@ -179,6 +183,10 @@ export function CompanionScreen({
   onSessionChanged?: () => void;
   /** Request CreationsView to switch directly to 作品归档 or 知识库. */
   creationsSectionRequest?: { section: "creations" | "knowledge"; at: number } | null;
+  /** Incremented when bookmarks change outside this screen (e.g. inside BookmarksSheet). */
+  bookmarksVersion?: number;
+  /** Notify parent shell when a bookmark is toggled in this thread. */
+  onBookmarksChanged?: () => void;
   onUpdateCompanion: (changes: CompanionChanges) => Promise<void>;
   /** 换形象: to the main chat with “把虚拟形象改为” in the box. */
   onChangeLook: () => void;
@@ -265,6 +273,8 @@ export function CompanionScreen({
       onOpenPalette={onOpenPalette}
       onSessionChanged={onSessionChanged}
       creationsSectionRequest={creationsSectionRequest}
+      bookmarksVersion={bookmarksVersion}
+      onBookmarksChanged={onBookmarksChanged}
       onUpdateCompanion={onUpdateCompanion}
       onChangeLook={onChangeLook}
       onTurnEnd={onTurnEnd}
@@ -306,6 +316,8 @@ export function LiveScreen({
   onOpenPalette,
   onSessionChanged,
   creationsSectionRequest,
+  bookmarksVersion,
+  onBookmarksChanged,
   onUpdateCompanion,
   onChangeLook,
   onTurnEnd,
@@ -345,6 +357,8 @@ export function LiveScreen({
   onOpenPalette?: () => void;
   onSessionChanged?: () => void;
   creationsSectionRequest?: { section: "creations" | "knowledge"; at: number } | null;
+  bookmarksVersion?: number;
+  onBookmarksChanged?: () => void;
   onUpdateCompanion: (changes: CompanionChanges) => Promise<void>;
   /** 换形象: to the main chat with “把虚拟形象改为” in the box. */
   onChangeLook: () => void;
@@ -717,6 +731,32 @@ export function LiveScreen({
     },
     [chatId, companion.capabilities?.tts, onDraft, send, quote, setPinned, setQuote],
   );
+  /* Bookmarked turns inside this chat: loaded lazily and kept in sync with BookmarksSheet. */
+  const [bookmarkedKeys, setBookmarkedKeys] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetchBookmarks(token, { chatId, limit: 200, signal: controller.signal })
+      .then((payload) => {
+        if (cancelled) return;
+        const next = new Set<string>();
+        for (const item of payload.bookmarks ?? []) {
+          if (item.chat_id === chatId && item.turn_id) {
+            next.add(messageBookmarkKey(item.turn_id, item.role));
+          }
+        }
+        setBookmarkedKeys(next);
+      })
+      .catch(() => {
+        // Older servers without /bookmarks endpoint simply omit bookmark badges.
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [ready, token, chatId, bookmarksVersion]);
+
   const onMessageAction = useCallback(
     (action: MessageAction, message: UIMessage, role: "user" | "reply") => {
       const words = (role === "user" ? parseQuotedUserMessage(message.content).content : textWithoutCards(message.content)).trim();
@@ -725,6 +765,46 @@ export function LiveScreen({
         setLocalFocusRequest((n) => n + 1);
       } else if (action === "copy") {
         void copyTextToClipboard(words);
+      } else if (action === "bookmark" && message.turnId) {
+        const apiRole = role === "reply" ? "assistant" : "user";
+        const key = messageBookmarkKey(message.turnId, apiRole);
+        const wasBookmarked = bookmarkedKeys.has(key);
+        setBookmarkedKeys((prev) => {
+          const next = new Set(prev);
+          if (wasBookmarked) next.delete(key);
+          else next.add(key);
+          return next;
+        });
+        const speaker =
+          apiRole === "user"
+            ? "我"
+            : message.source?.kind === "helper"
+              ? message.source.label || sideName || companion.name
+              : sideName || companion.name;
+        void toggleBookmark(client, {
+          chat_id: chatId,
+          turn_id: message.turnId,
+          role: apiRole,
+          text: words,
+          speaker,
+        })
+          .then((res) => {
+            setBookmarkedKeys((prev) => {
+              const next = new Set(prev);
+              if (res.bookmarked) next.add(key);
+              else next.delete(key);
+              return next;
+            });
+            onBookmarksChanged?.();
+          })
+          .catch(() => {
+            setBookmarkedKeys((prev) => {
+              const next = new Set(prev);
+              if (wasBookmarked) next.add(key);
+              else next.delete(key);
+              return next;
+            });
+          });
       } else if (action === "speak") {
         void speech.toggle(message.content, message.id);
       } else if (action === "regenerate") {
@@ -737,7 +817,7 @@ export function LiveScreen({
         void deleteMessage(client, chatId, message.turnId, role).then(onReload).catch(() => undefined);
       }
     },
-    [chatId, client, onReload, speech],
+    [bookmarkedKeys, chatId, client, companion.name, onBookmarksChanged, onReload, setQuote, sideName, speech],
   );
   const handleEditMessage = useCallback(
     async (message: UIMessage, nextContent: string) => {
@@ -980,6 +1060,7 @@ export function LiveScreen({
                 }}
                 speakingMessageId={speech.activeMessageId}
                 speechStatus={speech.status}
+                bookmarkedKeys={bookmarkedKeys}
                 highlightedTurnId={highlightedTurnId}
                 onOpenMemory={openMemoryPane}
                 draft={writing}
@@ -1267,9 +1348,9 @@ export function LiveScreen({
             open={feedSettings}
             data={feedData}
             onClose={() => setFeedSettings(false)}
-            onSaved={(data, wroteNow) => {
+            onSaved={(data, wroteNow, keepOpen) => {
               setFeedData(data);
-              setFeedSettings(false);
+              if (!keepOpen) setFeedSettings(false);
               if (wroteNow) setWritingSince(Date.now());
             }}
           />

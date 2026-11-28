@@ -983,7 +983,11 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
           <input
             value={idea}
             onChange={(e) => setIdea(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void make(() => changeHelper(client, "blank", { idea: idea.trim() }))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                void make(() => changeHelper(client, "blank", { idea: idea.trim() }));
+              }
+            }}
             maxLength={60}
             placeholder="给它起个名字，或说说它负责什么"
             aria-label="新帮手负责什么"

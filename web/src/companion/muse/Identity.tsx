@@ -99,7 +99,9 @@ function RenameSheet({ open, name, onClose, onSave }: { open: boolean; name: str
       <input
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && void save()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) void save();
+        }}
         maxLength={40}
         aria-label="名字"
         autoFocus

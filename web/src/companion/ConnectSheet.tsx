@@ -13,6 +13,9 @@ import { Sheet } from "./Sheet";
  */
 export function ServiceLogo({ preset, size = 40 }: { preset: McpPresetInfo; size?: number }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [preset.logo_url]);
   const box = { width: size, height: size, borderRadius: Math.round(size * 0.28) };
   if (preset.logo_url && !failed) {
     return <img src={preset.logo_url} alt="" onError={() => setFailed(true)} className="shrink-0 object-contain" style={box} />;

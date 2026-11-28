@@ -5,8 +5,8 @@
  * forms show up as a card in the chat when the companion needs a login or a key
  * (``CredentialForm``).
  */
-import { Globe, KeyRound, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertCircle, Globe, KeyRound, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
 import { useClient } from "@/providers/ClientProvider";
 
@@ -106,23 +106,53 @@ export function VaultPanel() {
   const [data, setData] = useState<VaultPayload | null>(null);
   const [adding, setAdding] = useState<"login" | "api_key" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
+  const [confirmRemove, setConfirmRemove] = useState<{ kind: "login" | "key"; id: string } | null>(null);
+  const [removingKey, setRemovingKey] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
     fetchVault(token)
-      .then(setData)
+      .then((next) => {
+        setData(next);
+        setError(null);
+      })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, [token]);
+
+  useEffect(load, [load]);
+
   const remove = async (kind: "login" | "key", id: string) => {
+    const key = `${kind}:${id}`;
+    if (removingKey) return;
+    setRemovingKey(key);
+    setError(null);
     try {
       setData(await removeCredential(client, kind, id));
+      setConfirmRemove(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemovingKey(null);
     }
   };
 
   return (
     <div className="flex flex-col gap-6">
       <p className="c-muted px-3.5 text-[13px] leading-snug">网站登录和服务密钥都加密存在你的服务器上。它需要时会在聊天里弹出卡片让你填，不用把密码发在聊天里。</p>
-      {error && <p className="c-danger px-3.5 text-[13px]">{error}</p>}
+      {error && (
+        <div className="c-card flex items-center gap-2.5 rounded-2xl px-4 py-3" role="alert">
+          <AlertCircle className="c-danger h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="c-danger min-w-0 flex-1 text-[13px]">{error}</span>
+          <button
+            type="button"
+            onClick={load}
+            className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+            style={{ background: "var(--c-fill)" }}
+          >
+            重试
+          </button>
+        </div>
+      )}
 
       <section className="flex flex-col gap-1.5">
         <div className="flex items-center px-3.5">
@@ -144,26 +174,55 @@ export function VaultPanel() {
           </div>
         ) : (
           <ul className="c-card divide-y overflow-hidden rounded-2xl" style={{ borderColor: "var(--c-border)" }}>
-            {(data?.logins ?? []).map((login) => (
-              <li key={login.id} className="flex items-center gap-3 py-2 pl-4 pr-1.5">
-                <Globe className="c-muted h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-medium">{login.label}</span>
-                  <span className="c-muted block truncate text-[12.5px]">
-                    {login.identifier} · {login.origin.replace(/^https?:\/\//, "")}
+            {(data?.logins ?? []).map((login) => {
+              const confirming = confirmRemove?.kind === "login" && confirmRemove.id === login.id;
+              const removing = removingKey === `login:${login.id}`;
+              return (
+                <li key={login.id} className="flex items-center gap-3 py-2 pl-4 pr-2">
+                  <Globe className="c-muted h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-medium">{login.label}</span>
+                    <span className="c-muted block truncate text-[12.5px]">
+                      {login.identifier} · {login.origin.replace(/^https?:\/\//, "")}
+                    </span>
                   </span>
-                </span>
-                <span className="c-muted shrink-0 text-[13px] tracking-widest">••••••</span>
-                <button
-                  type="button"
-                  aria-label={`删除 ${login.label} 的登录`}
-                  onClick={() => void remove("login", login.id)}
-                  className="c-muted c-pressable grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </li>
-            ))}
+                  {confirming ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={removing}
+                        onClick={() => setConfirmRemove(null)}
+                        className="c-pressable min-h-8 rounded-full px-2.5 text-[12px]"
+                        style={{ background: "var(--c-fill)" }}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={removing}
+                        onClick={() => void remove("login", login.id)}
+                        className="min-h-8 rounded-full px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+                        style={{ background: "var(--c-danger-fill)" }}
+                      >
+                        {removing ? "删除中…" : "确认删除"}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="c-muted shrink-0 text-[13px] tracking-widest">••••••</span>
+                      <button
+                        type="button"
+                        aria-label={`删除 ${login.label} 的登录`}
+                        onClick={() => setConfirmRemove({ kind: "login", id: login.id })}
+                        className="c-muted c-pressable grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -188,24 +247,53 @@ export function VaultPanel() {
           </div>
         ) : (
           <ul className="c-card divide-y overflow-hidden rounded-2xl" style={{ borderColor: "var(--c-border)" }}>
-            {(data?.keys ?? []).map((key) => (
-              <li key={key.env} className="flex items-center gap-3 py-2 pl-4 pr-1.5">
-                <KeyRound className="c-muted h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-medium">{key.label}</span>
-                  <span className="c-muted block truncate font-mono text-[12px]">{key.env}</span>
-                </span>
-                <span className="c-muted shrink-0 text-[12.5px]">{key.set ? "已设好" : "没有值"}</span>
-                <button
-                  type="button"
-                  aria-label={`删除 ${key.label} 的密钥`}
-                  onClick={() => void remove("key", key.env)}
-                  className="c-muted c-pressable grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </li>
-            ))}
+            {(data?.keys ?? []).map((key) => {
+              const confirming = confirmRemove?.kind === "key" && confirmRemove.id === key.env;
+              const removing = removingKey === `key:${key.env}`;
+              return (
+                <li key={key.env} className="flex items-center gap-3 py-2 pl-4 pr-2">
+                  <KeyRound className="c-muted h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-medium">{key.label}</span>
+                    <span className="c-muted block truncate font-mono text-[12px]">{key.env}</span>
+                  </span>
+                  {confirming ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={removing}
+                        onClick={() => setConfirmRemove(null)}
+                        className="c-pressable min-h-8 rounded-full px-2.5 text-[12px]"
+                        style={{ background: "var(--c-fill)" }}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={removing}
+                        onClick={() => void remove("key", key.env)}
+                        className="min-h-8 rounded-full px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+                        style={{ background: "var(--c-danger-fill)" }}
+                      >
+                        {removing ? "删除中…" : "确认删除"}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="c-muted shrink-0 text-[12.5px]">{key.set ? "已设好" : "没有值"}</span>
+                      <button
+                        type="button"
+                        aria-label={`删除 ${key.label} 的密钥`}
+                        onClick={() => setConfirmRemove({ kind: "key", id: key.env })}
+                        className="c-muted c-pressable grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
