@@ -17,14 +17,17 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import httpx
+from starlette.testclient import TestClient
 
 from _loader import chat_store, load, temp_dir
 from muse.paths import muse_home_override
 from muse.tools import create_default_tool_registry
 from muse.tools.knowledge import knowledge_import_url, knowledge_import_url_handler
+from test_auth_devices import _companion_pkg
 
 
 def _make_single_page_pdf(text: str) -> bytes:
@@ -526,6 +529,234 @@ class BookmarksModuleTest(unittest.TestCase):
                 self.assertEqual(bookmarks.list_bookmarks(query="手冲咖啡")["count"], 1)
                 self.assertEqual(bookmarks.list_bookmarks(query="AsyncEngine")["count"], 1)
                 self.assertEqual(bookmarks.list_bookmarks(query="重要架构")["count"], 1)
+
+
+class Wave4ServerEndpointsAndMutationsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        import importlib
+
+        pkg = _companion_pkg()
+        auth_mod = importlib.import_module(f"{pkg}.auth")
+        devices_mod = importlib.import_module(f"{pkg}.devices")
+        media_mod = importlib.import_module(f"{pkg}.media")
+        self.server_mod = importlib.import_module(f"{pkg}.server")
+        self.state_mod = importlib.import_module(f"{pkg}.modules.companion_state")
+
+        self.folder = temp_dir("w4-server-e2e-")
+        self.adapter = SimpleNamespace(
+            tokens=auth_mod.TokenIssuer("w4-secret"),
+            devices=devices_mod.Devices(self.folder),
+            media=media_mod.MediaStore(self.folder),
+            store=chat_store(self.folder),
+            web_dist=self.folder / "no-dist",
+            socket_devices={},
+            _turns={},
+            attach=lambda *a: None,
+            detach_all=lambda *a: None,
+        )
+        self.api_token = self.adapter.tokens.issue("dev-w4", purpose="api")
+        self.ws_token = self.adapter.tokens.issue("dev-w4", purpose="ws")
+        self.app = self.server_mod.build_app(self.adapter)
+
+    @staticmethod
+    def _ws_call(ws, action: str, payload: dict, req_id: str) -> dict:
+        ws.send_json({"type": "webui_request", "request_id": req_id, "action": action, "payload": payload})
+        while True:
+            frame = ws.receive_json()
+            if frame.get("event") == "webui_response" and frame.get("request_id") == req_id:
+                return frame
+
+    def test_server_knowledge_url_list_collection_creation_versions_and_bookmarks_api(self) -> None:
+        html_page = (
+            "<html><head><title>Server URL Page</title></head>"
+            "<body><h1>Gateway</h1><p>ServerUrlKeyword99 documentation.</p></body></html>"
+        )
+        transport = httpx.MockTransport(
+            lambda req: httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, text=html_page)
+        )
+        orig_client = httpx.Client
+
+        def patched_client(*args, **kwargs):
+            kwargs["transport"] = transport
+            return orig_client(*args, **kwargs)
+
+        raw_home = Path(tempfile.mkdtemp(prefix="w4-srv-home-"))
+        try:
+            with muse_home_override(raw_home), mock.patch("httpx.Client", side_effect=patched_client):
+                main_cid = self.adapter.store.create()
+                self.state_mod.update_companion_state({"chat_id": main_cid, "name": "伴侣"})
+                self.adapter.store.append(
+                    main_cid,
+                    {
+                        "event": "message",
+                        "chat_id": main_cid,
+                        "turn_id": "turn-42",
+                        "text": "这是一段值得跨会话收藏的核心架构建议。",
+                        "created_at_ms": 1700000099000,
+                    },
+                )
+
+                headers = {"Authorization": f"Bearer {self.api_token}"}
+                with TestClient(self.app, client=("127.0.0.1", 51234), base_url="http://127.0.0.1:8766") as client:
+                    # 1) Bookmarks HTTP auth check
+                    self.assertEqual(client.get("/api/webui/companion/bookmarks").status_code, 401)
+                    init_bm = client.get("/api/webui/companion/bookmarks", headers=headers)
+                    self.assertEqual(init_bm.status_code, 200)
+                    self.assertEqual(init_bm.json(), {"bookmarks": [], "tags": [], "count": 0})
+
+                    # 2) Knowledge upload with `list_collection` filter (multipart & query param)
+                    up_a = client.post(
+                        "/api/webui/companion/knowledge/upload?filename=a.md&collection=Alpha",
+                        content="# Alpha\n\nAlphaGroupDoc".encode("utf-8"),
+                        headers=headers,
+                    )
+                    self.assertEqual(up_a.status_code, 200)
+                    up_b = client.post(
+                        "/api/webui/companion/knowledge/upload",
+                        files={"file": ("b.md", "# Beta\n\nBetaGroupDoc".encode("utf-8"), "text/markdown")},
+                        data={"collection": "Beta", "list_collection": "Alpha"},
+                        headers=headers,
+                    )
+                    self.assertEqual(up_b.status_code, 200)
+                    up_b_json = up_b.json()
+                    self.assertEqual(up_b_json["added"]["collection"], "Beta")
+                    # Filtered list only returns Alpha documents while preserving global collections!
+                    self.assertEqual([d["collection"] for d in up_b_json["documents"]], ["Alpha"])
+                    self.assertEqual(set(up_b_json["collections"]), {"Alpha", "Beta"})
+
+                    with client.websocket_connect(f"/ws?token={self.ws_token}") as ws:
+                        self.assertEqual(ws.receive_json()["event"], "ready")
+
+                        # 3) WS `companion.knowledge.change` -> `ingest_url` & `import_url` with `list_collection`
+                        ing = self._ws_call(
+                            ws,
+                            "companion.knowledge.change",
+                            {
+                                "action": "ingest_url",
+                                "url": "https://93.184.216.34/docs/gateway",
+                                "collection": "Beta",
+                                "list_collection": "Beta",
+                            },
+                            "kb-url-1",
+                        )
+                        self.assertTrue(ing["ok"], ing)
+                        self.assertEqual(ing["result"]["added"]["origin"], "url")
+                        self.assertEqual(ing["result"]["added"]["title"], "Server URL Page")
+                        self.assertEqual(ing["result"]["added"]["source_ref"], "https://93.184.216.34/docs/gateway")
+                        self.assertTrue(all(d["collection"] == "Beta" for d in ing["result"]["documents"]))
+
+                        bad_url = self._ws_call(
+                            ws,
+                            "companion.knowledge.change",
+                            {"action": "import_url", "url": "http://127.0.0.1:8766/webui/bootstrap"},
+                            "kb-url-ssrf",
+                        )
+                        self.assertFalse(bad_url["ok"])
+                        self.assertEqual(bad_url["error"]["status"], 400)
+
+                        # 4) WS `companion.creations.versions` -> `list` (default), `read`, `restore`
+                        saved_v1 = self._ws_call(
+                            ws,
+                            "companion.creations.save",
+                            {"title": "部署手册", "content": "Deploy Version 1", "fmt": "md"},
+                            "cr-s1",
+                        )
+                        self.assertTrue(saved_v1["ok"], saved_v1)
+                        cid = saved_v1["result"]["saved_id"]
+
+                        self._ws_call(
+                            ws,
+                            "companion.creations.save",
+                            {"id": cid, "title": "部署手册", "content": "Deploy Version 2", "fmt": "md"},
+                            "cr-s2",
+                        )
+                        v_list = self._ws_call(ws, "companion.creations.versions", {"id": cid}, "cr-vl")
+                        self.assertTrue(v_list["ok"], v_list)
+                        self.assertEqual(v_list["result"]["current_content"], "Deploy Version 2")
+                        self.assertEqual(len(v_list["result"]["versions"]), 1)
+                        vid_1 = v_list["result"]["versions"][0]["version_id"]
+
+                        v_read = self._ws_call(
+                            ws,
+                            "companion.creations.versions",
+                            {"id": cid, "action": "read", "version_id": vid_1},
+                            "cr-vr",
+                        )
+                        self.assertTrue(v_read["ok"], v_read)
+                        self.assertEqual(v_read["result"]["content"], "Deploy Version 1")
+                        self.assertEqual(v_read["result"]["current_content"], "Deploy Version 2")
+
+                        v_rest = self._ws_call(
+                            ws,
+                            "companion.creations.versions",
+                            {"id": cid, "action": "restore", "version_id": vid_1},
+                            "cr-vrest",
+                        )
+                        self.assertTrue(v_rest["ok"], v_rest)
+                        self.assertEqual(v_rest["result"]["restored_id"], cid)
+                        self.assertEqual(v_rest["result"]["content"], "Deploy Version 1")
+                        self.assertEqual(len(v_rest["result"]["versions"]), 2)
+                        self.assertTrue(any(it["id"] == cid for it in v_rest["result"]["items"]))
+
+                        v_404 = self._ws_call(
+                            ws,
+                            "companion.creations.versions",
+                            {"id": cid, "action": "read", "version_id": "missing.md"},
+                            "cr-v404",
+                        )
+                        self.assertFalse(v_404["ok"])
+                        self.assertEqual(v_404["error"]["status"], 404)
+
+                        # 5) WS `companion.bookmarks.change` + HTTP `GET /api/webui/companion/bookmarks`
+                        bm_tog = self._ws_call(
+                            ws,
+                            "companion.bookmarks.change",
+                            {
+                                "action": "toggle",
+                                "chat_id": main_cid,
+                                "turn_id": "turn-42",
+                                "role": "assistant",
+                                "note": "关键架构",
+                                "tags": ["精选", "后端"],
+                            },
+                            "bm-1",
+                        )
+                        self.assertTrue(bm_tog["ok"], bm_tog)
+                        self.assertTrue(bm_tog["result"]["bookmarked"])
+                        bm_id = bm_tog["result"]["item"]["id"]
+                        self.assertEqual(bm_tog["result"]["item"]["text"], "这是一段值得跨会话收藏的核心架构建议。")
+                        self.assertEqual(bm_tog["result"]["item"]["key"], f"websocket:{main_cid}")
+
+                        http_q = client.get(
+                            f"/api/webui/companion/bookmarks?q=%E6%A0%B8%E5%BF%83%E6%9E%B6%E6%9E%84&chat_id={main_cid}&tag=%E7%B2%BE%E9%80%89&limit=10",
+                            headers=headers,
+                        )
+                        self.assertEqual(http_q.status_code, 200)
+                        q_body = http_q.json()
+                        self.assertEqual(q_body["count"], 1)
+                        self.assertEqual(q_body["bookmarks"][0]["id"], bm_id)
+                        self.assertTrue(q_body["bookmarks"][0]["chat_exists"])
+
+                        bm_upd = self._ws_call(
+                            ws,
+                            "companion.bookmarks.change",
+                            {"action": "update", "id": bm_id, "note": "已审阅备注", "tags": ["归档"]},
+                            "bm-2",
+                        )
+                        self.assertTrue(bm_upd["ok"], bm_upd)
+                        self.assertEqual(bm_upd["result"]["item"]["note"], "已审阅备注")
+
+                        bm_rem = self._ws_call(
+                            ws,
+                            "companion.bookmarks.change",
+                            {"action": "remove", "id": bm_id},
+                            "bm-3",
+                        )
+                        self.assertTrue(bm_rem["ok"], bm_rem)
+                        self.assertFalse(bm_rem["result"]["bookmarked"])
+                        self.assertEqual(bm_rem["result"]["count"], 0)
+        finally:
+            shutil.rmtree(raw_home)
 
 
 if __name__ == "__main__":
