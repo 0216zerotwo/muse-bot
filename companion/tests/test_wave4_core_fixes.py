@@ -565,17 +565,19 @@ class CliPackAndDoctorKnowledgeBookmarksTest(unittest.TestCase):
                     finally:
                         c.close()
 
-            rep_ok = muse_cli.run_doctor(home=home)
-            self.assertTrue(rep_ok["knowledge_db"]["exists"])
-            self.assertTrue(rep_ok["knowledge_db"]["healthy"])
-            self.assertTrue(rep_ok["ok"])
+            sqlite_ok = {"version": "3.51.3", "meets_min_3_51_3": True, "fts5_trigram": True, "ok": True}
+            with mock.patch.object(muse_cli, "_probe_sqlite_trigram", return_value=sqlite_ok):
+                rep_ok = muse_cli.run_doctor(home=home)
+                self.assertTrue(rep_ok["knowledge_db"]["exists"])
+                self.assertTrue(rep_ok["knowledge_db"]["healthy"])
+                self.assertTrue(rep_ok["ok"])
 
-            # Corrupt knowledge.db -> doctor reports unhealthy and ok=False
-            (home / "knowledge.db").write_bytes(b"not-a-sqlite-db")
-            rep_bad = muse_cli.run_doctor(home=home)
-            self.assertTrue(rep_bad["knowledge_db"]["exists"])
-            self.assertFalse(rep_bad["knowledge_db"]["healthy"])
-            self.assertFalse(rep_bad["ok"])
+                # Corrupt knowledge.db -> doctor reports unhealthy and ok=False
+                (home / "knowledge.db").write_bytes(b"not-a-sqlite-db")
+                rep_bad = muse_cli.run_doctor(home=home)
+                self.assertTrue(rep_bad["knowledge_db"]["exists"])
+                self.assertFalse(rep_bad["knowledge_db"]["healthy"])
+                self.assertFalse(rep_bad["ok"])
 
 
 if __name__ == "__main__":
