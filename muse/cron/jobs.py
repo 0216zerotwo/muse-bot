@@ -441,20 +441,75 @@ def create_job(
     return job
 
 
-def update_job(job_id: str, changes: dict[str, Any]) -> Optional[dict[str, Any]]:
+_UNSET = object()
+
+
+def update_job(
+    job_id: str,
+    changes: Optional[dict[str, Any]] = None,
+    *,
+    name: Any = _UNSET,
+    schedule: Any = _UNSET,
+    prompt: Any = _UNSET,
+    enabled: Any = _UNSET,
+    **extra: Any,
+) -> Optional[dict[str, Any]]:
+    """Update a cron job in place while preserving its ``id``, output history, and ``monitor_state``."""
+    merged: dict[str, Any] = dict(changes) if isinstance(changes, dict) else {}
+    if name is not _UNSET:
+        merged["name"] = name
+    if schedule is not _UNSET:
+        merged["schedule"] = schedule
+    if prompt is not _UNSET:
+        merged["prompt"] = prompt
+    if enabled is not _UNSET:
+        merged["enabled"] = enabled
+    merged.update(extra)
+    merged.pop("id", None)
+
+    should_wake = False
+    result: Optional[dict[str, Any]] = None
     with _jobs_lock():
         jobs = load_jobs()
         for job in jobs:
             if job.get("id") != job_id:
                 continue
-            updated = dict(changes)
-            if "schedule" in updated and not isinstance(updated["schedule"], dict):
-                updated["schedule"] = parse_schedule(updated["schedule"])
-                updated.setdefault("next_run_at", compute_next_run(updated["schedule"]))
+            updated = dict(merged)
+            if "name" in updated and updated["name"] is not None:
+                updated["name"] = str(updated["name"]).strip() or job.get("name") or "定时任务"
+            if "prompt" in updated and updated["prompt"] is not None:
+                updated["prompt"] = str(updated["prompt"]).strip()
+            was_enabled = job.get("enabled", True) is not False
+            eff_enabled = bool(updated["enabled"]) if "enabled" in updated else was_enabled
+            sched_changed = False
+            if "schedule" in updated and updated["schedule"] is not None:
+                parsed = parse_schedule(updated["schedule"])
+                sched_changed = parsed != job.get("schedule")
+                updated["schedule"] = parsed
+                updated.setdefault("schedule_display", str(parsed.get("display") or ""))
+                if eff_enabled and "next_run_at" not in updated and (sched_changed or not job.get("next_run_at")):
+                    updated["next_run_at"] = compute_next_run(parsed)
+            if "enabled" in updated:
+                if not eff_enabled:
+                    updated["enabled"] = False
+                    updated.setdefault("state", "paused")
+                    updated.setdefault("paused_at", muse_now().isoformat())
+                else:
+                    updated["enabled"] = True
+                    updated.setdefault("state", "scheduled")
+                    updated.setdefault("paused_at", None)
+                    updated.setdefault("paused_reason", None)
+                    eff_sched = updated.get("schedule") if isinstance(updated.get("schedule"), dict) else job.get("schedule")
+                    if "next_run_at" not in updated and not job.get("next_run_at") and isinstance(eff_sched, dict):
+                        updated["next_run_at"] = compute_next_run(eff_sched)
             job.update(updated)
             save_jobs(jobs)
-            return job
-    return None
+            should_wake = eff_enabled and (not was_enabled or sched_changed or "next_run_at" in updated)
+            result = copy.deepcopy(job)
+            break
+    if should_wake:
+        notify_scheduler_wake()
+    return result
 
 
 def remove_job(job_id: str) -> bool:
@@ -507,6 +562,7 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
                 manual_run_at = muse_now().isoformat()
                 job["next_run_at"] = manual_run_at
                 job["manual_run_at"] = manual_run_at
+                job["manual_run_seq"] = int(job.get("manual_run_seq") or 0) + 1
                 job["manual_run_prompt"] = str(extra_prompt) if extra_prompt else None
                 job["enabled"] = True
                 job["state"] = "scheduled"
@@ -586,10 +642,22 @@ def mark_job_run(
     silent: bool = False,
     no_change: bool = False,
     run_at: Optional[datetime] = None,
+    run_started_at: Optional[datetime | str] = None,
+    expected_manual_seq: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
     """Advance ``next_run_at``, record run status, and write report markdown."""
     finished_dt = run_at if run_at is not None else muse_now()
     finished_iso = finished_dt.isoformat()
+    if run_started_at is None:
+        started_dt = finished_dt
+    elif isinstance(run_started_at, str):
+        started_dt = _parse_dt(run_started_at)
+    elif run_started_at.tzinfo is None:
+        started_dt = _parse_dt(run_started_at.isoformat())
+    else:
+        started_dt = run_started_at
+
+    has_pending_manual = False
     with _jobs_lock():
         jobs = load_jobs()
         target: Optional[dict[str, Any]] = None
@@ -600,9 +668,23 @@ def mark_job_run(
             job["last_status"] = "no_change" if no_change else ("ok" if success else "error")
             job["last_error"] = None if success else str(error or "")[:500]
             job["run_count"] = int(job.get("run_count") or 0) + 1
-            job.pop("pending_extra_prompt", None)
-            job.pop("manual_run_at", None)
-            job.pop("manual_run_prompt", None)
+
+            raw_manual = job.get("manual_run_at")
+            if raw_manual:
+                try:
+                    has_pending_manual = _parse_dt(str(raw_manual)) > started_dt
+                except ValueError:
+                    has_pending_manual = False
+            if not has_pending_manual and expected_manual_seq is not None:
+                cur_seq = job.get("manual_run_seq")
+                if cur_seq is not None and cur_seq != expected_manual_seq:
+                    has_pending_manual = True
+
+            if not has_pending_manual:
+                job.pop("pending_extra_prompt", None)
+                job.pop("manual_run_at", None)
+                job.pop("manual_run_prompt", None)
+                job.pop("manual_run_seq", None)
 
             schedule = job.get("schedule") if isinstance(job.get("schedule"), dict) else {}
             repeat = job.get("repeat")
@@ -615,7 +697,13 @@ def mark_job_run(
                     exhausted = True
             elif isinstance(repeat, int) and job["run_count"] >= repeat:
                 exhausted = True
-            if schedule.get("kind") == "once" or exhausted:
+            if has_pending_manual and raw_manual:
+                job["enabled"] = True
+                job["state"] = "scheduled"
+                job["paused_at"] = None
+                job["paused_reason"] = None
+                job["next_run_at"] = str(raw_manual)
+            elif schedule.get("kind") == "once" or exhausted:
                 job["enabled"] = False
                 job["state"] = "completed"
                 job["next_run_at"] = None
@@ -625,6 +713,8 @@ def mark_job_run(
             save_jobs(jobs)
             break
 
+    if has_pending_manual and target is not None:
+        notify_scheduler_wake()
     if target is not None and not no_change:
         save_run_output(
             target,

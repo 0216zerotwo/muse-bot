@@ -119,17 +119,47 @@ def _checkin_prompt(goal: dict[str, Any]) -> str:
 
 
 def _sync_job(goal: dict[str, Any]) -> None:
-    """Keep the goal's check-in job in step with its cadence (none once it is done)."""
-    from muse.cron.jobs import create_job, remove_job
+    """Keep the goal's check-in job in step with its cadence, updating in place to keep history."""
+    from muse.cron.jobs import create_job, get_job, remove_job, update_job
 
-    if goal.get("job_id"):
-        remove_job(goal["job_id"])
-        goal["job_id"] = None
+    if not goal.get("checkin") or goal.get("done"):
+        if goal.get("job_id"):
+            remove_job(goal["job_id"])
+            goal["job_id"] = None
+        return
     chat_id = read_companion_state().get("chat_id")
-    if goal.get("checkin") and not goal.get("done") and not goal.get("paused") and chat_id:
-        job = create_job(prompt=_checkin_prompt(goal), schedule=cron_expr(goal["checkin"]),
-                         name=CHECKIN_JOB_PREFIX + goal["title"], deliver=f"companion:{chat_id}",
-                         attach_to_session=True, failure_deliver="local")
+    existing = get_job(goal["job_id"]) if goal.get("job_id") else None
+    if not chat_id:
+        if existing is not None:
+            update_job(existing["id"], {"enabled": False})
+        return
+    schedule = cron_expr(goal["checkin"])
+    prompt = _checkin_prompt(goal)
+    name = CHECKIN_JOB_PREFIX + goal["title"]
+    deliver = f"companion:{chat_id}"
+    paused = bool(goal.get("paused"))
+    if existing is not None:
+        update_job(
+            existing["id"],
+            {
+                "name": name,
+                "schedule": schedule,
+                "prompt": prompt,
+                "deliver": deliver,
+                "enabled": not paused,
+            },
+        )
+        return
+    goal["job_id"] = None
+    if not paused:
+        job = create_job(
+            prompt=prompt,
+            schedule=schedule,
+            name=name,
+            deliver=deliver,
+            attach_to_session=True,
+            failure_deliver="local",
+        )
         goal["job_id"] = job.get("id") if isinstance(job, dict) else None
 
 
@@ -248,7 +278,7 @@ def update_goal(goal_id: str, changes: dict[str, Any]) -> dict[str, Any]:
             goal["steps"] += _steps([changes["add_step"]])
         if "step" in changes:
             index = changes["step"]
-            if not isinstance(index, int) or not 1 <= index <= len(goal["steps"]):
+            if isinstance(index, bool) or not isinstance(index, int) or not 1 <= index <= len(goal["steps"]):
                 raise ValueError("找不到对应的步骤编号")
             status = changes.get("status")
             if status not in STATUSES:
@@ -258,6 +288,12 @@ def update_goal(goal_id: str, changes: dict[str, Any]) -> dict[str, Any]:
                 goal["steps"][index - 1]["note"] = str(changes["note"])[:120]
             _log(goal, "step", f"{_STEP_LOG[status]}第 {index} 步：{goal['steps'][index - 1]['text']}",
                  status=status, note=str(changes.get("note") or "")[:120])
+        if "remove_step" in changes and changes["remove_step"] is not None:
+            idx = changes["remove_step"]
+            if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(goal["steps"]):
+                raise ValueError("找不到对应的步骤编号")
+            removed = goal["steps"].pop(idx - 1)
+            _log(goal, "step", f"删掉了第 {idx} 步：{removed['text']}")
         if changes.get("output"):
             # A file this goal produced (its name in 资源库).
             _log(goal, "file", str(changes["output"])[:120])
@@ -273,7 +309,7 @@ def update_goal(goal_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         if "paused" in changes:
             # A paused goal keeps its plan but asks nothing until it is resumed.
             goal["paused"], reschedule = bool(changes["paused"]), True
-        if reschedule or "title" in changes or "step" in changes or "add_step" in changes:
+        if reschedule or "title" in changes or "step" in changes or "add_step" in changes or "remove_step" in changes:
             # The check-in prompt names the title and next step, so it follows them.
             _sync_job(goal)
         _write(goals)
@@ -296,6 +332,8 @@ def check_in_now(goal_id: str) -> None:
     goal = _find(_read(), goal_id)
     if not goal.get("job_id"):
         raise ValueError("这个目标没有设定跟进时间")
+    if goal.get("paused") or goal.get("done"):
+        raise ValueError("这个目标已暂停或完成")
     from muse.cron.jobs import trigger_job
 
     trigger_job(goal["job_id"])

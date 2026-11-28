@@ -140,9 +140,9 @@ if [ "$WITH_DATA" -eq 1 ]; then
       --exclude='*.pyc' \
       companion | tar -C "$D" -xf -
   fi
-  # 对话数据库：先拷贝至临时目录（含可能存在的 -wal/-shm）再调用 sqlite3.backup，
-  # 绝不触碰源文件字节，且服务运行中也能同时获得 muse.db 与 state.db 的一致快照
-  for db_name in muse.db state.db; do
+  # 对话与知识库数据库：先拷贝至临时目录（含可能存在的 -wal/-shm）再调用 sqlite3.backup，
+  # 绝不触碰源文件字节，且服务运行中也能同时获得一致快照
+  for db_name in muse.db state.db knowledge.db bookmarks.db; do
     if [ -f "$H/$db_name" ]; then
       "$PY" -I - "$H/$db_name" "$D/$db_name" <<'PYEOF'
 import shutil, sqlite3, sys, tempfile

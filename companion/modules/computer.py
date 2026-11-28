@@ -39,7 +39,7 @@ CDP_PORT = 9333
 BROWSER_SERVER = "browser"
 _BROWSER_TOOL_PREFIX = f"mcp__{BROWSER_SERVER}__"
 _BROWSER_TOOL_PREFIXES = (_BROWSER_TOOL_PREFIX, f"mcp_{BROWSER_SERVER}_")
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _FRAME_QUALITY = 60
 _FRAME_MAX = 1280
 _POLL_S = 1.5
@@ -264,13 +264,15 @@ def close_after_task(chat_id: str) -> None:
     """A chat's turn ended: if it used the browser, that task is over and the browser closes —
     unless something else (another chat, a scheduled job, or a pending browser approval card) still needs it."""
     if _has_pending_browser(chat_id):
-        _touch()
+        with _LOCK:
+            _touch()
         return
-    if chat_id not in _used_by:
-        return
-    _used_by.discard(chat_id)
-    if not _used_by and not _has_pending_browser(None):
-        close_browser()
+    with _LOCK:
+        if chat_id not in _used_by:
+            return
+        _used_by.discard(chat_id)
+        if not _used_by and not _has_pending_browser(None):
+            close_browser()
 
 
 _watching = False
@@ -397,8 +399,6 @@ def hand_over(reason: str, chat_id: Optional[str]) -> dict[str, Any]:
 def note_action(tool_name: str, args: Any, chat_id: Optional[str] = None) -> None:
     """What the agent just did in the browser (for the status line), and for which chat."""
     global _last_action
-    _used_by.add(chat_id)
-    _touch()
     verb = tool_name or ""
     for prefix in (*_BROWSER_TOOL_PREFIXES, "browser_"):
         if verb.startswith(prefix):
@@ -406,7 +406,10 @@ def note_action(tool_name: str, args: Any, chat_id: Optional[str] = None) -> Non
     detail = ""
     if isinstance(args, dict):
         detail = str(args.get("element") or args.get("url") or args.get("text") or args.get("key") or "")[:60]
-    _last_action = {"verb": verb, "detail": detail, "at": int(time.time() * 1000)}
+    with _LOCK:
+        _used_by.add(chat_id)
+        _touch()
+        _last_action = {"verb": verb, "detail": detail, "at": int(time.time() * 1000)}
 
 
 def _pages() -> list[dict[str, Any]]:

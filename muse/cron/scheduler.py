@@ -332,8 +332,8 @@ class CronScheduler:
                 logger.exception("muse.cron: scheduler tick error")
             if self._stop_event.is_set():
                 break
-            delay = self._compute_sleep_seconds()
             self.wake_event.clear()
+            delay = self._compute_sleep_seconds()
             if delay > 0:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.wake_event.wait(), timeout=delay)
@@ -353,6 +353,9 @@ class CronScheduler:
     async def run_job(self, job: dict[str, Any]) -> dict[str, Any]:
         """Execute one job (including optional monitor_url check, [SILENT] suppression, report)."""
         job_id = str(job.get("id") or "")
+        started_at = muse_now()
+        manual_seq = job.get("manual_run_seq")
+        mark_ctx = {"run_started_at": started_at, "expected_manual_seq": manual_seq}
         self._running_jobs.add(job_id)
         try:
             prompt = str(job.get("prompt") or "")
@@ -366,27 +369,29 @@ class CronScheduler:
                 outcome = await check_monitor(job, self_base_url=self._self_base_url)
                 if not outcome.ok:
                     err_clean = redact_error(outcome.error or "Monitor failed")
-                    cron_jobs.mark_job_run(job_id, success=False, error=err_clean)
+                    cron_jobs.mark_job_run(job_id, success=False, error=err_clean, **mark_ctx)
                     return {"status": "error", "error": err_clean}
                 if not outcome.changed:
-                    cron_jobs.mark_job_run(job_id, success=True, no_change=True)
+                    cron_jobs.mark_job_run(job_id, success=True, no_change=True, **mark_ctx)
                     return {"status": "no_change"}
                 if outcome.context_block:
                     prompt = f"{outcome.context_block}\n\n{prompt}".strip()
 
             if self._run_job_fn is None:
-                cron_jobs.mark_job_run(job_id, success=False, error="No cron job executor registered")
+                cron_jobs.mark_job_run(
+                    job_id, success=False, error="No cron job executor registered", **mark_ctx
+                )
                 return {"status": "error", "error": "No cron job executor registered"}
 
             try:
                 response = str(await self._run_job_fn(job, prompt) or "").strip()
             except Exception as exc:
                 err_msg = redact_error(f"{type(exc).__name__}: {exc}")
-                cron_jobs.mark_job_run(job_id, success=False, error=err_msg)
+                cron_jobs.mark_job_run(job_id, success=False, error=err_msg, **mark_ctx)
                 return {"status": "error", "error": err_msg}
 
             silent = response == "[SILENT]"
-            cron_jobs.mark_job_run(job_id, success=True, output=response, silent=silent)
+            cron_jobs.mark_job_run(job_id, success=True, output=response, silent=silent, **mark_ctx)
 
             chat_id = resolve_delivery_chat_id(job)
             if not silent and response and chat_id and self._deliver_fn is not None:

@@ -47,7 +47,7 @@ _PACK_DATA_ITEMS = (
     "vault",
 )
 _COMPANION_PACK_EXCLUDES = frozenset({"mcp", "devices.json", "attachments", "tmp", "__pycache__"})
-_PACK_SECRET_NAMES = frozenset({".env", "auth.json", "muse.db", "state.db", "media.key", "vapid_private.pem"})
+_PACK_SECRET_NAMES = frozenset({".env", "auth.json", "muse.db", "state.db", "knowledge.db", "bookmarks.db", "media.key", "vapid_private.pem"})
 
 
 # ── Pure-Python `musebot pack` helpers ───────────────────────────────────────
@@ -287,7 +287,7 @@ def pack_server_bundle(
                     )
 
                 with tempfile.TemporaryDirectory(prefix="muse-pack-db-") as db_tmp:
-                    for db_name in ("muse.db", "state.db"):
+                    for db_name in ("muse.db", "state.db", "knowledge.db", "bookmarks.db"):
                         src_db = data_home / db_name
                         if src_db.is_file():
                             dst_db = Path(db_tmp) / db_name
@@ -333,10 +333,10 @@ def _probe_sqlite_trigram() -> dict[str, Any]:
     }
 
 
-def _probe_muse_db(home: Path) -> dict[str, Any]:
-    db_path = home / "muse.db"
+def _probe_muse_db(home: Path, db_name: str = "muse.db") -> dict[str, Any]:
+    db_path = home / db_name
     if not db_path.is_file():
-        return {"exists": False, "healthy": False, "path": str(db_path), "detail": "muse.db not created yet"}
+        return {"exists": False, "healthy": False, "path": str(db_path), "detail": f"{db_name} not created yet"}
     try:
         conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3.0)
         try:
@@ -501,6 +501,7 @@ def run_doctor(*, home: Optional[Path] = None, repo_root: Optional[Path] = None,
     data_home = (home or get_muse_home()).resolve()
     sqlite_info = _probe_sqlite_trigram()
     db_info = _probe_muse_db(data_home)
+    kb_info = _probe_muse_db(data_home, "knowledge.db")
     perms_info = _probe_permissions(data_home)
 
     chromium = _find_chromium()
@@ -523,6 +524,7 @@ def run_doctor(*, home: Optional[Path] = None, repo_root: Optional[Path] = None,
         "python": {"version": ".".join(map(str, sys.version_info[:3])), "ok": sys.version_info >= (3, 11)},
         "sqlite": sqlite_info,
         "database": db_info,
+        "knowledge_db": kb_info,
         "permissions": perms_info,
         "browser": {"chromium": chromium, "playwright_runner": playwright_cmd, "ok": bool(chromium and playwright_cmd)},
         "voice": {"ffmpeg": ffmpeg_bin, "sensevoice_ready": sensevoice_ready},
@@ -531,7 +533,7 @@ def run_doctor(*, home: Optional[Path] = None, repo_root: Optional[Path] = None,
     }
     if clean_legacy:
         checks["clean_legacy"] = _clean_legacy_artifacts(root, data_home, db_info)
-    checks["ok"] = bool(checks["python"]["ok"] and sqlite_info["ok"] and perms_info["ok"])
+    checks["ok"] = bool(checks["python"]["ok"] and sqlite_info["ok"] and perms_info["ok"] and (not kb_info["exists"] or kb_info["healthy"]))
     return checks
 
 
@@ -617,6 +619,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  SQLite  : {sq['version']} trigram={sq['fts5_trigram']} ({'OK' if sq['ok'] else 'FAIL'})")
         db = report["database"]
         print(f"  muse.db : exists={db['exists']} healthy={db['healthy']} ({db['detail']})")
+        if report.get("knowledge_db", {}).get("exists"):
+            print(f"  know.db : healthy={report['knowledge_db']['healthy']} ({report['knowledge_db']['detail']})")
         print(f"  Perms   : {'OK' if report['permissions']['ok'] else report['permissions']['insecure_files']}")
         print(f"  Browser : chromium={bool(report['browser']['chromium'])} runner={bool(report['browser']['playwright_runner'])}")
         print(f"  Voice   : ffmpeg={bool(report['voice']['ffmpeg'])} sensevoice={report['voice']['sensevoice_ready']}")

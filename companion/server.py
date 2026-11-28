@@ -364,16 +364,22 @@ async def _goals_change(adapter: "CompanionAdapter", payload: dict[str, Any]) ->
 
 async def _triggers_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
     trigger_id, action = payload.get("id"), payload.get("action")
-    if action not in {"remove", "pause", "resume"} or not isinstance(trigger_id, str):
+    if action not in {"remove", "pause", "resume", "test"} or not isinstance(trigger_id, str):
         raise ApiError(400, "操作类型或触发器 ID 不正确")
+    test_result: Optional[dict[str, Any]] = None
     try:
         if action == "remove":
             await asyncio.to_thread(triggers.remove_trigger, trigger_id)
+        elif action == "test":
+            test_result = await asyncio.to_thread(triggers.test_trigger, trigger_id)
         else:
             await asyncio.to_thread(triggers.set_paused, trigger_id, action == "pause")
     except ValueError as exc:
         raise ApiError(409, str(exc)) from None
-    return {"triggers": await asyncio.to_thread(triggers.list_triggers)}
+    result: dict[str, Any] = {"triggers": await asyncio.to_thread(triggers.list_triggers)}
+    if test_result is not None:
+        result["test_result"] = test_result
+    return result
 
 
 async def _devices_remove(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
@@ -710,6 +716,18 @@ async def _models_add(adapter: "CompanionAdapter", payload: dict[str, Any]) -> A
         raise ApiError(400, str(exc)) from None
 
 
+async def _cleanup_deleted_chats(adapter: "CompanionAdapter", chat_ids: list[str]) -> None:
+    """Release in-memory actors, followups caches, and active DB sessions for deleted chats."""
+    engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
+    del_chat_fn = getattr(adapter, "delete_chat", None) or getattr(engine, "delete_chat", None)
+    for cid in chat_ids:
+        if not cid:
+            continue
+        followups.invalidate_followups(cid)
+        if callable(del_chat_fn):
+            await del_chat_fn(cid)
+
+
 async def _helpers_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
     """帮手: create one (from a template or from scratch), change it (name, emoji, job, how it works, model,
     notes), put a default one back as it came, or delete one."""
@@ -741,7 +759,9 @@ async def _helpers_change(adapter: "CompanionAdapter", payload: dict[str, Any]) 
             # 画一个头像: the image model draws its face.
             await asyncio.to_thread(helpers.generate_avatar, adapter.store, helper_id, str(payload.get("idea") or ""))
         elif action == "delete":
-            await asyncio.to_thread(helpers.delete, adapter.store, helper_id)
+            deleted_chats = await asyncio.to_thread(helpers.delete, adapter.store, helper_id)
+            if deleted_chats:
+                await _cleanup_deleted_chats(adapter, deleted_chats)
         else:
             raise ApiError(400, "不支持的帮手操作")
     except ValueError as exc:
@@ -762,7 +782,9 @@ async def _groups_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -
             await asyncio.to_thread(helpers.update_group, adapter.store, group_id,
                                     payload.get("name") if "name" in payload else None, members)
         elif action == "delete":
-            await asyncio.to_thread(helpers.delete_group, adapter.store, group_id)
+            deleted_chats = await asyncio.to_thread(helpers.delete_group, adapter.store, group_id)
+            if deleted_chats:
+                await _cleanup_deleted_chats(adapter, deleted_chats)
         else:
             raise ApiError(400, "不支持的群聊操作")
     except ValueError as exc:
@@ -853,11 +875,7 @@ async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) ->
                 if h.get("chat_id"):
                     protected.add(str(h["chat_id"]))
         removed = await asyncio.to_thread(adapter.store.prune_empty, protected)
-        del_chat_fn = getattr(adapter, "delete_chat", None) or getattr(engine, "delete_chat", None)
-        for cid in removed:
-            followups.invalidate_followups(cid)
-            if callable(del_chat_fn):
-                await del_chat_fn(cid)
+        await _cleanup_deleted_chats(adapter, removed)
         return {"sessions": await asyncio.to_thread(adapter.store.list), "removed_count": len(removed)}
 
     if action == "delete" and chat_id and not await asyncio.to_thread(adapter.store.exists, chat_id):
@@ -966,10 +984,7 @@ async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) ->
         await asyncio.to_thread(adapter.store.set_title, chat_id, title)
     else:
         await asyncio.to_thread(adapter.store.delete, chat_id)
-        followups.invalidate_followups(chat_id)
-        del_chat_fn = getattr(adapter, "delete_chat", None) or getattr(getattr(adapter, "engine", None), "delete_chat", None)
-        if callable(del_chat_fn):
-            await del_chat_fn(chat_id)
+        await _cleanup_deleted_chats(adapter, [chat_id])
     return {"sessions": await asyncio.to_thread(adapter.store.list)}
 
 

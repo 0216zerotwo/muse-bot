@@ -42,6 +42,7 @@ KINDS = ("webhook", "page", "email", "calendar")
 JOB_PREFIX = "自动触发："
 _LOCK = threading.Lock()
 _PAYLOAD_CHARS = 4000
+_PAYLOAD_QUEUE_MAX = 5
 _PAGE_CHARS = 8000
 _DEFAULT_EVERY = {"page": 60, "email": 30, "calendar": 15}
 _SERVICE = {"email": re.compile(r"mail|gmail|outlook|imap", re.I), "calendar": re.compile(r"calendar|caldav|google-workspace|microsoft-365", re.I)}
@@ -143,24 +144,45 @@ def _schedule_for(trigger: dict[str, Any]) -> str:
 
 
 def _sync_job(trigger: dict[str, Any]) -> None:
-    from muse.cron.jobs import create_job, remove_job
+    from muse.cron.jobs import create_job, get_job, update_job
 
-    if trigger.get("job_id"):
-        remove_job(trigger["job_id"])
-        trigger["job_id"] = None
     chat_id = read_companion_state().get("chat_id")
     if trigger.get("owner"):
         from .helpers import find
 
         chat_id = (find(trigger["owner"]) or {}).get("chat_id")
-    if not chat_id or trigger.get("paused"):
+    existing = get_job(trigger["job_id"]) if trigger.get("job_id") else None
+    if not chat_id:
+        if existing is not None:
+            update_job(existing["id"], {"enabled": False})
+        return
+    schedule = _schedule_for(trigger)
+    prompt = _prompt(trigger)
+    name = JOB_PREFIX + trigger["name"]
+    deliver = f"companion:{chat_id}"
+    paused = bool(trigger.get("paused"))
+    if existing is not None:
+        changes: dict[str, Any] = {
+            "name": name,
+            "schedule": schedule,
+            "prompt": prompt,
+            "deliver": deliver,
+            "enabled": not paused,
+        }
+        if trigger["kind"] in ("webhook", "page"):
+            changes["monitor_url"] = _state_url(trigger)
+        if paused:
+            changes["paused_reason"] = "在 App 里暂停"
+        update_job(existing["id"], changes)
+        return
+    trigger["job_id"] = None
+    if paused:
         return
     options: dict[str, Any] = {}
     if trigger["kind"] in ("webhook", "page"):
         options["monitor_url"] = _state_url(trigger)
-    schedule = _schedule_for(trigger)
-    job = create_job(prompt=_prompt(trigger), schedule=schedule, name=JOB_PREFIX + trigger["name"],
-                     deliver=f"companion:{chat_id}", attach_to_session=True, failure_deliver="local", **options)
+    job = create_job(prompt=prompt, schedule=schedule, name=name,
+                     deliver=deliver, attach_to_session=True, failure_deliver="local", **options)
     trigger["job_id"] = job.get("id") if isinstance(job, dict) else None
 
 
@@ -225,7 +247,7 @@ def add_trigger(kind: str, name: str, instruction: str, url: Optional[str] = Non
     trigger = {"id": uuid.uuid4().hex[:10], "kind": kind, "name": name, "instruction": instruction,
                "url": url if kind == "page" else None, "every": every if kind != "webhook" else None,
                "key": secrets.token_urlsafe(18), "created_at": int(time.time() * 1000),
-               "payload": None, "fired_at": None, "paused": False, "job_id": None, "owner": owner or None}
+               "payload": [], "fired_at": None, "paused": False, "job_id": None, "owner": owner or None}
     with _LOCK:
         triggers = _read()
         _sync_job(trigger)
@@ -262,9 +284,42 @@ def set_paused(trigger_id: str, paused: bool) -> dict[str, Any]:
     return trigger
 
 
+def _last_run_summary(job_id: Optional[str]) -> Optional[dict[str, Any]]:
+    if not job_id:
+        return None
+    try:
+        from muse.cron.jobs import get_job
+
+        job = get_job(str(job_id))
+    except Exception:
+        job = None
+    if not isinstance(job, dict):
+        return None
+    last_run_at = job.get("last_run_at")
+    last_status = job.get("last_status")
+    last_error = job.get("last_error")
+    if not last_run_at and not last_status and not last_error:
+        return None
+    at_ms: Optional[int] = None
+    if isinstance(last_run_at, str) and last_run_at:
+        with contextlib.suppress(ValueError):
+            from datetime import datetime
+
+            at_ms = int(datetime.fromisoformat(last_run_at.replace("Z", "+00:00")).timestamp() * 1000)
+    return {
+        "at": last_run_at,
+        "at_ms": at_ms,
+        "status": last_status,
+        "error": last_error,
+        "run_count": int(job.get("run_count") or 0),
+    }
+
+
 def public(trigger: dict[str, Any]) -> dict[str, Any]:
     """For the app and the companion: no key, except inside a webhook's own URL."""
-    data = {k: v for k, v in trigger.items() if k not in ("key", "payload", "job_id")}
+    data = {k: v for k, v in trigger.items() if k not in ("key", "payload", "last_payload", "last_fired_at")}
+    data["job_id"] = trigger.get("job_id")
+    data["last_run"] = _last_run_summary(trigger.get("job_id"))
     if trigger.get("owner"):
         from .helpers import find
 
@@ -284,8 +339,23 @@ def _check_key(trigger: dict[str, Any], key: Optional[str]) -> bool:
     return bool(key) and hmac.compare_digest(str(key), str(trigger.get("key")))
 
 
+def _payload_queue(trigger: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = trigger.get("payload")
+    if isinstance(raw, list):
+        queue: list[dict[str, Any]] = []
+        for item in raw:
+            if isinstance(item, dict):
+                queue.append({"body": str(item.get("body") or "")[:_PAYLOAD_CHARS], "fired_at": item.get("fired_at")})
+            elif item is not None:
+                queue.append({"body": str(item)[:_PAYLOAD_CHARS], "fired_at": trigger.get("fired_at")})
+        return queue
+    if isinstance(raw, str) and raw:
+        return [{"body": raw[:_PAYLOAD_CHARS], "fired_at": trigger.get("fired_at")}]
+    return []
+
+
 def receive(trigger_id: str, key: Optional[str], body: str) -> bool:
-    """A webhook POST: keep the payload and run the job now. False for a wrong id or key."""
+    """A webhook POST: enqueue payload (FIFO cap 5) and run the job now. False for wrong id/key."""
     from muse.cron.jobs import trigger_job
 
     with _LOCK:
@@ -293,15 +363,26 @@ def receive(trigger_id: str, key: Optional[str], body: str) -> bool:
         trigger = next((t for t in triggers if t.get("id") == trigger_id and t["kind"] == "webhook"), None)
         if trigger is None or not _check_key(trigger, key) or trigger.get("paused"):
             return False
-        trigger["payload"] = body[:_PAYLOAD_CHARS]
-        trigger["fired_at"] = int(time.time() * 1000)
+        queue = _payload_queue(trigger)
+        now_ms = int(time.time() * 1000)
+        prev_ms = max(
+            [int(trigger.get("fired_at") or 0), *(int(e.get("fired_at") or 0) for e in queue if e.get("fired_at"))]
+        )
+        fired_at = max(now_ms, prev_ms + 1)
+        queue.append({"body": str(body or "")[:_PAYLOAD_CHARS], "fired_at": fired_at})
+        trigger["payload"] = queue[-_PAYLOAD_QUEUE_MAX:]
+        trigger["fired_at"] = fired_at
         _write(triggers)
-    if trigger.get("job_id"):
-        trigger_job(trigger["job_id"])
+        job_id = trigger.get("job_id")
+    if job_id:
+        trigger_job(job_id)
     return True
 
 
-def _page_text(url: str) -> str:
+_TITLE_RE = re.compile(r"(?is)<title\b[^>]*>(.*?)</title>")
+
+
+def _fetch_page_preview(url: str) -> tuple[str, str]:
     import html
 
     raw, headers = net_safety.fetch_bytes(
@@ -319,22 +400,95 @@ def _page_text(url: str) -> str:
         body = raw.decode(charset, errors="replace")
     except LookupError:
         body = raw.decode("utf-8", errors="replace")
+    title_match = _TITLE_RE.search(body)
+    title = (
+        " ".join(html.unescape(re.sub(r"(?s)<[^>]+>", " ", title_match.group(1))).split())[:120]
+        if title_match
+        else ""
+    )
     text = re.sub(r"(?is)<(script|style|noscript|svg|head)\b.*?</\1>", " ", body)
     text = html.unescape(re.sub(r"(?s)<[^>]+>", "\n", text))
     lines = [" ".join(line.split()) for line in text.splitlines()]
-    return "\n".join(line for line in lines if line)[:_PAGE_CHARS]
+    return title, "\n".join(line for line in lines if line)[:_PAGE_CHARS]
+
+
+def _page_text(url: str) -> str:
+    return _fetch_page_preview(url)[1]
 
 
 def state(trigger_id: str, key: Optional[str]) -> Optional[str]:
     """What the monitor compares between runs; ``None`` for a wrong id or key."""
-    trigger = next((t for t in _read() if t.get("id") == trigger_id), None)
-    if trigger is None or not _check_key(trigger, key):
-        return None
-    if trigger["kind"] == "webhook":
-        return f"收到时间：{trigger.get('fired_at') or '还没有'}\n{trigger.get('payload') or ''}"
-    if trigger["kind"] == "page":
-        return _page_text(trigger["url"])
+    with _LOCK:
+        triggers = _read()
+        trigger = next((t for t in triggers if t.get("id") == trigger_id), None)
+        if trigger is None or not _check_key(trigger, key):
+            return None
+        kind = trigger["kind"]
+        if kind == "webhook":
+            queue = _payload_queue(trigger)
+            if queue:
+                entry = queue.pop(0)
+                body = str(entry.get("body") or "")
+                fired_at = entry.get("fired_at") or trigger.get("fired_at")
+                trigger["payload"] = queue
+                trigger["last_payload"] = body
+                trigger["last_fired_at"] = fired_at
+                _write(triggers)
+            else:
+                body = str(trigger.get("last_payload") or "")
+                fired_at = trigger.get("last_fired_at") or trigger.get("fired_at")
+            remaining = len(queue)
+            job_id = trigger.get("job_id")
+            paused = bool(trigger.get("paused"))
+        elif kind == "page":
+            url = str(trigger.get("url") or "")
+    if kind == "webhook":
+        if remaining > 0 and job_id and not paused:
+            from muse.cron.jobs import trigger_job
+
+            trigger_job(job_id)
+        return f"收到时间：{fired_at or '还没有'}\n{body}"
+    if kind == "page":
+        return _page_text(url)
     return ""
+
+
+def test_trigger(trigger_id: str) -> dict[str, Any]:
+    """Run an immediate safe probe/test event for a trigger and return user-facing diagnostics."""
+    with _LOCK:
+        trigger = dict(_find(_read(), trigger_id))
+    kind = trigger.get("kind")
+    if kind == "page":
+        from muse.mcp.config import redact_error
+
+        try:
+            title, text = _fetch_page_preview(str(trigger.get("url") or ""))
+        except Exception as exc:
+            err = redact_error(str(exc) or type(exc).__name__)
+            return {"ok": False, "message": f"抓取失败：{err}"}
+        snippet = text[:300].strip()
+        if title and snippet and not snippet.startswith(title):
+            preview = f"{title}\n{snippet}"
+        else:
+            preview = snippet or title
+        msg = f"抓取成功（{title}）" if title else "网页抓取成功，连通正常"
+        return {"ok": True, "message": msg, "title": title, "preview": preview}
+    if trigger.get("paused"):
+        return {"ok": False, "message": "触发器已暂停，请先恢复后再试跑"}
+    if kind == "webhook":
+        test_payload = json.dumps(
+            {"event": "test", "trigger_id": trigger["id"], "name": trigger["name"], "at": int(time.time() * 1000)},
+            ensure_ascii=False,
+        )
+        receive(trigger["id"], trigger.get("key"), test_payload)
+        msg = "已注入测试事件并触发试跑" if trigger.get("job_id") else "已注入测试事件（等待对话就绪后执行）"
+        return {"ok": True, "message": msg, "preview": test_payload}
+    if trigger.get("job_id"):
+        from muse.cron.jobs import trigger_job
+
+        trigger_job(trigger["job_id"])
+        return {"ok": True, "message": "已触发一次立即检查，稍后可查看运行记录"}
+    return {"ok": False, "message": "定时任务尚未就绪，请先确认主对话已初始化"}
 
 
 # ── the companion's tools ─────────────────────────────────────────────────────────────────────────

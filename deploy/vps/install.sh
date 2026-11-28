@@ -341,6 +341,8 @@ for secret_file in \
   "$DATA/auth.json" \
   "$DATA/muse.db" \
   "$DATA/state.db" \
+  "$DATA/knowledge.db" \
+  "$DATA/bookmarks.db" \
   "$DATA/projects.db" \
   "$DATA/config.yaml" \
   "$DATA/companion/devices.json" \
@@ -434,7 +436,11 @@ fi
 cleanup_backups
 rm -rf "$DATA/companion-lib"
 if [ -f "$DATA/muse.db" ]; then chmod 600 "$DATA/muse.db"; fi
-for wal_file in "$DATA/muse.db-wal" "$DATA/muse.db-shm"; do
+for wal_file in \
+  "$DATA/muse.db-wal" "$DATA/muse.db-shm" \
+  "$DATA/state.db" "$DATA/state.db-wal" "$DATA/state.db-shm" \
+  "$DATA/knowledge.db" "$DATA/knowledge.db-wal" "$DATA/knowledge.db-shm" \
+  "$DATA/bookmarks.db" "$DATA/bookmarks.db-wal" "$DATA/bookmarks.db-shm"; do
   if [ -f "$wal_file" ]; then chmod 600 "$wal_file"; fi
 done
 
