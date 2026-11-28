@@ -1,4 +1,4 @@
-"""Native Agent knowledge base tools: `knowledge_search` and `knowledge_list`."""
+"""Native Agent knowledge base tools: `knowledge_search`, `knowledge_list`, and `knowledge_import_url`."""
 
 from __future__ import annotations
 
@@ -120,6 +120,57 @@ def knowledge_list_handler(
     )
 
 
+def knowledge_import_url_handler(
+    args: dict[str, Any],
+    *,
+    home: Optional[Path] = None,
+    **_: Any,
+) -> str:
+    """Fetch a public HTTP(S) URL, convert it into clean chunks, and store it in the knowledge base."""
+    url = str(args.get("url") or "").strip()
+    if not url:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Parameter 'url' is required.",
+            },
+            ensure_ascii=False,
+        )
+    collection_arg = str(args.get("collection") or "").strip()
+    title_arg = str(args.get("title") or "").strip() or None
+    replace_existing = args.get("replace_existing", True) is not False
+
+    from companion.modules.knowledge import DEFAULT_COLLECTION, ingest_url
+
+    eff_collection = collection_arg or DEFAULT_COLLECTION
+    try:
+        doc = ingest_url(
+            url,
+            title=title_arg,
+            collection=eff_collection,
+            replace_existing=replace_existing,
+            home=home,
+        )
+    except Exception as exc:
+        return json.dumps(
+            {
+                "success": False,
+                "error": str(exc),
+                "url": url,
+            },
+            ensure_ascii=False,
+        )
+
+    return json.dumps(
+        {
+            "success": True,
+            "document": doc,
+            "summary": f"已将《{doc['title']}》导入知识库分组「{doc['collection']}」（共 {doc['chunk_count']} 段）。",
+        },
+        ensure_ascii=False,
+    )
+
+
 def knowledge_search(query: str, collection: str = "", limit: int = 5, *, home: Optional[Path] = None) -> str:
     """Convenience function calling `knowledge_search_handler`."""
     return knowledge_search_handler({"query": query, "collection": collection, "limit": limit}, home=home)
@@ -128,6 +179,20 @@ def knowledge_search(query: str, collection: str = "", limit: int = 5, *, home: 
 def knowledge_list(collection: str = "", *, home: Optional[Path] = None) -> str:
     """Convenience function calling `knowledge_list_handler`."""
     return knowledge_list_handler({"collection": collection}, home=home)
+
+
+def knowledge_import_url(
+    url: str,
+    collection: str = "",
+    title: str = "",
+    *,
+    home: Optional[Path] = None,
+) -> str:
+    """Convenience function calling `knowledge_import_url_handler`."""
+    return knowledge_import_url_handler(
+        {"url": url, "collection": collection, "title": title},
+        home=home,
+    )
 
 
 KNOWLEDGE_SEARCH_SCHEMA: dict[str, Any] = {
@@ -176,6 +241,35 @@ KNOWLEDGE_LIST_SCHEMA: dict[str, Any] = {
 }
 
 
+KNOWLEDGE_IMPORT_URL_SCHEMA: dict[str, Any] = {
+    "name": "knowledge_import_url",
+    "description": (
+        "Fetch a public HTTP(S) web page, Markdown note, PDF, or plain-text/code URL, convert it into "
+        "clean structured Markdown/text chunks, and save or sync it into the user's personal knowledge base."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "Public http:// or https:// URL to fetch and import into the knowledge base.",
+            },
+            "collection": {
+                "type": "string",
+                "description": "Optional target collection/group name (defaults to '默认' when empty).",
+                "default": "",
+            },
+            "title": {
+                "type": "string",
+                "description": "Optional custom document title (auto-extracted from page <title> or URL when empty).",
+                "default": "",
+            },
+        },
+        "required": ["url"],
+    },
+}
+
+
 def register_knowledge_tools(registry: Any) -> None:
     registry.register(
         "knowledge_search",
@@ -189,12 +283,21 @@ def register_knowledge_tools(registry: Any) -> None:
         schema=KNOWLEDGE_LIST_SCHEMA,
         handler=knowledge_list_handler,
     )
+    registry.register(
+        "knowledge_import_url",
+        toolset=TOOLSET,
+        schema=KNOWLEDGE_IMPORT_URL_SCHEMA,
+        handler=knowledge_import_url_handler,
+    )
 
 
 __all__ = [
+    "KNOWLEDGE_IMPORT_URL_SCHEMA",
     "KNOWLEDGE_LIST_SCHEMA",
     "KNOWLEDGE_SEARCH_SCHEMA",
     "TOOLSET",
+    "knowledge_import_url",
+    "knowledge_import_url_handler",
     "knowledge_list",
     "knowledge_list_handler",
     "knowledge_search",

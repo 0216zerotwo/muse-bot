@@ -26,7 +26,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from .modules import chat_branch
 from .modules import chat_export as chat_export_module
 from .modules import chat_search as chat_search_module
-from .modules import automations, avatars, chat_context, companion_state, computer, connections, creations, feed, followups, helpers, ideas, knowledge, memory, memory_learn, model_catalog, models, oauth_login, permissions, plans, push, routines, skills_page, stt_sensevoice, triggers, tts_api, vault, widgets
+from .modules import automations, avatars, bookmarks, chat_context, companion_state, computer, connections, creations, feed, followups, helpers, ideas, knowledge, memory, memory_learn, model_catalog, models, oauth_login, permissions, plans, push, routines, skills_page, stt_sensevoice, triggers, tts_api, vault, widgets
 from .approvals import SCOPES as APPROVAL_SCOPES
 from .media import child_file
 from .store import chat_id_of
@@ -527,6 +527,44 @@ async def _creations_save(adapter: "CompanionAdapter", payload: dict[str, Any]) 
     return {**(await asyncio.to_thread(_creations, adapter)), "saved_id": rel, "updated": bool(creation_id)}
 
 
+async def _creations_versions(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
+    creation_id = str(payload.get("id") or payload.get("creation_id") or "").strip()
+    if not creation_id:
+        raise ApiError(400, "缺少作品 ID")
+    action = str(payload.get("action") or "list").strip() or "list"
+    try:
+        if action == "list":
+            return await asyncio.to_thread(creations.list_versions, creation_id)
+        if action == "read":
+            version_id = str(payload.get("version_id") or "").strip()
+            if not version_id:
+                raise ApiError(400, "缺少历史版本 ID")
+            return await asyncio.to_thread(creations.read_version, creation_id, version_id)
+        if action == "restore":
+            version_id = str(payload.get("version_id") or "").strip()
+            if not version_id:
+                raise ApiError(400, "缺少历史版本 ID")
+            restored = await asyncio.to_thread(creations.restore_version, creation_id, version_id)
+            return {
+                **(await asyncio.to_thread(_creations, adapter)),
+                "restored_id": restored["id"],
+                "content": restored["content"],
+                "versions": restored["versions"],
+            }
+    except ValueError as exc:
+        msg = str(exc)
+        raise ApiError(404 if "找不到" in msg else 400, msg) from None
+    raise ApiError(400, "不支持的作品版本操作")
+
+
+async def _bookmarks_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
+    try:
+        return await asyncio.to_thread(bookmarks.change_bookmark, payload, store=adapter.store)
+    except ValueError as exc:
+        msg = str(exc)
+        raise ApiError(404 if "找不到" in msg else 400, msg) from None
+
+
 async def _knowledge_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
     action = payload.get("action")
     list_collection = str(payload.get("list_collection") or "").strip() or None
@@ -567,6 +605,27 @@ async def _knowledge_change(adapter: "CompanionAdapter", payload: dict[str, Any]
             status = 404 if "找不到" in msg else 409 if "已存在" in msg else 400
             raise ApiError(status, msg) from None
         return {**(await asyncio.to_thread(knowledge.list_knowledge, collection=list_collection)), "document": updated}
+    if action in ("ingest_url", "import_url"):
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            raise ApiError(400, "请填写要抓取的网页链接")
+        raw_title = payload.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            raise ApiError(400, "标题格式不正确")
+        title = raw_title.strip() or None if isinstance(raw_title, str) else None
+        collection = str(payload.get("collection") or "").strip() or knowledge.DEFAULT_COLLECTION
+        replace_existing = payload.get("replace_existing", True) is not False
+        try:
+            doc = await asyncio.to_thread(
+                knowledge.ingest_url,
+                url,
+                title=title,
+                collection=collection,
+                replace_existing=replace_existing,
+            )
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {**(await asyncio.to_thread(knowledge.list_knowledge, collection=list_collection)), "added": doc}
     if action == "import_creation":
         creation_id = str(payload.get("creation_id") or payload.get("id") or "").strip()
         if not creation_id:
@@ -1094,6 +1153,8 @@ MUTATIONS: dict[str, Mutation] = {
     "companion.avatars.delete": _avatar_action("delete"),
     "companion.creations.hide": _creations_hide,
     "companion.creations.save": _creations_save,
+    "companion.creations.versions": _creations_versions,
+    "companion.bookmarks.change": _bookmarks_change,
     "companion.knowledge.change": _knowledge_change,
     "companion.ideas.refresh": _ideas_refresh,
     "companion.memory.forget": _memory_forget,
@@ -1316,6 +1377,28 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
         )
         return JSONResponse(payload, headers=NO_STORE)
 
+    async def bookmarks_view(request: Request) -> Response:
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401, headers=NO_STORE)
+        qp = request.query_params
+        query = (qp.get("q") or "").strip() or None
+        chat_id = (qp.get("chat_id") or "").strip() or None
+        tag = (qp.get("tag") or "").strip() or None
+        raw_limit = (qp.get("limit") or "").strip()
+        try:
+            limit = int(raw_limit) if raw_limit else bookmarks.DEFAULT_BOOKMARK_LIMIT
+        except ValueError:
+            limit = bookmarks.DEFAULT_BOOKMARK_LIMIT
+        payload = await asyncio.to_thread(
+            bookmarks.list_bookmarks,
+            query=query,
+            chat_id=chat_id,
+            tag=tag,
+            limit=limit,
+            store=adapter.store,
+        )
+        return JSONResponse(payload, headers=NO_STORE)
+
     async def tts_synthesize(request: Request) -> Response:
         """按需神经语音朗读：清洗文本、本地 SHA-256 缓存并通过安全签名媒体 URL 返回。"""
         if not _origin_allowed(request):
@@ -1444,6 +1527,9 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
             unquote(qp.get("collection") or request.headers.get("x-collection") or "").strip()
             or knowledge.DEFAULT_COLLECTION
         )
+        list_collection = (
+            unquote(qp.get("list_collection") or request.headers.get("x-list-collection") or "").strip() or None
+        )
         title = unquote(qp.get("title") or request.headers.get("x-title") or "").strip() or None
         file_bytes = raw
 
@@ -1478,6 +1564,9 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
                 form_collection = str(form.get("collection") or "").strip()
                 if form_collection:
                     collection = form_collection
+                form_list_collection = str(form.get("list_collection") or "").strip()
+                if form_list_collection:
+                    list_collection = form_list_collection
                 form_title = str(form.get("title") or "").strip()
                 if form_title:
                     title = form_title
@@ -1502,7 +1591,7 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400, headers=NO_STORE)
 
-        listing = await asyncio.to_thread(knowledge.list_knowledge)
+        listing = await asyncio.to_thread(knowledge.list_knowledge, collection=list_collection)
         return JSONResponse({**listing, "added": added}, headers=NO_STORE)
 
     async def creation_file(request: Request) -> Response:
@@ -1624,6 +1713,7 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
         Route("/api/webui/companion", companion),
         Route("/api/webui/approvals", approvals),
         Route("/api/webui/companion/search", chat_search),
+        Route("/api/webui/companion/bookmarks", bookmarks_view),
         Route("/api/webui/companion/tts", tts_synthesize, methods=["POST"]),
         Route(TTS_PREFIX + "/{sig}/{payload}", tts_file),
         Route("/api/webui/approvals/grants", guarded(lambda: _grants(adapter))),
