@@ -38,6 +38,7 @@ jobs:
           node --check deploy/npm/bin/musebot.js
           python3 -m py_compile \
             tools/setup.py \
+            tools/check_secrets.py \
             tools/companion-pair.py \
             tools/companion_api_probe.py \
             tools/companion_ws_probe.py \
@@ -46,6 +47,8 @@ jobs:
             tools/icon-runs/contact_sheet.py \
             ios/scripts/validate.py \
             android/scripts/validate.py
+      - name: Scan repository for leaked secrets and forbidden files
+        run: python3 tools/check_secrets.py
       - name: Validate iOS & Android project and workflow contracts
         run: |
           set -euo pipefail
