@@ -18,18 +18,33 @@ enum CompanionTab: String, CaseIterable, Identifiable {
 
 @MainActor
 struct CompanionRootView: View {
+    private enum RootSheet: Identifiable {
+        case settings
+        case appearance
+        case identity
+        case sessionControls(String)
+        case bookmarks
+        case exportedChat(SharedFile)
+
+        var id: String {
+            switch self {
+            case .settings: return "settings"
+            case .appearance: return "appearance"
+            case .identity: return "identity"
+            case .sessionControls(let chatID): return "sessionControls-\(chatID)"
+            case .bookmarks: return "bookmarks"
+            case .exportedChat(let file): return "export-\(file.id.uuidString)"
+            }
+        }
+    }
+
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var menu = false
-    @State private var settings = false
-    @State private var bookmarks = false
-    @State private var identity = false
-    @State private var appearance = false
+    @State private var activeSheet: RootSheet?
     @State private var keyboardUp = false
     @State private var editSide = false
     @State private var sideName = ""
-    @State private var sessionControls = false
-    @State private var exportedChatFile: SharedFile?
     @State private var exportCleanupFolder: URL?
     @State private var exportingChat = false
     @State private var selectedTab = CompanionTab.chat
@@ -69,45 +84,73 @@ struct CompanionRootView: View {
 
     private func applyRootSheets<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(isPresented: $settings) {
-                SettingsView().presentationDetents([.large]).presentationDragIndicator(.visible).tint(CompanionPalette.primary)
-                    .environment(\.openAppearance, {
-                        settings = false
-                        Task { try? await Task.sleep(for: .milliseconds(450)); appearance = true }
-                    })
+            .sheet(item: $activeSheet, onDismiss: handleRootSheetDismiss) { sheet in
+                rootSheetContent(sheet)
             }
-            // 外观 sits low over the main screen, so the chat above it previews each choice.
-            .sheet(isPresented: $appearance) {
-                AppearanceSettingsPage()
-                    .presentationDetents([.height(300)]).presentationDragIndicator(.visible)
-                    .presentationBackgroundInteraction(.enabled).presentationBackground(.regularMaterial)
-                    .tint(CompanionPalette.primary)
-            }
-            .sheet(isPresented: $identity) {
-                IdentityView().presentationDetents([.large]).presentationDragIndicator(.hidden).tint(CompanionPalette.primary)
-            }
-            .sheet(isPresented: $sessionControls) {
-                ChatSessionControlsSheet(chatID: store.currentChatID)
-                    .environmentObject(store)
-            }
-            .sheet(item: $exportedChatFile, onDismiss: { exportedChatFile = nil; cleanupExportedChat() }) { file in
-                ShareSheet(items: [file.url])
-            }
-            .sheet(isPresented: $bookmarks) {
-                BookmarksSheet(
-                    onJumpToTurn: { chatID, turnID, role in
-                        store.revealTurn = turnID
-                        store.revealRole = role
-                        selectedTab = .chat
-                        Task { await store.changeChat(chatID) }
-                        Haptics.selection()
-                    },
-                    onQuoteAsk: { prompt, quote in
-                        store.composeDraft(prompt, quote: quote)
+    }
+
+    @ViewBuilder
+    private func rootSheetContent(_ sheet: RootSheet) -> some View {
+        switch sheet {
+        case .settings:
+            SettingsView()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .tint(CompanionPalette.primary)
+                .environment(\.openAppearance, {
+                    activeSheet = nil
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(450))
+                        activeSheet = .appearance
                     }
-                )
+                })
+        case .appearance:
+            // 外观 sits low over the main screen, so the chat above it previews each choice.
+            AppearanceSettingsPage()
+                .presentationDetents([.height(300)])
+                .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.enabled)
+                .presentationBackground(.regularMaterial)
+                .tint(CompanionPalette.primary)
+        case .identity:
+            IdentityView()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+                .tint(CompanionPalette.primary)
+        case .sessionControls(let chatID):
+            ChatSessionControlsSheet(chatID: chatID)
                 .environmentObject(store)
-            }
+        case .exportedChat(let file):
+            ShareSheet(items: [file.url])
+        case .bookmarks:
+            BookmarksSheet(
+                onJumpToTurn: { chatID, turnID, role in
+                    store.revealTurn = turnID
+                    store.revealRole = role
+                    selectedTab = .chat
+                    Task { await store.changeChat(chatID) }
+                    Haptics.selection()
+                },
+                onQuoteAsk: { prompt, quote in
+                    store.composeDraft(prompt, quote: quote)
+                }
+            )
+            .environmentObject(store)
+        }
+    }
+
+    private func handleRootSheetDismiss() {
+        if case .exportedChat = activeSheet { return }
+        cleanupExportedChat()
+    }
+
+    private func dismissNavigationSheets() {
+        switch activeSheet {
+        case .settings, .bookmarks, .identity:
+            activeSheet = nil
+        default:
+            break
+        }
     }
 
     private func applyRootAlerts<Content: View>(_ content: Content) -> some View {
@@ -124,7 +167,7 @@ struct CompanionRootView: View {
             )) {
                 Button("取消", role: .cancel) { store.cancelPendingDeepLink() }
                 Button("切换并连接", role: .destructive) {
-                    settings = false; bookmarks = false; identity = false; appearance = false; menu = false; sessionControls = false
+                    activeSheet = nil; menu = false
                     Task { await store.confirmPendingDeepLink() }
                 }
             } message: {
@@ -154,30 +197,30 @@ struct CompanionRootView: View {
     private func applyRootDeviceObservers<Content: View>(_ content: Content) -> some View {
         content
             .onChange(of: store.needsPairing) { _, needed in
-                if needed { settings = false; bookmarks = false; identity = false; appearance = false; menu = false; sessionControls = false }
+                if needed { activeSheet = nil; menu = false }
             }
             .onChange(of: store.needsServer) { _, needed in
-                if needed { settings = false; bookmarks = false; identity = false; appearance = false; menu = false; sessionControls = false }
+                if needed { activeSheet = nil; menu = false }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 if !menu { keyboardUp = true }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
             .onChange(of: store.suggestedDraft) { _, value in
-                if value != nil { selectedTab = .chat; settings = false; bookmarks = false; identity = false }
+                if value != nil { selectedTab = .chat; dismissNavigationSheets() }
             }
             .onChange(of: store.suggestedQuote) { _, value in
-                if value != nil { selectedTab = .chat; settings = false; bookmarks = false; identity = false }
+                if value != nil { selectedTab = .chat; dismissNavigationSheets() }
             }
             .onChange(of: store.draftRevision) { _, _ in
-                selectedTab = .chat; settings = false; bookmarks = false; identity = false
+                selectedTab = .chat; dismissNavigationSheets()
             }
     }
 
     private func deliverAsked() {
         guard let text = inbox.pending, !store.currentChatID.isEmpty, store.send(text: text) else { return }
         inbox.pending = nil
-        selectedTab = .chat; settings = false; identity = false
+        selectedTab = .chat; dismissNavigationSheets()
         Haptics.send()
     }
 
@@ -207,8 +250,8 @@ struct CompanionRootView: View {
                         .accessibilityLabel("关闭菜单").accessibilityAddTraits(.isButton)
                     SideMenu(selectedTab: $selectedTab, order: order, onReorder: saveOrder,
                              onClose: { toggleMenu(false) },
-                             onSettings: { toggleMenu(false); settings = true },
-                             onBookmarks: { toggleMenu(false); bookmarks = true })
+                             onSettings: { toggleMenu(false); activeSheet = .settings },
+                             onBookmarks: { toggleMenu(false); activeSheet = .bookmarks })
                         .frame(width: min(360, geometry.size.width * 0.82))
                         .frame(maxHeight: .infinity)
                         .background(CompanionPalette.background.ignoresSafeArea())
@@ -241,12 +284,12 @@ struct CompanionRootView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 VStack(spacing: -2) {
-                    Button { identity = true; Haptics.selection() } label: {
+                    Button { activeSheet = .identity; Haptics.selection() } label: {
                         AvatarView(value: store.companionState["avatar"].string, library: store.avatars,
                                    animation: store.animation, size: avatarSize, baseURL: store.baseURL,
                                    onAccent: rememberAccent)
                     }.buttonStyle(.plain).accessibilityLabel("\(store.companionName)，打开状态与身份")
-                    Button { identity = true; Haptics.selection() } label: {
+                    Button { activeSheet = .identity; Haptics.selection() } label: {
                         VStack(spacing: 2) {
                             Text(store.companionName).font(.system(size: 14, weight: .medium)).lineLimit(1)
                             HStack(spacing: 4) {
@@ -283,7 +326,7 @@ struct CompanionRootView: View {
         let hasCustomPreset = (activeSummary?.modelPreset?.isEmpty == false) || (activeSummary?.reasoningEffort?.isEmpty == false)
         HStack(spacing: 8) {
             Button {
-                sessionControls = true
+                activeSheet = .sessionControls(store.currentChatID)
                 Haptics.selection()
             } label: {
                 ZStack(alignment: .topTrailing) {
@@ -305,7 +348,7 @@ struct CompanionRootView: View {
 
             Menu {
                 Button {
-                    sessionControls = true
+                    activeSheet = .sessionControls(store.currentChatID)
                     Haptics.selection()
                 } label: {
                     Label("切换本聊预设与上下文", systemImage: "cpu")
@@ -462,7 +505,7 @@ struct CompanionRootView: View {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data(markdown.utf8).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             exportCleanupFolder = folder
-            exportedChatFile = SharedFile(url: fileURL)
+            activeSheet = .exportedChat(SharedFile(url: fileURL))
             Haptics.selection()
         } catch {
             store.show(error)

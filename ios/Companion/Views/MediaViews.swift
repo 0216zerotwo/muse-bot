@@ -138,6 +138,20 @@ struct MediaViewer: View {
         var label: String { self == .preview ? "预览" : "源码" }
     }
 
+    private enum ViewerSheet: Identifiable {
+        case share(URL)
+        case editCanvas(ArtifactPreviewItem)
+        case versions(String)
+
+        var id: String {
+            switch self {
+            case .share(let url): return "share-\(url.path)"
+            case .editCanvas(let item): return "canvas-\(item.id.uuidString)"
+            case .versions(let cid): return "versions-\(cid)"
+            }
+        }
+    }
+
     let destination: MediaDestination
     var onMutated: (() -> Void)? = nil
     @EnvironmentObject private var store: CompanionStore
@@ -147,12 +161,10 @@ struct MediaViewer: View {
     @State private var textContent: String?
     @State private var webMode: WebMode = .preview
     @State private var player: AVPlayer?
-    @State private var sharing = false
+    @State private var activeSheet: ViewerSheet?
     @State private var busy = false
     @State private var copied = false
     @State private var importingKB = false
-    @State private var editingCanvas: ArtifactPreviewItem?
-    @State private var showingVersions = false
     @State private var message: String?
 
     private var item: MediaAttachment { destination.item }
@@ -251,24 +263,26 @@ struct MediaViewer: View {
                 Haptics.selection()
                 let language = ArtifactPreviewItem.canvasLanguage(name: item.name, url: item.url)
                 let title = FileKinds.title(item.name ?? "作品")
-                editingCanvas = ArtifactPreviewItem(
+                activeSheet = .editCanvas(ArtifactPreviewItem(
                     title: title,
                     language: language,
                     code: textContent,
                     creationID: destination.creationID
-                )
+                ))
             } label: {
                 Image(systemName: "square.and.pencil").frame(minWidth: 32, minHeight: 40)
             }
             .accessibilityLabel("在画布中编辑")
 
-            Button {
-                Haptics.selection()
-                showingVersions = true
-            } label: {
-                Image(systemName: "clock.arrow.circlepath").frame(minWidth: 32, minHeight: 40)
+            if let creationID = destination.creationID, !creationID.isEmpty {
+                Button {
+                    Haptics.selection()
+                    activeSheet = .versions(creationID)
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath").frame(minWidth: 32, minHeight: 40)
+                }
+                .accessibilityLabel("查看历史版本")
             }
-            .accessibilityLabel("查看历史版本")
         }
         if canImportKnowledge {
             Button { Task { await importToKnowledge() } } label: {
@@ -313,35 +327,41 @@ struct MediaViewer: View {
 
     private func applyViewerSheets<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(isPresented: $sharing) { if let localURL { ShareSheet(items: [localURL]) } }
-            .sheet(item: $editingCanvas) { artifact in
-                ArtifactPreviewSheet(item: artifact, initialMode: .edit) { updated in
-                    textContent = updated
-                    syncEditedLocalCopy(updated)
-                    onMutated?()
-                }
-                .environmentObject(store)
-            }
-            .sheet(isPresented: $showingVersions) {
-                if let creationID = destination.creationID, !creationID.isEmpty {
-                    CreationVersionsSheet(
-                        creationID: creationID,
-                        title: item.name ?? "作品",
-                        isSVG: isSVG,
-                        isHTML: isHTML,
-                        isMarkdown: isMarkdownDoc
-                    ) { restored in
-                        textContent = restored
-                        syncEditedLocalCopy(restored)
-                        onMutated?()
-                        message = "已恢复至选定的历史版本。"
-                    }
-                    .environmentObject(store)
-                }
+            .sheet(item: $activeSheet) { sheet in
+                viewerSheetContent(sheet)
             }
             .alert("媒体", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好", role: .cancel) { message = nil }
             } message: { Text(message ?? "") }
+    }
+
+    @ViewBuilder
+    private func viewerSheetContent(_ sheet: ViewerSheet) -> some View {
+        switch sheet {
+        case .share(let url):
+            ShareSheet(items: [url])
+        case .editCanvas(let artifact):
+            ArtifactPreviewSheet(item: artifact, initialMode: .edit) { updated in
+                textContent = updated
+                syncEditedLocalCopy(updated)
+                onMutated?()
+            }
+            .environmentObject(store)
+        case .versions(let creationID):
+            CreationVersionsSheet(
+                creationID: creationID,
+                title: item.name ?? "作品",
+                isSVG: isSVG,
+                isHTML: isHTML,
+                isMarkdown: isMarkdownDoc
+            ) { restored in
+                textContent = restored
+                syncEditedLocalCopy(restored)
+                onMutated?()
+                message = "已恢复至选定的历史版本。"
+            }
+            .environmentObject(store)
+        }
     }
 
     private func syncEditedLocalCopy(_ updatedText: String) {
@@ -430,7 +450,7 @@ struct MediaViewer: View {
     private func share() async {
         guard !busy else { return }; busy = true
         defer { busy = false }
-        do { _ = try await download(); sharing = true }
+        do { let url = try await download(); activeSheet = .share(url) }
         catch { message = "暂时无法准备文件，请稍后重试。" }
     }
     private func save() async {

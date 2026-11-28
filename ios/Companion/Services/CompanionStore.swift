@@ -994,7 +994,7 @@ final class CompanionStore: ObservableObject {
     // MARK: - Cross-Session Bookmarks
 
     func isBookmarked(chatID: String, turnID: String?, role: String) -> Bool {
-        guard let turnID, !turnID.isEmpty, !chatID.isEmpty else { return false }
+        guard !bookmarkedKeys.isEmpty, let turnID, !turnID.isEmpty, !chatID.isEmpty else { return false }
         return bookmarkedKeys.contains(BookmarkItem.lookupKey(chatID: chatID, turnID: turnID, role: role))
     }
 

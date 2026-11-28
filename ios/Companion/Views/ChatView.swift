@@ -45,6 +45,8 @@ struct ChatView: View {
     /// Prevents async media/file card expansion during initial open from clearing `followingBottom`.
     @State private var settlingBottom = false
     @State private var settleGeneration = UUID()
+    @State private var settleTask: Task<Void, Never>?
+    @State private var revealTask: Task<Void, Never>?
     /// Shown once it sits at the newest message (opening a chat never shows it scrolling down).
     @State private var revealed = false
     @State private var paging = false
@@ -362,8 +364,8 @@ struct ChatView: View {
     }
 
     private func applyScrollObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
-        let step1 = applyScrollFollowObservers(content, proxy: proxy)
-        let step2 = applyChatSwitchAndFocusObservers(step1, proxy: proxy)
+        let step1 = applyChatSwitchAndFocusObservers(content, proxy: proxy)
+        let step2 = applyScrollFollowObservers(step1, proxy: proxy)
         let step3 = applyDraftAndQuoteObservers(step2)
         return applyUnreadAndRevealObservers(step3, proxy: proxy)
     }
@@ -386,6 +388,8 @@ struct ChatView: View {
             .onChange(of: activeChatID) { _, _ in
                 voice.cancel()
                 highlightTask?.cancel()
+                settleTask?.cancel()
+                revealTask?.cancel()
                 highlightedMessageID = nil
                 followupSuggestions = []
                 drafts.forEach { $0.removeStagedBlob() }
@@ -475,6 +479,9 @@ struct ChatView: View {
             .onDisappear {
                 voice.cancel()
                 highlightTask?.cancel()
+                settleTask?.cancel()
+                revealTask?.cancel()
+                settlingBottom = false
             }
             .onChange(of: scenePhase) { _, phase in if phase == .background { voice.cancel() } }
             .inAppLinks()
@@ -859,42 +866,49 @@ struct ChatView: View {
         guard !paging, followingBottom || !positioned else { return }
         let first = !positioned
         positioned = !chatLoadingHistory && !entries.isEmpty
-        guard first else { scrollBottom(proxy, animated: animated); return }
+        guard first else {
+            // While initial settle is already pinning to bottom, avoid stacking overlapping
+            // animated `scrollTo` transactions on LazyVStack during chat switches or hydrate.
+            guard !settlingBottom else { return }
+            scrollBottom(proxy, animated: animated)
+            return
+        }
         // Opening: straight to the newest while unseen, then shown — no run down from the top.
         // Async file/picture/chart cards grow over the first second; keep `settlingBottom` active
         // so card expansion never flips `followingBottom` to false before the final settle scroll.
         guard positioned else {
-            Task { @MainActor in
+            settleTask?.cancel()
+            let token = UUID()
+            settleGeneration = token
+            settleTask = Task { @MainActor in
                 await Task.yield()
+                guard !Task.isCancelled, settleGeneration == token else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             return
         }
+        settleTask?.cancel()
         let token = UUID()
         settleGeneration = token
         settlingBottom = true
-        Task { @MainActor in
+        settleTask = Task { @MainActor in
             await Task.yield()
-            guard settleGeneration == token else { return }
+            guard !Task.isCancelled, settleGeneration == token else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(120))
-            guard settleGeneration == token else { return }
+            guard !Task.isCancelled, settleGeneration == token else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
-            revealed = true
+            if !revealed { revealed = true }
             try? await Task.sleep(for: .milliseconds(450))
-            guard settleGeneration == token else { return }
-            followingBottom = true
+            guard !Task.isCancelled, settleGeneration == token else { return }
+            if !followingBottom { followingBottom = true }
             proxy.scrollTo("bottom", anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(550))
-            guard settleGeneration == token else { return }
-            followingBottom = true
-            proxy.scrollTo("bottom", anchor: .bottom)
-            try? await Task.sleep(for: .milliseconds(550))
-            guard settleGeneration == token else { return }
-            followingBottom = true
+            guard !Task.isCancelled, settleGeneration == token else { return }
+            if !followingBottom { followingBottom = true }
             proxy.scrollTo("bottom", anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(150))
-            if settleGeneration == token { settlingBottom = false }
+            if !Task.isCancelled, settleGeneration == token { settlingBottom = false }
         }
     }
     /// 查找聊天记录 → a message: expands `visibleCounts` (and older pages if needed), scrolls cleanly
@@ -906,6 +920,7 @@ struct ChatView: View {
         let preferredRole = store.revealRole
         store.revealTurn = nil
         store.revealRole = nil
+        settleTask?.cancel()
         settlingBottom = false
         settleGeneration = UUID()
         followingBottom = false
@@ -959,15 +974,17 @@ struct ChatView: View {
     }
     /// Whatever happens, the chat shows within a moment (a chat with nothing to settle on included).
     private func revealSoon() {
-        Task { @MainActor in
+        revealTask?.cancel()
+        revealTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1_200))
+            guard !Task.isCancelled, !revealed else { return }
             revealed = true
         }
     }
     private func scrollBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
         Task { @MainActor in
             await Task.yield()
-            if animated && !reduceMotion {
+            if animated && !reduceMotion && revealed && !settlingBottom {
                 withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
             } else {
                 proxy.scrollTo("bottom", anchor: .bottom)
