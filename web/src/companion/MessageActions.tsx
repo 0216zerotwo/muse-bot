@@ -3,14 +3,14 @@
  * box), 复制, 删除. As in a chat app: a small bar floats by the message until a choice or a tap
  * elsewhere.
  */
-import { Copy, GitBranch, Loader2, Pencil, Quote, RotateCcw, Square, Trash2, Volume2 } from "lucide-react";
+import { Copy, GitBranch, Loader2, Pencil, Quote, RotateCcw, Square, Star, Trash2, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { androidShell } from "./android-shell";
 import { spokenText } from "./fileKinds";
 import { dayLabel } from "./presentation";
 
-export type MessageAction = "quote" | "copy" | "delete" | "speak" | "regenerate" | "edit" | "fork";
+export type MessageAction = "quote" | "copy" | "delete" | "speak" | "regenerate" | "edit" | "fork" | "bookmark";
 
 const HOLD_MS = 450;
 
@@ -22,11 +22,12 @@ export function Pressable({
   timestamp,
   speaking = false,
   speechLoading = false,
+  bookmarked = false,
 }: {
   children: ReactNode;
   /** Which side the message sits on (the bar lines up with it). */
   align: "start" | "end";
-  /** Optional contextual actions: edit, fork, speak, regenerate. */
+  /** Optional contextual actions: edit, fork, speak, regenerate, bookmark. */
   extra?: MessageAction[];
   /** Epoch ms when the message was sent, shown softly in the floating bar. */
   timestamp?: number;
@@ -34,6 +35,8 @@ export function Pressable({
   speaking?: boolean;
   /** True while neural TTS audio for this message is loading. */
   speechLoading?: boolean;
+  /** True when this message is saved in the user's cross-session bookmarks. */
+  bookmarked?: boolean;
   onAction?: (action: MessageAction) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -66,11 +69,27 @@ export function Pressable({
   };
   const choose = (action: MessageAction) => {
     setOpen(false);
-    if (action === "copy" || action === "fork" || action === "edit") {
+    if (action === "copy" || action === "fork" || action === "edit" || action === "bookmark") {
       androidShell()?.haptic?.("light");
     }
     onAction(action);
   };
+
+  const bookmarkLabel = bookmarked ? "取消收藏" : "收藏";
+  const bookmarkToolbarIcon = (
+    <Star
+      className="h-3.5 w-3.5"
+      fill={bookmarked ? "currentColor" : "none"}
+      style={bookmarked ? { color: "#f59e0b" } : undefined}
+    />
+  );
+  const bookmarkMenuIcon = (
+    <Star
+      className="h-4 w-4"
+      fill={bookmarked ? "currentColor" : "none"}
+      style={bookmarked ? { color: "#f59e0b" } : undefined}
+    />
+  );
 
   const speakLabel = speechLoading ? "合成中…" : speaking ? "停止朗读" : "朗读";
   const speakIcon = speechLoading ? (
@@ -133,6 +152,9 @@ export function Pressable({
             <ToolbarButton icon={<GitBranch className="h-3.5 w-3.5" />} label="从这里分叉旁聊" onClick={() => choose("fork")} />
           )}
           <ToolbarButton icon={<Copy className="h-3.5 w-3.5" />} label="复制" onClick={() => choose("copy")} />
+          {extra.includes("bookmark") && (
+            <ToolbarButton icon={bookmarkToolbarIcon} label={bookmarkLabel} onClick={() => choose("bookmark")} />
+          )}
           {extra.includes("speak") && (
             <ToolbarButton icon={speakIcon} label={speakLabel} onClick={() => choose("speak")} />
           )}
@@ -166,6 +188,9 @@ export function Pressable({
             <ActionButton icon={<GitBranch className="h-4 w-4" />} label="从这里分叉旁聊" onClick={() => choose("fork")} />
           )}
           <ActionButton icon={<Copy className="h-4 w-4" />} label="复制" onClick={() => choose("copy")} />
+          {extra.includes("bookmark") && (
+            <ActionButton icon={bookmarkMenuIcon} label={bookmarkLabel} onClick={() => choose("bookmark")} />
+          )}
           {extra.includes("speak") && <ActionButton icon={speakIcon} label={speakLabel} onClick={() => choose("speak")} />}
           {extra.includes("regenerate") && (
             <ActionButton icon={<RotateCcw className="h-4 w-4" />} label="重新生成" onClick={() => choose("regenerate")} />

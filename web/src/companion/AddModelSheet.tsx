@@ -59,6 +59,9 @@ export function VendorLogo({
   size?: number;
 }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [vendor?.logo_url]);
   const box = {
     width: size,
     height: size,
@@ -367,15 +370,29 @@ export function AddModelSheet({
   const [error, setError] = useState<string | null>(null);
   const vendorReqSeq = useRef(0);
 
-  useEffect(() => {
-    if (!open) return;
-    vendorReqSeq.current += 1;
-    setVendor(null);
+  const loadCatalog = useCallback(() => {
     setError(null);
     fetchModelCatalog(token)
       .then(setVendors)
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [open, token]);
+  }, [token]);
+
+  useEffect(() => {
+    vendorReqSeq.current += 1;
+    setVendor(null);
+    setModels(null);
+    setCheckedAt(null);
+    setCanCheck(false);
+    setChecking(false);
+    setShowAll(false);
+    setPicked("");
+    setOwnId("");
+    setApiKey("");
+    setBaseUrl("");
+    setError(null);
+    if (!open) return;
+    loadCatalog();
+  }, [open, loadCatalog]);
 
   const choose = (next: ModelVendor) => {
     vendorReqSeq.current += 1;
@@ -602,9 +619,19 @@ export function AddModelSheet({
             </div>
           )}
           {error && (
-            <p className="c-danger mt-3 text-[13px]" role="alert">
-              {error}
-            </p>
+            <div className="mt-3 flex items-center gap-2 text-[13px]" role="alert">
+              <p className="c-danger min-w-0 flex-1">{error}</p>
+              {vendors === null && (
+                <button
+                  type="button"
+                  onClick={loadCatalog}
+                  className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+                  style={{ background: "var(--c-fill)" }}
+                >
+                  重试
+                </button>
+              )}
+            </div>
           )}
         </div>
       ) : (

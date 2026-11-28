@@ -74,6 +74,15 @@ const STEP_NEXT: Record<GoalStep["status"], GoalStep["status"]> = {
   blocked: "pending",
 };
 
+/** Avoid short-title substring false positives when detecting whether the companion is currently advancing a goal. */
+function isGoalBeingWorkedOn(working: { label: string | null; asked: string } | null, goal: Goal): boolean {
+  if (!working?.asked) return false;
+  const title = goal.title.trim();
+  if (!title) return false;
+  if (working.asked.includes(`「${title}」`)) return true;
+  return title.length >= 3 && working.asked.includes(title);
+}
+
 function useGoals() {
   const { token } = useClient();
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -132,6 +141,10 @@ export function GoalsScreen({
   }, [active, token]);
   const [allFinished, setAllFinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [runningJobId, setRunningJobId] = useState<string | null>(null);
+  const [jobNotice, setJobNotice] = useState<string | null>(null);
+  const [confirmDeleteJobId, setConfirmDeleteJobId] = useState<string | null>(null);
+  const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
 
   const refreshJobs = useCallback(() => {
     fetchAutomations(token)
@@ -165,6 +178,37 @@ export function GoalsScreen({
       setJobs(visibleJobs(payload.jobs).filter((j) => j.name !== "每日早报"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const runJobNow = async (job: SessionAutomationJob) => {
+    if (runningJobId) return;
+    setRunningJobId(job.id);
+    setError(null);
+    setJobNotice(null);
+    try {
+      const payload = await runAutomationAction(client, "run", job.id);
+      if (payload?.jobs) setJobs(visibleJobs(payload.jobs).filter((j) => j.name !== "每日早报"));
+      setJobNotice(`已触发「${job.name}」立即运行`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunningJobId(null);
+    }
+  };
+
+  const deleteJob = async (job: SessionAutomationJob) => {
+    if (deletingJobId) return;
+    setDeletingJobId(job.id);
+    setError(null);
+    try {
+      const payload = await runAutomationAction(client, "delete", job.id);
+      setJobs(visibleJobs(payload.jobs).filter((j) => j.name !== "每日早报"));
+      setConfirmDeleteJobId(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeletingJobId(null);
     }
   };
 
@@ -238,7 +282,7 @@ export function GoalsScreen({
           <GoalRow
             key={g.id}
             goal={g}
-            live={Boolean(working && working.asked.includes(g.title))}
+            live={isGoalBeingWorkedOn(working, g)}
             onOpen={() => setSelected(g.id)}
             onToggle={() => void change(g, { done: !g.done })}
           />
@@ -271,27 +315,88 @@ export function GoalsScreen({
         </span>
         <ChevronRight size={18} className="shrink-0 text-om-muted" aria-hidden="true" />
       </button>
+      {jobNotice && (
+        <div className="mx-5 my-1.5 flex items-center gap-2 rounded-2xl bg-om-surface-2 px-3.5 py-2 text-[12.5px]" role="status">
+          <CheckCircle2 size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{jobNotice}</span>
+          <button type="button" onClick={() => setJobNotice(null)} className="shrink-0 text-[12px] text-om-muted">
+            知道了
+          </button>
+        </div>
+      )}
       {jobs.length > 0 && (
         <>
-          {jobs.map((job) => (
-            <div key={job.id} className="flex items-center gap-3 py-2 pl-5 pr-4">
-              <Zap size={20} className="shrink-0 text-om-accent" aria-hidden="true" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[15px] font-semibold">{job.name}</div>
-                <div className="truncate text-[12.5px] text-om-muted">
-                  {job.owner ? `${job.owner.emoji} ${job.owner.name} · ` : ""}
-                  {describeSchedule(job)}
-                  {job.enabled && job.state.next_run_at_ms ? ` · 下次 ${dayLabel(job.state.next_run_at_ms)}` : ""}
-                  {!job.enabled ? " · 已暂停" : ""}
+          {jobs.map((job) => {
+            const isConfirmingDelete = confirmDeleteJobId === job.id;
+            const isRunning = runningJobId === job.id;
+            const isDeleting = deletingJobId === job.id;
+            return (
+              <div key={job.id} className="flex items-center gap-2.5 py-2 pl-5 pr-4">
+                <Zap size={20} className="shrink-0 text-om-accent" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[15px] font-semibold">{job.name}</div>
+                  <div className="truncate text-[12.5px] text-om-muted">
+                    {job.owner ? `${job.owner.emoji} ${job.owner.name} · ` : ""}
+                    {describeSchedule(job)}
+                    {job.enabled && job.state.next_run_at_ms ? ` · 下次 ${dayLabel(job.state.next_run_at_ms)}` : ""}
+                    {!job.enabled ? " · 已暂停" : ""}
+                  </div>
                 </div>
+                {isConfirmingDelete ? (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => setConfirmDeleteJobId(null)}
+                      className="rounded-full bg-om-surface-2 px-2.5 py-1 text-[12px] font-medium"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => void deleteJob(job)}
+                      className="rounded-full bg-om-danger px-2.5 py-1 text-[12px] font-semibold text-white disabled:opacity-50"
+                    >
+                      {isDeleting ? "删除中…" : "确认删除"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={runningJobId !== null}
+                      onClick={() => void runJobNow(job)}
+                      aria-label={`立即运行 ${job.name}`}
+                      title="立即运行一次"
+                      className="inline-flex h-8 items-center gap-1 rounded-full bg-om-surface-2 px-2.5 text-[12px] font-medium text-om-accent disabled:opacity-50"
+                    >
+                      {isRunning ? (
+                        <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                      ) : (
+                        <Play size={12} aria-hidden="true" />
+                      )}
+                      {isRunning ? "运行中…" : "立即运行"}
+                    </button>
+                    <Switch checked={job.enabled} label={job.name} onChange={() => void toggleJob(job)} />
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteJobId(job.id)}
+                      aria-label={`删除例行任务 ${job.name}`}
+                      title="删除例行任务"
+                      className="grid h-8 w-8 place-items-center rounded-full text-om-muted hover:text-om-danger"
+                    >
+                      <Trash2 size={15} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
               </div>
-              <Switch checked={job.enabled} label={job.name} onChange={() => void toggleJob(job)} />
-            </div>
-          ))}
+            );
+          })}
         </>
       )}
       <div className="px-5">
-        <TriggerList name={name} />
+        <TriggerList name={name} active={active} />
       </div>
       <MuseSheet
         open={proactive}
@@ -326,7 +431,7 @@ export function GoalsScreen({
       <GoalDetail
         goal={goal}
         name={name}
-        live={goal && working && working.asked.includes(goal.title) ? working : null}
+        live={goal && isGoalBeingWorkedOn(working, goal) ? working : null}
         computer={computer}
         onOpenCreations={() => {
           setSelected(null);
@@ -675,13 +780,19 @@ function GoalDetail({
   const [allLog, setAllLog] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [confirmDeleteStep, setConfirmDeleteStep] = useState<number | null>(null);
   const log = [...(goal?.log ?? [])].reverse();
   const due = goal ? dueLabel(goal.due) : "";
   const { done, total } = goal ? progress(goal) : { done: 0, total: 0 };
 
   useEffect(() => {
+    setEditing(false);
+    setAllLog(false);
+    setNewStep("");
+    setWatching(false);
     setConfirmDelete(false);
     setRemoving(false);
+    setConfirmDeleteStep(null);
   }, [goal?.id]);
 
   const addStep = async () => {
@@ -842,22 +953,55 @@ function GoalDetail({
               {goal.steps.map((s, index) => {
                 const Icon = STEP_ICON[s.status];
                 const finished = s.status === "done";
+                const stepNum = index + 1;
+                const confirmingStep = confirmDeleteStep === stepNum;
                 return (
                   <li key={`${index}-${s.text}`} className="flex items-start gap-2.5 rounded-2xl px-2 py-1.5">
                     <button
                       type="button"
-                      aria-label={finished ? `第 ${index + 1} 步标为没做` : `第 ${index + 1} 步标为完成`}
-                      onClick={() => void onChange({ step: index + 1, status: STEP_NEXT[s.status] })}
+                      aria-label={finished ? `第 ${stepNum} 步标为没做` : `第 ${stepNum} 步标为完成`}
+                      onClick={() => void onChange({ step: stepNum, status: STEP_NEXT[s.status] })}
                       className="mt-0.5 text-om-muted"
                     >
                       <Icon size={20} />
                     </button>
                     <div className="min-w-0 flex-1">
                       <div className={cn("text-[14.5px] leading-snug", finished && "text-om-muted line-through")}>
-                        {index + 1}. {s.text}
+                        {stepNum}. {s.text}
                       </div>
                       {s.note && <div className="mt-0.5 whitespace-pre-wrap text-[12.5px] text-om-muted">{s.note}</div>}
                     </div>
+                    {confirmingStep ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteStep(null)}
+                          className="rounded-full bg-om-surface-2 px-2 py-0.5 text-[11.5px] font-medium"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteStep(null);
+                            void onChange({ remove_step: stepNum });
+                          }}
+                          className="rounded-full bg-om-danger px-2 py-0.5 text-[11.5px] font-semibold text-white"
+                        >
+                          确认删除
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`删除第 ${stepNum} 步`}
+                        title="删除这一步"
+                        onClick={() => setConfirmDeleteStep(stepNum)}
+                        className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full text-om-muted hover:text-om-danger"
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    )}
                   </li>
                 );
               })}
@@ -866,7 +1010,9 @@ function GoalDetail({
               <input
                 value={newStep}
                 onChange={(e) => setNewStep(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void addStep()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) void addStep();
+                }}
                 placeholder="加一步"
                 aria-label="加一步"
                 className="flex-1 rounded-2xl bg-om-surface-2 px-3.5 py-2 text-[16px] outline-none focus:ring-2 focus:ring-om-accent"
@@ -933,14 +1079,18 @@ function NewGoalSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const reset = () => {
+  const reset = useCallback(() => {
     setTitle("");
     setSteps("");
     setCategory(null);
     setDue("");
     setCheckIn("");
     setError(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!open) reset();
+  }, [open, reset]);
 
   const create = async () => {
     if (!title.trim()) return;

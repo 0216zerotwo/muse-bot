@@ -348,6 +348,7 @@ export function UsagePanel({ active }: { /** Loads when shown. */ active: boolea
   const [usage, setUsage] = useState<UsagePayload | null>(null);
   const [range, setRange] = useState<"today" | "week">("today");
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     if (!active) return;
@@ -364,8 +365,7 @@ export function UsagePanel({ active }: { /** Loads when shown. */ active: boolea
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, token]);
+  }, [active, token, reloadTick]);
 
   const period = usage?.[range];
   const cost = period ? formatCost(period.cost) : null;
@@ -504,9 +504,17 @@ export function UsagePanel({ active }: { /** Loads when shown. */ active: boolea
         </div>
       )}
       {error && (
-        <p className="c-danger mt-3 text-sm" role="alert">
-          {error}
-        </p>
+        <div className="c-card mt-3 flex items-center gap-2.5 rounded-2xl px-4 py-3" role="alert">
+          <span className="c-danger min-w-0 flex-1 text-sm">{error}</span>
+          <button
+            type="button"
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+            style={{ background: "var(--c-fill)" }}
+          >
+            重试
+          </button>
+        </div>
       )}
     </div>
   );

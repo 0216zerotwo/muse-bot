@@ -5,7 +5,7 @@
  * from nanoMuse (vendor/nanomuse-web/web/src/screens/FeedScreen.tsx, GPL-3.0-or-later).
  */
 import { AlertCircle, Heart, Info, Loader2, MessageCircle, PenLine } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { MarkdownText } from "@/components/MarkdownText";
 import { useClient } from "@/providers/ClientProvider";
@@ -94,25 +94,29 @@ export function FeedSettingsSheet({
   open: boolean;
   data: FeedPayload | null;
   onClose: () => void;
-  onSaved: (data: FeedPayload, wroteNow?: boolean) => void;
+  onSaved: (data: FeedPayload, wroteNow?: boolean, keepOpen?: boolean) => void;
 }) {
   const { client } = useClient();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open && data) {
+    if (open && !wasOpenRef.current && data) {
       setText(data.instructions);
       setError(null);
     }
+    wasOpenRef.current = open;
   }, [open, data]);
   if (!data) return null;
-  const run = async (task: () => Promise<FeedPayload>, wroteNow = false) => {
+  const run = async (task: () => Promise<FeedPayload>, options: { wroteNow?: boolean; close?: boolean } = {}) => {
+    const { wroteNow = false, close = true } = options;
     setBusy(true);
     setError(null);
     try {
-      onSaved(await task(), wroteNow);
-      onClose();
+      const next = await task();
+      onSaved(next, wroteNow, !close);
+      if (close) onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -133,7 +137,7 @@ export function FeedSettingsSheet({
           <button
             type="button"
             disabled={!changed || busy || !text.trim()}
-            onClick={() => void run(() => changeFeed(client, "update", { changes: { instructions: text.trim() } }))}
+            onClick={() => void run(() => changeFeed(client, "update", { changes: { instructions: text.trim() } }), { close: true })}
             className="c-primary min-h-12 flex-1 rounded-full text-[16px] font-semibold disabled:opacity-40"
           >
             保存
@@ -157,16 +161,24 @@ export function FeedSettingsSheet({
             type="time"
             value={data.time}
             disabled={busy || !data.daily}
-            onChange={(event) => event.target.value && void run(() => changeFeed(client, "update", { changes: { time: event.target.value } }))}
+            onChange={(event) =>
+              event.target.value &&
+              void run(() => changeFeed(client, "update", { changes: { time: event.target.value } }), { close: false })
+            }
             className="c-muted bg-transparent text-[15px] outline-none disabled:opacity-40"
             aria-label="更新时间"
           />
-          <Switch checked={data.daily} label="每天自动更新" disabled={busy} onChange={(daily) => void run(() => changeFeed(client, "update", { changes: { daily } }))} />
+          <Switch
+            checked={data.daily}
+            label="每天自动更新"
+            disabled={busy}
+            onChange={(daily) => void run(() => changeFeed(client, "update", { changes: { daily } }), { close: false })}
+          />
         </label>
         <button
           type="button"
           disabled={busy}
-          onClick={() => void run(() => changeFeed(client, "write_now"), true)}
+          onClick={() => void run(() => changeFeed(client, "write_now"), { wroteNow: true, close: true })}
           className="c-pressable c-divider flex min-h-12 items-center gap-3 border-t px-3.5 text-left text-[15px] disabled:opacity-50"
           style={{ color: "var(--c-primary)" }}
         >

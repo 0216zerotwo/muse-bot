@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   Eye,
+  History,
   Loader2,
   RotateCcw,
   Sparkles,
@@ -35,6 +36,9 @@ import { useBackKey, useDialogFocus } from "../Screen";
 import { useArtifact, type ArtifactItem, type ArtifactType } from "./ArtifactContext";
 
 const LazyMermaidDiagram = lazy(() => import("@/components/MermaidDiagram"));
+const LazyCreationHistorySheet = lazy(() =>
+  import("../CreationHistorySheet").then((m) => ({ default: m.CreationHistorySheet })),
+);
 
 const TYPE_BADGE: Record<ArtifactType, string> = {
   html: "HTML",
@@ -68,6 +72,7 @@ export function ArtifactPane() {
       artifact={artifact}
       onClose={ctx.closeArtifact}
       onRefine={ctx.refineArtifact}
+      onRememberCreation={ctx.rememberSavedCreation}
     />
   );
 }
@@ -253,10 +258,12 @@ function ArtifactPaneContent({
   artifact,
   onClose,
   onRefine,
+  onRememberCreation,
 }: {
   artifact: ArtifactItem;
   onClose: () => void;
   onRefine: (item: ArtifactItem, editedCode?: string) => void;
+  onRememberCreation: (item: Pick<ArtifactItem, "id" | "type" | "language" | "title">, creationId: string) => void;
 }) {
   const { client } = useClient();
   const isDesktop = useMediaQuery("(min-width: 1024px)", false);
@@ -268,24 +275,49 @@ function ArtifactPaneContent({
   const [mode, setMode] = useState<PaneMode>(() =>
     canPreview ? (artifact.initialTab === "source" ? "edit" : "preview") : "edit",
   );
+  const [baselineCode, setBaselineCode] = useState(artifact.code);
   const [draftCode, setDraftCode] = useState(artifact.code);
   const [debouncedCode, setDebouncedCode] = useState(artifact.code);
-  const [savedId, setSavedId] = useState<string | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(() => artifact.creationId ?? null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [wrapSource, setWrapSource] = useState(true);
   const [copied, setCopied] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
+  const copyTimerRef = useRef<number | null>(null);
 
-  useBackKey(onClose);
-  useDialogFocus(panelRef, !isDesktop);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  useBackKey(() => {
+    if (!historyOpen) onClose();
+  });
+  useDialogFocus(panelRef, !isDesktop && !historyOpen);
+
+  const latestCreationIdRef = useRef(artifact.creationId ?? null);
+  latestCreationIdRef.current = artifact.creationId ?? null;
 
   useEffect(() => {
     setMode(artifact.type !== "code" ? (artifact.initialTab === "source" ? "edit" : "preview") : "edit");
+    setBaselineCode(artifact.code);
     setDraftCode(artifact.code);
     setDebouncedCode(artifact.code);
-    setSavedId(null);
+    setSavedId(latestCreationIdRef.current);
+    setHistoryOpen(false);
+    setRestoreNotice(null);
     setCopied(false);
     setSaveState({ status: "idle" });
   }, [artifact.id, artifact.code, artifact.type, artifact.initialTab]);
+
+  useEffect(() => {
+    if (artifact.creationId) {
+      setSavedId(artifact.creationId);
+    }
+  }, [artifact.creationId]);
 
   useEffect(() => {
     if (!isWideDesktop && mode === "split") {
@@ -301,24 +333,30 @@ function ArtifactPaneContent({
     return () => window.clearTimeout(timer);
   }, [draftCode, debouncedCode]);
 
-  const isDirty = draftCode !== artifact.code;
+  const isDirty = draftCode !== baselineCode;
 
   const handleCodeChange = useCallback((next: string) => {
     setDraftCode(next);
+    setRestoreNotice(null);
     setSaveState((prev) => (prev.status === "saved" || prev.status === "error" ? { status: "idle" } : prev));
   }, []);
 
   const handleRevert = useCallback(() => {
-    setDraftCode(artifact.code);
-    setDebouncedCode(artifact.code);
+    setDraftCode(baselineCode);
+    setDebouncedCode(baselineCode);
+    setRestoreNotice(null);
     setSaveState((prev) => (prev.status === "saved" || prev.status === "error" ? { status: "idle" } : prev));
-  }, [artifact.code]);
+  }, [baselineCode]);
 
   const handleCopy = useCallback(() => {
     void copyTextToClipboard(draftCode).then((ok) => {
       if (!ok) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1_500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1_500);
     });
   }, [draftCode]);
 
@@ -338,6 +376,7 @@ function ArtifactPaneContent({
   const handleSave = useCallback(async () => {
     if (saveState.status === "saving") return;
     setSaveState({ status: "saving" });
+    setRestoreNotice(null);
     try {
       const res = await saveCreationArtifact(client, {
         ...(savedId ? { id: savedId } : {}),
@@ -347,6 +386,7 @@ function ArtifactPaneContent({
       });
       const nextId = res.saved_id || savedId || "";
       setSavedId(nextId || null);
+      if (nextId) onRememberCreation(artifact, nextId);
       setSaveState({
         status: "saved",
         savedId: nextId,
@@ -358,7 +398,7 @@ function ArtifactPaneContent({
         message: err instanceof Error ? err.message : String(err),
       });
     }
-  }, [artifact.language, artifact.title, artifact.type, client, draftCode, saveState.status, savedId]);
+  }, [artifact, client, draftCode, onRememberCreation, saveState.status, savedId]);
 
   const handleRefine = useCallback(() => {
     onRefine(artifact, isDirty ? draftCode : undefined);
@@ -535,7 +575,7 @@ function ArtifactPaneContent({
         )}
       </div>
 
-      {/* Feedback Banner (save error) */}
+      {/* Feedback Banner (save error / restore status) */}
       {saveState.status === "error" && (
         <div
           role="alert"
@@ -543,6 +583,16 @@ function ArtifactPaneContent({
         >
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">保存失败：{saveState.message}</span>
+        </div>
+      )}
+      {restoreNotice && (
+        <div
+          role="status"
+          className="mx-3 mb-2 flex items-center gap-2 rounded-2xl px-3 py-2 text-[12.5px]"
+          style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+        >
+          <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{restoreNotice}</span>
         </div>
       )}
 
@@ -592,6 +642,18 @@ function ArtifactPaneContent({
           {saveLabel}
         </button>
 
+        {savedId && (
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium"
+            style={{ background: "var(--c-fill)" }}
+          >
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            版本历史
+          </button>
+        )}
+
         <button
           type="button"
           onClick={handleRefine}
@@ -601,6 +663,24 @@ function ArtifactPaneContent({
           让伙伴继续完善
         </button>
       </footer>
+      {historyOpen && savedId && (
+        <Suspense fallback={null}>
+          <LazyCreationHistorySheet
+            open={historyOpen}
+            creationId={savedId}
+            title={artifact.title}
+            currentContent={draftCode}
+            onClose={() => setHistoryOpen(false)}
+            onRestored={(res) => {
+              setBaselineCode(res.content);
+              setDraftCode(res.content);
+              setDebouncedCode(res.content);
+              setSaveState({ status: "saved", savedId: res.restored_id || savedId, updated: true });
+              setRestoreNotice("已恢复历史版本并同步到画布");
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 

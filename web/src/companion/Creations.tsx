@@ -78,6 +78,8 @@ function toViewerItem(item: Creation): ViewerItem | null {
     title: item.title,
     caption: item.prompt && item.prompt !== item.title ? item.prompt : creationDay(item.created_at),
     downloadUrl: appendUrlParam(item.url, "download", "1"),
+    creationId: item.id,
+    versionCount: item.version_count ?? 0,
   };
 }
 
@@ -280,9 +282,18 @@ export function CreationsView({
           )}
 
           {error && !payload ? (
-            <p className="c-danger px-5 text-sm" role="alert">
-              没能读取：{error}
-            </p>
+            <div className="c-card mx-4 flex items-center gap-3 rounded-2xl px-4 py-3" role="alert">
+              <AlertCircle className="c-danger h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="c-danger min-w-0 flex-1 text-sm">没能读取：{error}</span>
+              <button
+                type="button"
+                onClick={load}
+                className="c-pressable shrink-0 rounded-full px-3 py-1 text-[13px] font-semibold"
+                style={{ background: "var(--c-fill)" }}
+              >
+                重试
+              </button>
+            </div>
           ) : !payload ? (
             <SkeletonGrid count={6} variant="media" label="正在读取作品" className="px-4" />
           ) : shown.length === 0 ? (
@@ -336,6 +347,7 @@ export function CreationsView({
               start={Math.min(viewing, viewerItems.length - 1)}
               onClose={() => setViewing(null)}
               onRemove={remove}
+              onVersionRestored={(res) => setPayload({ items: res.items, counts: res.counts })}
             />
           )}
         </>
@@ -398,7 +410,18 @@ function FileRow({
           <Icon className="h-5 w-5" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-medium">{item.title}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="truncate text-[15px] font-medium">{item.title}</span>
+            {item.kind === "document" && (item.version_count ?? 0) > 0 && (
+              <span
+                data-testid="creation-version-badge"
+                className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-none"
+                style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+              >
+                v{(item.version_count ?? 0) + 1}
+              </span>
+            )}
+          </span>
           <span className="c-muted block truncate text-[13px]">
             {extensionLabel(item.name)} · {formatSize(item.size)}
           </span>

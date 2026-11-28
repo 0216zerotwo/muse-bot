@@ -2,12 +2,13 @@
  * 设置 → 权限: for each kind of action, whether the companion (and its helpers) may do it on its
  * own — 禁止 / 询问我 / 允许, picked from a small dropdown on the row.
  */
-import { Check, ChevronDown } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertCircle, Check, ChevronDown } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useClient } from "@/providers/ClientProvider";
 
 import { fetchPermissions, setPermission, type PermissionKind, type PermissionLevel } from "./companion-api";
+import { SkeletonRows } from "./Skeleton";
 
 const LEVEL_LABEL: Record<PermissionLevel, string> = { deny: "禁止", ask: "询问我", allow: "允许" };
 const LEVEL_COLOR: Record<PermissionLevel, string | undefined> = { deny: "var(--c-danger)", ask: undefined, allow: "var(--c-primary)" };
@@ -78,11 +79,18 @@ export function PermissionLevels() {
   const { client, token } = useClient();
   const [kinds, setKinds] = useState<PermissionKind[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
+
+  const load = useCallback(() => {
+    setError(null);
     fetchPermissions(token)
-      .then((p) => setKinds(p.kinds))
+      .then((p) => {
+        setKinds(p.kinds);
+        setError(null);
+      })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, [token]);
+
+  useEffect(load, [load]);
 
   const change = async (kind: PermissionKind, level: PermissionLevel) => {
     const previous = kinds;
@@ -99,18 +107,35 @@ export function PermissionLevels() {
   return (
     <div className="flex flex-col gap-1.5">
       <p className="c-muted px-3.5 text-[13px] leading-snug">它和帮手做这些事之前，按这里的设置来。</p>
-      {error && <p className="c-danger px-3.5 text-[13px]">{error}</p>}
-      <div className="c-card divide-y rounded-2xl" style={{ borderColor: "var(--c-border)" }}>
-        {(kinds ?? []).map((kind) => (
-          <div key={kind.key} className="flex items-center gap-3 py-2.5 pl-4 pr-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-medium">{kind.label}</p>
-              <p className="c-muted line-clamp-2 text-[12.5px] leading-snug">{kind.detail}</p>
+      {error && (
+        <div className="c-card flex items-center gap-2.5 rounded-2xl px-4 py-3" role="alert">
+          <AlertCircle className="c-danger h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="c-danger min-w-0 flex-1 text-[13px]">{error}</span>
+          <button
+            type="button"
+            onClick={load}
+            className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+            style={{ background: "var(--c-fill)" }}
+          >
+            重试
+          </button>
+        </div>
+      )}
+      {kinds === null && !error ? (
+        <SkeletonRows rows={4} withIcon={false} label="正在读取权限" />
+      ) : kinds && kinds.length > 0 ? (
+        <div className="c-card divide-y rounded-2xl" style={{ borderColor: "var(--c-border)" }}>
+          {kinds.map((kind) => (
+            <div key={kind.key} className="flex items-center gap-3 py-2.5 pl-4 pr-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="text-[15px] font-medium">{kind.label}</p>
+                <p className="c-muted line-clamp-2 text-[12.5px] leading-snug">{kind.detail}</p>
+              </div>
+              <LevelPicker kind={kind} onChange={(level) => void change(kind, level)} />
             </div>
-            <LevelPicker kind={kind} onChange={(level) => void change(kind, level)} />
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

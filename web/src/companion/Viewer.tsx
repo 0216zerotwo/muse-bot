@@ -10,11 +10,13 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  History,
   ImageOff,
   Loader2,
   Music,
   RotateCcw,
   Share,
+  SquarePen,
   Table2,
   Trash2,
   WrapText,
@@ -28,7 +30,7 @@ import { useThemeValue } from "@/hooks/useTheme";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
 import { androidShell } from "./android-shell";
-import type { CreationKind } from "./companion-api";
+import type { CreationKind, CreationVersionRestorePayload } from "./companion-api";
 import {
   artifactHtmlDocument,
   csvRows,
@@ -38,9 +40,13 @@ import {
   isPreviewableDocument,
   svgPageDocument,
 } from "./fileKinds";
+import { inferArtifactType, useArtifact } from "./muse/ArtifactContext";
 import { useBackKey, useDialogFocus } from "./Screen";
 
 const LazyMermaidDiagram = lazy(() => import("@/components/MermaidDiagram"));
+const LazyCreationHistorySheet = lazy(() =>
+  import("./CreationHistorySheet").then((m) => ({ default: m.CreationHistorySheet })),
+);
 
 /** Something to look at full screen: a file in 创意 or media from the chat. */
 export interface ViewerItem {
@@ -53,6 +59,10 @@ export interface ViewerItem {
   caption?: string;
   /** Saving uses this when set (e.g. a URL that asks the browser to download). */
   downloadUrl?: string;
+  /** Linked 创意 id (enables version history & edit-in-canvas). */
+  creationId?: string;
+  /** Number of saved historical backups in `.history/`. */
+  versionCount?: number;
 }
 
 /** Larger text/web files open elsewhere instead of in the inline preview. */
@@ -121,12 +131,18 @@ export function Viewer({
   start,
   onClose,
   onRemove,
+  onEditInCanvas,
+  onVersionRestored,
 }: {
   items: ViewerItem[];
   start: number;
   onClose: () => void;
   /** Offered for files in 创意: takes the item off the list (the file stays). */
   onRemove?: (item: ViewerItem) => Promise<void>;
+  /** Optional custom handler for opening a document in the live Artifact canvas. */
+  onEditInCanvas?: (item: ViewerItem, content: string) => void;
+  /** Called after a historical version is restored so the parent creations list updates immediately. */
+  onVersionRestored?: (payload: CreationVersionRestorePayload) => void;
 }) {
   const [index, setIndex] = useState(start);
   const [zoom, setZoom] = useState(1);
@@ -252,7 +268,15 @@ export function Viewer({
       </header>
 
       <div className="relative min-h-0 flex-1" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-        <ViewerBody key={`${item.key}:${item.url}`} item={item} zoom={zoom} onToggleZoom={toggleZoom} />
+        <ViewerBody
+          key={`${item.key}:${item.url}`}
+          item={item}
+          zoom={zoom}
+          onToggleZoom={toggleZoom}
+          onCloseViewer={onClose}
+          onEditInCanvas={onEditInCanvas}
+          onVersionRestored={onVersionRestored}
+        />
         {items.length > 1 && !zoomed && (
           <>
             {index > 0 && (
@@ -387,7 +411,21 @@ function ViewerAction({
   );
 }
 
-function ViewerBody({ item, zoom, onToggleZoom }: { item: ViewerItem; zoom: number; onToggleZoom: () => void }) {
+function ViewerBody({
+  item,
+  zoom,
+  onToggleZoom,
+  onCloseViewer,
+  onEditInCanvas,
+  onVersionRestored,
+}: {
+  item: ViewerItem;
+  zoom: number;
+  onToggleZoom: () => void;
+  onCloseViewer: () => void;
+  onEditInCanvas?: (item: ViewerItem, content: string) => void;
+  onVersionRestored?: (payload: CreationVersionRestorePayload) => void;
+}) {
   const scroller = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const focus = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
@@ -538,7 +576,14 @@ function ViewerBody({ item, zoom, onToggleZoom }: { item: ViewerItem; zoom: numb
       </div>
     );
   }
-  return <DocumentBody item={item} />;
+  return (
+    <DocumentBody
+      item={item}
+      onCloseViewer={onCloseViewer}
+      onEditInCanvas={onEditInCanvas}
+      onVersionRestored={onVersionRestored}
+    />
+  );
 }
 
 function MonospaceSourceView({
@@ -581,11 +626,22 @@ function MonospaceSourceView({
   );
 }
 
-function DocumentBody({ item }: { item: ViewerItem }) {
+function DocumentBody({
+  item,
+  onCloseViewer,
+  onEditInCanvas,
+  onVersionRestored,
+}: {
+  item: ViewerItem;
+  onCloseViewer: () => void;
+  onEditInCanvas?: (item: ViewerItem, content: string) => void;
+  onVersionRestored?: (payload: CreationVersionRestorePayload) => void;
+}) {
   const kind = fileKind(item.name);
   const previewable = isPreviewableDocument(item.name);
   const pdf = isPdfFile(item.name);
   const isDark = useThemeValue() === "dark";
+  const artifactCtx = useArtifact();
   const hasDualMode = kind === "web" || kind === "svg" || kind === "mermaid" || kind === "markdown" || kind === "table";
 
   const [text, setText] = useState<string | null>(null);
@@ -594,11 +650,23 @@ function DocumentBody({ item }: { item: ViewerItem }) {
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [wrap, setWrap] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versionCount, setVersionCount] = useState(item.versionCount ?? 0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     setMode("preview");
     setCopied(false);
-  }, [item.key, item.url]);
+    setHistoryOpen(false);
+    setVersionCount(item.versionCount ?? 0);
+  }, [item.key, item.url, item.versionCount]);
 
   useEffect(() => {
     if (!previewable) return;
@@ -623,7 +691,11 @@ function DocumentBody({ item }: { item: ViewerItem }) {
     void copyTextToClipboard(text).then((ok) => {
       if (!ok) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1_500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1_500);
     });
   }, [text]);
 
@@ -712,6 +784,45 @@ function DocumentBody({ item }: { item: ViewerItem }) {
               </button>
             )}
 
+            {item.creationId && versionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className={`c-pressable inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium ${FOCUS_RING}`}
+                style={{ background: "var(--c-fill)" }}
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+                版本历史
+              </button>
+            )}
+
+            {item.creationId && (onEditInCanvas || artifactCtx) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onEditInCanvas) {
+                    onEditInCanvas(item, text);
+                  } else if (artifactCtx) {
+                    const ext = fileEnding(item.name) || "txt";
+                    artifactCtx.openArtifact({
+                      creationId: item.creationId,
+                      title: item.title,
+                      language: ext,
+                      type: inferArtifactType(ext),
+                      code: text,
+                      initialTab: "source",
+                    });
+                  }
+                  onCloseViewer();
+                }}
+                className={`c-pressable inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-semibold ${FOCUS_RING}`}
+                style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+              >
+                <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
+                在画布编辑
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleCopy}
@@ -786,6 +897,22 @@ function DocumentBody({ item }: { item: ViewerItem }) {
             <MonospaceSourceView text={text} wrap={wrap} showLineNumbers={kind !== "text"} />
           )}
         </div>
+        {historyOpen && item.creationId && (
+          <Suspense fallback={null}>
+            <LazyCreationHistorySheet
+              open={historyOpen}
+              creationId={item.creationId}
+              title={item.title}
+              currentContent={text}
+              onClose={() => setHistoryOpen(false)}
+              onRestored={(res) => {
+                setText(res.content);
+                setVersionCount(res.versions.length);
+                onVersionRestored?.(res);
+              }}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }

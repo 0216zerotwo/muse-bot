@@ -12,6 +12,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Star,
   Sun,
   Trash2,
   X,
@@ -41,6 +42,7 @@ export interface CommandPaletteProps {
   onOpenSettings: (page?: SettingsPage) => void;
   onOpenAppearance?: () => void;
   onOpenKnowledge?: () => void;
+  onOpenBookmarks?: () => void;
   onPruneEmptyChats?: () => void;
   emptySideChatCount?: number;
   onOpenMemory: () => void;
@@ -175,6 +177,7 @@ export function CommandPalette({
   onOpenSettings,
   onOpenAppearance,
   onOpenKnowledge,
+  onOpenBookmarks,
   onPruneEmptyChats,
   emptySideChatCount = 0,
   onOpenMemory,
@@ -289,6 +292,21 @@ export function CommandPalette({
         run: () => {
           onOpenKnowledge();
           onClose();
+        },
+      });
+    }
+
+    if (onOpenBookmarks) {
+      items.push({
+        id: "action:bookmarks",
+        section: "主界面",
+        label: "我的收藏",
+        detail: "查看跨会话精选消息与收藏备注",
+        keywords: "我的收藏 收藏 书签 星标 bookmarks starred saved",
+        icon: <Star className="h-4 w-4" aria-hidden="true" />,
+        run: () => {
+          onClose();
+          onOpenBookmarks();
         },
       });
     }
@@ -470,6 +488,7 @@ export function CommandPalette({
     onExportChat,
     onNewSideChat,
     onOpenAppearance,
+    onOpenBookmarks,
     onOpenKnowledge,
     onOpenMemory,
     onOpenSettings,

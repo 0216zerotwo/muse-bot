@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import type { McpPresetInfo, McpPresetsPayload } from "@/lib/types";
 import { useClient } from "@/providers/ClientProvider";
@@ -32,6 +32,13 @@ export function MoreServicesSheet({
 }) {
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setAdding(false);
+    }
+  }, [open]);
   const catalog = useMemo(() => {
     const words = query.trim().toLowerCase();
     return (presets ?? []).filter(

@@ -3,7 +3,7 @@
  * 旁聊 (side chats on a topic of their own, kept apart from the main chat); and at the bottom
  * settings, search and a new side chat.
  */
-import { Archive, ArchiveRestore, ChevronDown, Clock, Download, Loader2, MoreHorizontal, Pin, Search, Settings, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, Clock, Download, Loader2, MoreHorizontal, Pin, Search, Settings, SquarePen, Star, Trash2, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import type { ChatSummary } from "@/lib/types";
@@ -299,6 +299,7 @@ export function MuseDrawer({
   onOpenChat,
   onNewChat,
   onOpenSettings,
+  onOpenBookmarks,
   onEditChat,
   onDeleteChat,
   onPinChat,
@@ -321,6 +322,8 @@ export function MuseDrawer({
   onOpenChat: (chatId: string) => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
+  /** Open the cross-session starred message bookmarks sheet. */
+  onOpenBookmarks?: () => void;
   /** Long-pressed: its settings (name, delete). */
   onEditChat: (chat: ChatSummary) => void;
   /** Swiped left and 删除 tapped. */
@@ -475,6 +478,21 @@ export function MuseDrawer({
             }}
             onReorder={onReorder}
           />
+          {onOpenBookmarks && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenBookmarks();
+                onClose();
+              }}
+              className="c-pressable mt-1 flex h-12 w-full items-center gap-4 rounded-full px-4 text-left text-[16.5px] font-medium"
+            >
+              <span className="grid h-7 w-7 place-items-center" aria-hidden="true">
+                <Star className="h-[22px] w-[22px]" strokeWidth={1.8} />
+              </span>
+              我的收藏
+            </button>
+          )}
           <div className="c-divider mx-3 my-4 border-t" />
           <div className="flex items-center justify-between gap-2 px-3 pb-2">
             <p className="c-muted text-[13px] font-medium">旁聊</p>
@@ -735,7 +753,7 @@ export function MuseDrawer({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && query.trim()) rememberSearch(query);
+                if (event.key === "Enter" && !event.nativeEvent.isComposing && query.trim()) rememberSearch(query);
               }}
               placeholder="搜索（空格分隔多词）"
               aria-label="搜索旁聊和聊天记录"

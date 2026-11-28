@@ -38,6 +38,7 @@ const SideChatSheet = lazyScreen(() => import("./muse/SideChatSheet").then((m) =
 const HelperProfileSheet = lazyScreen(() => import("./muse/Helpers").then((m) => ({ default: m.HelperProfileSheet })));
 const GroupSheet = lazyScreen(() => import("./muse/Helpers").then((m) => ({ default: m.GroupSheet })));
 const CommandPalette = lazyScreen(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const BookmarksSheet = lazyScreen(() => import("./BookmarksSheet").then((m) => ({ default: m.BookmarksSheet })));
 
 /** Session summary for the companion chat, even before its first message is persisted. */
 function companionSession(chatId: string, sessions: ChatSummary[]): ChatSummary {
@@ -78,6 +79,8 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
   const [order, setOrder] = useTabOrder();
   const [appearance, setAppearance] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [bookmarksVersion, setBookmarksVersion] = useState(0);
   const [composerFocusRequest, setComposerFocusRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   const [creationsSectionRequest, setCreationsSectionRequest] = useState<{
@@ -306,6 +309,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
         !event.ctrlKey &&
         !event.altKey &&
         !paletteOpen &&
+        !bookmarksOpen &&
         !drawerOpen &&
         !settings &&
         !appearance &&
@@ -333,6 +337,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     appearance,
+    bookmarksOpen,
     chatId,
     companion?.onboarded,
     drawerOpen,
@@ -405,6 +410,8 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
           onOpenPalette={() => setPaletteOpen(true)}
           onSessionChanged={() => void refresh()}
           creationsSectionRequest={creationsSectionRequest}
+          bookmarksVersion={bookmarksVersion}
+          onBookmarksChanged={() => setBookmarksVersion((n) => n + 1)}
           onUpdateCompanion={saveIdentity}
           onChangeLook={() => {
             openTab("chat");
@@ -443,6 +450,10 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
           onOpenSettings={() => {
             setDrawerOpen(false);
             setSettings("root");
+          }}
+          onOpenBookmarks={() => {
+            setDrawerOpen(false);
+            setBookmarksOpen(true);
           }}
           onEditChat={setEditingChat}
           search={searchHistory}
@@ -573,6 +584,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
               openTab("creations");
               setCreationsSectionRequest({ section: "knowledge", at: Date.now() });
             }}
+            onOpenBookmarks={() => setBookmarksOpen(true)}
             onPruneEmptyChats={() => void handlePruneEmptyChats()}
             emptySideChatCount={emptySideChatCount}
             onOpenMemory={() => {
@@ -593,6 +605,21 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
               if (hit.chat_id === chatId) openTab("chat");
               else setSideChatId(hit.chat_id);
               if (hit.turn_id) setJumpRequest({ chatId: hit.chat_id, turnId: hit.turn_id, at: Date.now() });
+              else setJumpRequest(null);
+            }}
+          />
+        </LazyBoundary>
+      )}
+      {bookmarksOpen && companion && chatId && (
+        <LazyBoundary onClose={() => setBookmarksOpen(false)}>
+          <BookmarksSheet
+            open={bookmarksOpen}
+            onClose={() => setBookmarksOpen(false)}
+            onBookmarksChanged={() => setBookmarksVersion((n) => n + 1)}
+            onJumpToBookmark={(bookmark) => {
+              if (bookmark.chat_id === chatId) openTab("chat");
+              else setSideChatId(bookmark.chat_id);
+              if (bookmark.turn_id) setJumpRequest({ chatId: bookmark.chat_id, turnId: bookmark.turn_id, at: Date.now() });
               else setJumpRequest(null);
             }}
           />

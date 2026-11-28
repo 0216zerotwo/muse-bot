@@ -4,8 +4,8 @@
  * the face, the name, what it is doing, 停下 while it works, and four panes — what it did, what
  * waits for the user, its daily routine, who it is and what it remembers.
  */
-import { ClipboardList, Fingerprint, Globe, Hand, LayoutGrid, Lightbulb, Loader2, MessageCircle, Newspaper, ShieldCheck, Square, SquareCheckBig, UsersRound } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { AlertCircle, CheckCircle2, ClipboardList, Fingerprint, Globe, Hand, LayoutGrid, Lightbulb, Loader2, MessageCircle, Newspaper, Play, ShieldCheck, Square, SquareCheckBig, UsersRound, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { fetchAutomations } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -17,11 +17,13 @@ import { ApprovalCard } from "../ApprovalCard";
 import {
   changeTrigger,
   fetchTriggers,
+  testTrigger,
   type ApprovalRecord,
   type ApprovalScope,
   type ComputerStatus,
   type TaughtStep,
   type Trigger,
+  type TriggerTestResult,
 } from "../companion-api";
 import { activityLog, dayLabel } from "../presentation";
 import { ActivityLog } from "../TabViews";
@@ -297,22 +299,87 @@ function triggerWhen(trigger: Trigger): string {
   return trigger.kind === "email" ? `每 ${span}看一次新邮件` : trigger.kind === "calendar" ? `每 ${span}看一次日程` : `每 ${span}看一次网页`;
 }
 
-/** 自动触发: what it does when something happens, each with pause and remove. ``owner``: only that
+/** 自动触发: what it does when something happens, each with dry-run test, pause, and two-step remove. ``owner``: only that
 helper's (on its profile); without it, all of them, a helper's marked with its name. */
-export function TriggerList({ name, owner }: { name: string; owner?: string }) {
+export function TriggerList({ name, owner, active = true }: { name: string; owner?: string; active?: boolean }) {
   const { client, token } = useClient();
   const [triggers, setTriggers] = useState<Trigger[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, TriggerTestResult>>({});
+  const copyTimerRef = useRef<number | null>(null);
+
   const mine = useCallback((all: Trigger[]) => (owner ? all.filter((t) => t.owner === owner) : all), [owner]);
-  useEffect(() => {
-    fetchTriggers(token).then((all) => setTriggers(mine(all))).catch(() => setTriggers([]));
+  const load = useCallback(() => {
+    setLoadError(null);
+    fetchTriggers(token)
+      .then((all) => {
+        setTriggers(mine(all));
+        setLoadError(null);
+      })
+      .catch((e: unknown) => {
+        setLoadError(e instanceof Error ? e.message : String(e));
+      });
   }, [token, mine]);
-  const change = (id: string, action: "remove" | "pause" | "resume") =>
-    changeTrigger(client, id, action).then((all) => setTriggers(mine(all))).catch(() => undefined);
+
+  useEffect(() => {
+    if (active) load();
+  }, [active, load]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const change = (id: string, action: "remove" | "pause" | "resume") => {
+    setActionError(null);
+    return changeTrigger(client, id, action)
+      .then((all) => {
+        setTriggers(mine(all));
+        if (action === "remove") {
+          setConfirmDeleteId((curr) => (curr === id ? null : curr));
+        }
+      })
+      .catch((e: unknown) => {
+        setActionError(e instanceof Error ? e.message : String(e));
+      });
+  };
+
+  const runTest = async (trigger: Trigger) => {
+    if (testingId) return;
+    setTestingId(trigger.id);
+    setActionError(null);
+    try {
+      const res = await testTrigger(client, trigger.id);
+      if (Array.isArray(res.triggers)) setTriggers(mine(res.triggers));
+      const result: TriggerTestResult = res.test_result ?? { ok: true, message: "试跑已触发" };
+      setTestResults((prev) => ({ ...prev, [trigger.id]: result }));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setTestResults((prev) => ({ ...prev, [trigger.id]: { ok: false, message } }));
+    } finally {
+      setTestingId(null);
+    }
+  };
+
   const copy = (trigger: Trigger) => {
     if (!trigger.hook_url) return;
-    void copyTextToClipboard(trigger.hook_url).then((ok) => ok && setCopied(trigger.id));
+    void copyTextToClipboard(trigger.hook_url).then((ok) => {
+      if (!ok) return;
+      setCopied(trigger.id);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied((curr) => (curr === trigger.id ? null : curr));
+        copyTimerRef.current = null;
+      }, 2_000);
+    });
   };
+
   return (
     <>
       {owner ? (
@@ -321,7 +388,28 @@ export function TriggerList({ name, owner }: { name: string; owner?: string }) {
       ) : (
         <div className="mb-1.5 mt-4 text-[12px] font-semibold text-om-muted">自动触发</div>
       )}
-      {triggers === null ? null : triggers.length === 0 ? (
+      {actionError && (
+        <div className="mb-2 flex items-center gap-2 rounded-2xl border border-om-border bg-om-surface-2 px-3 py-2 text-[12.5px]" role="alert">
+          <AlertCircle size={14} className="shrink-0 text-om-danger" aria-hidden="true" />
+          <span className="min-w-0 flex-1 text-om-danger">{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="shrink-0 text-[12px] text-om-muted">
+            关闭
+          </button>
+        </div>
+      )}
+      {loadError && triggers === null ? (
+        <div className="flex items-center gap-2.5 rounded-2xl bg-om-surface-2 px-3.5 py-2.5 text-[13px]" role="alert">
+          <AlertCircle size={15} className="shrink-0 text-om-danger" aria-hidden="true" />
+          <span className="min-w-0 flex-1 text-om-danger">触发器没加载出来：{loadError}</span>
+          <button
+            type="button"
+            onClick={load}
+            className="shrink-0 rounded-full bg-om-surface px-3 py-1 text-[12px] font-semibold"
+          >
+            重试
+          </button>
+        </div>
+      ) : triggers === null ? null : triggers.length === 0 ? (
         <p className="text-[13.5px] text-om-muted">
           {owner
             ? `还没有。在${name}的聊天里说「来了新邮件就帮我分一下类」「这个网页变了告诉我」，它就会自己设好。`
@@ -329,35 +417,118 @@ export function TriggerList({ name, owner }: { name: string; owner?: string }) {
         </p>
       ) : (
         <ul className="divide-y divide-[color:var(--om-border)] overflow-hidden rounded-2xl bg-om-surface-2">
-          {triggers.map((trigger) => (
-            <li key={trigger.id} className={cn("flex items-center gap-3 px-3.5 py-2.5", trigger.paused && "opacity-60")}>
-              <span className="text-[18px] leading-none" aria-hidden="true">
-                {TRIGGER_EMOJI[trigger.kind]}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[14.5px] font-medium">{trigger.name}</div>
-                <div className="truncate text-[12px] text-om-muted">
-                  {trigger.paused ? "已暂停" : triggerWhen(trigger)}
-                  {!owner && trigger.owner_name ? ` · ${trigger.owner_name}负责` : ""} · {trigger.instruction}
+          {triggers.map((trigger) => {
+            const isConfirming = confirmDeleteId === trigger.id;
+            const isTesting = testingId === trigger.id;
+            const testResult = testResults[trigger.id];
+            return (
+              <li key={trigger.id} className={cn("flex flex-col gap-2 px-3.5 py-2.5", trigger.paused && "opacity-70")}>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[18px] leading-none" aria-hidden="true">
+                    {TRIGGER_EMOJI[trigger.kind]}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[14.5px] font-medium">{trigger.name}</div>
+                    <div className="truncate text-[12px] text-om-muted">
+                      {trigger.paused ? "已暂停" : triggerWhen(trigger)}
+                      {!owner && trigger.owner_name ? ` · ${trigger.owner_name}负责` : ""} · {trigger.instruction}
+                    </div>
+                  </div>
+                  {isConfirming ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-full bg-om-surface px-2.5 py-1 text-[12px] font-medium"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void change(trigger.id, "remove")}
+                        className="rounded-full bg-om-danger px-2.5 py-1 text-[12px] font-semibold text-white"
+                      >
+                        确认删除
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex shrink-0 items-center gap-2">
+                      {trigger.hook_url && (
+                        <button type="button" onClick={() => copy(trigger)} className="shrink-0 text-[12.5px] font-medium text-om-accent">
+                          {copied === trigger.id ? "已复制" : "复制地址"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={testingId !== null}
+                        onClick={() => void runTest(trigger)}
+                        aria-label={`试跑 ${trigger.name}`}
+                        className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-om-accent disabled:opacity-50"
+                      >
+                        {isTesting ? (
+                          <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                        ) : (
+                          <Play size={11} aria-hidden="true" />
+                        )}
+                        {isTesting ? "试跑中…" : "试跑"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void change(trigger.id, trigger.paused ? "resume" : "pause")}
+                        className="shrink-0 text-[12.5px] text-om-muted"
+                      >
+                        {trigger.paused ? "继续" : "暂停"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(trigger.id)}
+                        className="shrink-0 text-[12.5px] text-om-danger"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  )}
                 </div>
-              </div>
-              {trigger.hook_url && (
-                <button type="button" onClick={() => copy(trigger)} className="shrink-0 text-[12.5px] font-medium text-om-accent">
-                  {copied === trigger.id ? "已复制" : "复制地址"}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => change(trigger.id, trigger.paused ? "resume" : "pause")}
-                className="shrink-0 text-[12.5px] text-om-muted"
-              >
-                {trigger.paused ? "继续" : "暂停"}
-              </button>
-              <button type="button" onClick={() => change(trigger.id, "remove")} className="shrink-0 text-[12.5px] text-om-danger">
-                删除
-              </button>
-            </li>
-          ))}
+                {testResult && (
+                  <div
+                    data-testid="trigger-test-result"
+                    role={testResult.ok ? "status" : "alert"}
+                    className="rounded-xl bg-om-surface px-3 py-2 text-[12px]"
+                  >
+                    <div className="flex items-start gap-1.5">
+                      {testResult.ok ? (
+                        <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-500" aria-hidden="true" />
+                      ) : (
+                        <AlertCircle size={14} className="mt-0.5 shrink-0 text-om-danger" aria-hidden="true" />
+                      )}
+                      <span className={cn("min-w-0 flex-1 font-medium", !testResult.ok && "text-om-danger")}>
+                        {testResult.message}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="收起试跑结果"
+                        onClick={() =>
+                          setTestResults((prev) => {
+                            const next = { ...prev };
+                            delete next[trigger.id];
+                            return next;
+                          })
+                        }
+                        className="shrink-0 text-om-muted"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                    {testResult.preview && (
+                      <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-om-surface-2 px-2.5 py-1.5 font-sans text-[11.5px] leading-relaxed text-om-muted">
+                        {testResult.preview}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </>
