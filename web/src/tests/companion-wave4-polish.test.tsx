@@ -998,6 +998,13 @@ describe("Wave 4.4: SkillsPanel, GoalsScreen & TriggerList polish", () => {
       fired_at: null,
       created_at: Date.now(),
       hook_url: "https://bot.example/hooks/tr-1",
+      last_run: {
+        at: "2026-11-28T12:00:00+08:00",
+        at_ms: Date.now() - 10_000,
+        status: "ok",
+        error: null,
+        run_count: 1,
+      },
     };
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1077,7 +1084,7 @@ describe("Wave 4.4: SkillsPanel, GoalsScreen & TriggerList polish", () => {
     requestMutation
       .mockResolvedValueOnce({
         triggers: [trigger],
-        test_result: { ok: true, message: "Webhook 试跑成功", preview: "HTTP 200 · payload delivered" },
+        test_result: { ok: true, title: "部署说明", message: "Webhook 试跑成功", preview: "HTTP 200 · payload delivered" },
       })
       .mockResolvedValueOnce({ triggers: [] });
 
@@ -1087,7 +1094,7 @@ describe("Wave 4.4: SkillsPanel, GoalsScreen & TriggerList polish", () => {
     requestMutation
       .mockResolvedValueOnce({
         triggers: [trigger],
-        test_result: { ok: true, message: "Webhook 试跑成功", preview: "HTTP 200 · payload delivered" },
+        test_result: { ok: true, title: "部署说明", message: "Webhook 试跑成功", preview: "HTTP 200 · payload delivered" },
       })
       .mockResolvedValueOnce({ triggers: [] });
 

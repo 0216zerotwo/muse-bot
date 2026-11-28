@@ -46,6 +46,12 @@ struct GoalsScreen: View {
     }
     private var triggerRecords: [TabRecord] { TabRecords.items(triggers.payload, key: "triggers") }
 
+    /// Build 1-based `remove_step` patch payload matching backend `plans.py` `update_goal`.
+    nonisolated static func removeStepChanges(stepIndex: Int) -> [String: JSONValue]? {
+        guard stepIndex >= 1 else { return nil }
+        return ["remove_step": .number(Double(stepIndex))]
+    }
+
     var body: some View {
         applyGoalsConfirmations(applyGoalsSheets(goalsScrollContent))
     }
@@ -554,6 +560,7 @@ private struct GoalDetailScreen: View {
     @State private var due = ""
     @State private var checkin = ""
     @State private var removing = false
+    @State private var pendingRemoveStep: Int?
     @State private var watching = false
     private var current: TabRecord { TabRecords.items(resource.payload, key: "goals").first { $0.id == record.id } ?? record }
     var body: some View {
@@ -569,8 +576,23 @@ private struct GoalDetailScreen: View {
                 Section("计划") {
                     ForEach(Array(current["steps"].array.enumerated()), id: \.offset) { index, item in
                         HStack {
-                            Button { Task { await change(changes: ["step": .number(Double(index + 1)), "status": .string(item["status"].stringValue == "done" ? "pending" : "done")]) } } label: { Image(systemName: item["status"].stringValue == "done" ? "checkmark.circle.fill" : item["status"].stringValue == "blocked" ? "exclamationmark.octagon" : "circle").frame(width: 44, height: 44) }.accessibilityLabel("切换第 \(index + 1) 步完成状态")
+                            Button { Task { await change(changes: ["step": .number(Double(index + 1)), "status": .string(item["status"].stringValue == "done" ? "pending" : "done")]) } } label: { Image(systemName: item["status"].stringValue == "done" ? "checkmark.circle.fill" : item["status"].stringValue == "blocked" ? "exclamationmark.octagon" : "circle").frame(width: 44, height: 44) }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("切换第 \(index + 1) 步完成状态")
                             VStack(alignment: .leading, spacing: 5) { Text("\(index + 1). " + item["text"].stringValue).strikethrough(item["status"].stringValue == "done"); if let note = item["note"].nonemptyString { Text(note).font(.caption).foregroundStyle(.secondary) } }
+                            Spacer(minLength: 4)
+                            Button(role: .destructive) {
+                                pendingRemoveStep = index + 1
+                                Haptics.selection()
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 36, height: 36)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(resource.busy)
+                            .accessibilityLabel("删除第 \(index + 1) 步")
                         }
                     }
                     TextField("加一步", text: $step)
@@ -593,6 +615,22 @@ private struct GoalDetailScreen: View {
                 }.disabled(resource.busy)
                 if let error = resource.error { Text(error).foregroundStyle(.red) }
             }.navigationTitle("目标详情").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
+                .confirmationDialog(
+                    "删除第 \(pendingRemoveStep ?? 0) 步？",
+                    isPresented: Binding(
+                        get: { pendingRemoveStep != nil },
+                        set: { shown in if !shown { pendingRemoveStep = nil } }
+                    ),
+                    titleVisibility: .visible
+                ) {
+                    if let stepIndex = pendingRemoveStep,
+                       let changes = GoalsScreen.removeStepChanges(stepIndex: stepIndex) {
+                        Button("删除这一步", role: .destructive) {
+                            pendingRemoveStep = nil
+                            Task { await change(changes: changes) }
+                        }
+                    }
+                }
         }.presentationDetents([.large]).onAppear { category = current["category"].stringValue; due = current["due"].stringValue; checkin = current["checkin"].stringValue }
             .fullScreenCover(isPresented: $watching) {
                 NavigationStack { ComputerView().padding().navigationTitle("浏览器").toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { watching = false } } } }

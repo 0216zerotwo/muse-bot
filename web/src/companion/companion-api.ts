@@ -194,9 +194,10 @@ export async function changeGoal(
 /** 自动触发: something the companion does when it happens (see the server's modules/triggers). */
 export interface TriggerLastRun {
   status?: string | null;
-  at?: number | null;
+  at?: string | null;
+  at_ms?: number | null;
   error?: string | null;
-  summary?: string | null;
+  run_count?: number;
 }
 
 export interface Trigger {
@@ -222,6 +223,7 @@ export interface Trigger {
 export interface TriggerTestResult {
   ok: boolean;
   message: string;
+  title?: string | null;
   preview?: string | null;
 }
 

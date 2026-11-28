@@ -245,4 +245,13 @@ final class Wave4FeatureTests: XCTestCase {
         XCTAssertTrue(template.contains("## 做什么"))
         XCTAssertTrue(template.contains("## 步骤"))
     }
+
+    func testGoalRemoveStepChangesBuildsOneBasedIndexAndRejectsInvalid() {
+        XCTAssertNil(GoalsScreen.removeStepChanges(stepIndex: 0))
+        XCTAssertNil(GoalsScreen.removeStepChanges(stepIndex: -2))
+        XCTAssertEqual(
+            GoalsScreen.removeStepChanges(stepIndex: 2),
+            ["remove_step": .number(2)]
+        )
+    }
 }
