@@ -3,12 +3,13 @@ import SwiftUI
 import UIKit
 @preconcurrency import WebKit
 
-/// Code-block artifact payload opened in `ArtifactPreviewSheet` (HTML, SVG, or Markdown).
+/// Code-block or creation artifact payload opened in `ArtifactPreviewSheet` (HTML, SVG, Markdown, or code/text).
 struct ArtifactPreviewItem: Identifiable, Equatable, Sendable {
     let id = UUID()
     let title: String
     let language: String
     let code: String
+    var creationID: String? = nil
 
     private var normalizedLanguage: String {
         language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -20,17 +21,46 @@ struct ArtifactPreviewItem: Identifiable, Equatable, Sendable {
         return false
     }
 
+    var isHTML: Bool {
+        ["html", "htm", "xhtml"].contains(normalizedLanguage)
+    }
+
     var isMarkdown: Bool {
-        ["markdown", "md", "mdown", "mdx"].contains(normalizedLanguage)
+        ["markdown", "md", "mdown", "mkd", "mdx"].contains(normalizedLanguage)
+    }
+
+    var isPlainCode: Bool {
+        !isSVG && !isHTML && !isMarkdown
     }
 
     var fileExtension: String {
         if isSVG { return "svg" }
         if isMarkdown { return "md" }
-        return "html"
+        if isHTML { return "html" }
+        let ext = normalizedLanguage.filter { $0.isLetter || $0.isNumber }
+        return ext.isEmpty ? "txt" : ext
     }
 
-    var creationFormat: String { fileExtension }
+    /// Maps language/extension to one of `companion/modules/creations.py` `_ARTIFACT_FORMATS`.
+    var creationFormat: String {
+        if isSVG { return "svg" }
+        if isMarkdown { return "md" }
+        if isHTML { return "html" }
+        switch normalizedLanguage {
+        case "mermaid", "mmd": return "mmd"
+        case "txt", "text": return "txt"
+        case "json", "jsonl": return "json"
+        case "csv": return "csv"
+        case "py", "python": return "py"
+        case "js", "javascript", "mjs", "cjs", "jsx": return "js"
+        case "ts", "typescript": return "ts"
+        case "tsx": return "tsx"
+        case "css", "scss": return "css"
+        case "sh", "bash", "zsh": return "sh"
+        case "yaml", "yml": return "yaml"
+        default: return "txt"
+        }
+    }
 
     static func previewableLanguage(_ language: String?, content: String) -> String? {
         let normalized = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -39,6 +69,16 @@ struct ArtifactPreviewItem: Identifiable, Equatable, Sendable {
         if normalized == "xml" && content.range(of: "<svg", options: .caseInsensitive) != nil { return "svg" }
         if ["markdown", "md", "mdown", "mdx"].contains(normalized) { return "md" }
         return nil
+    }
+
+    /// Resolves a canvas language identifier for an editable creation file in `MediaViewer`.
+    static func canvasLanguage(name: String?, url: String = "") -> String {
+        if FileKinds.isSVG(name: name, url: url) { return "svg" }
+        if FileKinds.isHTML(name: name, url: url) { return "html" }
+        let candidate = name.flatMap { $0.isEmpty ? nil : $0 } ?? url
+        let ext = FileKinds.ext(candidate)
+        if ["md", "markdown", "mdown", "mkd", "mdx"].contains(ext) { return "md" }
+        return ext.isEmpty ? "txt" : ext
     }
 }
 
@@ -119,7 +159,7 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
     }
 }
 
-/// Interactive preview & live source-edit sheet for HTML, SVG, and Markdown code blocks.
+/// Interactive preview & live source-edit sheet for HTML, SVG, Markdown, and editable creations.
 @MainActor
 struct ArtifactPreviewSheet: View {
     enum Mode: Int, CaseIterable {
@@ -128,33 +168,44 @@ struct ArtifactPreviewSheet: View {
     }
 
     let item: ArtifactPreviewItem
+    var onContentUpdated: ((String) -> Void)? = nil
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
-    @State private var mode: Mode = .preview
+    @State private var mode: Mode
+    @State private var baselineCode: String
     @State private var editedCode: String
     @State private var renderedCode: String
     @State private var debounceTask: Task<Void, Never>?
     @State private var copied = false
     @State private var saving = false
     @State private var savedCreationID: String?
+    @State private var showingVersions = false
     @State private var saveToast: String?
     @State private var saveError: String?
     @State private var sharedFile: SharedFile?
     @State private var shareCleanupFolder: URL?
 
-    init(item: ArtifactPreviewItem) {
+    init(item: ArtifactPreviewItem, initialMode: Mode = .preview, onContentUpdated: ((String) -> Void)? = nil) {
         self.item = item
+        self.onContentUpdated = onContentUpdated
+        _mode = State(initialValue: initialMode)
+        _baselineCode = State(initialValue: item.code)
         _editedCode = State(initialValue: item.code)
         _renderedCode = State(initialValue: item.code)
+        _savedCreationID = State(initialValue: item.creationID)
     }
 
-    private var isDirty: Bool { editedCode != item.code }
+    private var isDirty: Bool { editedCode != baselineCode }
     private var lineCount: Int { max(1, editedCode.components(separatedBy: "\n").count) }
     private var canSave: Bool {
         store.connected && !saving && !editedCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
+        applyArtifactSheets(applyArtifactLifecycle(artifactNavContent))
+    }
+
+    private var artifactNavContent: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 modePickerBar
@@ -181,22 +232,49 @@ struct ArtifactPreviewSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .tint(CompanionPalette.primary)
-        .onChange(of: editedCode) { _, next in
-            schedulePreviewRefresh(next)
-        }
-        .onChange(of: mode) { _, next in
-            if next == .preview && renderedCode != editedCode {
-                debounceTask?.cancel()
-                renderedCode = editedCode
+    }
+
+    private func applyArtifactLifecycle<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: editedCode) { _, next in
+                schedulePreviewRefresh(next)
             }
-        }
-        .onDisappear {
-            debounceTask?.cancel()
-            cleanupShare()
-        }
-        .sheet(item: $sharedFile, onDismiss: { sharedFile = nil; cleanupShare() }) { file in
-            ShareSheet(items: [file.url])
-        }
+            .onChange(of: mode) { _, next in
+                if next == .preview && renderedCode != editedCode {
+                    debounceTask?.cancel()
+                    renderedCode = editedCode
+                }
+            }
+            .onDisappear {
+                debounceTask?.cancel()
+                cleanupShare()
+            }
+    }
+
+    private func applyArtifactSheets<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(item: $sharedFile, onDismiss: { sharedFile = nil; cleanupShare() }) { file in
+                ShareSheet(items: [file.url])
+            }
+            .sheet(isPresented: $showingVersions) {
+                if let creationID = savedCreationID, !creationID.isEmpty {
+                    CreationVersionsSheet(
+                        creationID: creationID,
+                        title: item.title,
+                        isSVG: item.isSVG,
+                        isHTML: item.isHTML,
+                        isMarkdown: item.isMarkdown
+                    ) { restoredContent in
+                        debounceTask?.cancel()
+                        baselineCode = restoredContent
+                        editedCode = restoredContent
+                        renderedCode = restoredContent
+                        onContentUpdated?(restoredContent)
+                        showToast("已恢复至历史版本")
+                    }
+                    .environmentObject(store)
+                }
+            }
     }
 
     @ViewBuilder
@@ -212,8 +290,8 @@ struct ArtifactPreviewSheet: View {
             if isDirty {
                 Button {
                     debounceTask?.cancel()
-                    editedCode = item.code
-                    renderedCode = item.code
+                    editedCode = baselineCode
+                    renderedCode = baselineCode
                     Haptics.selection()
                 } label: {
                     Label("还原", systemImage: "arrow.uturn.backward")
@@ -264,6 +342,8 @@ struct ArtifactPreviewSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
             }
+        } else if item.isPlainCode {
+            CodeSourceScrollView(text: renderedCode, badge: item.fileExtension.uppercased())
         } else {
             SandboxedArtifactWebView(code: renderedCode, isSVG: item.isSVG)
                 .ignoresSafeArea(edges: .bottom)
@@ -308,6 +388,17 @@ struct ArtifactPreviewSheet: View {
 
     @ViewBuilder
     private var toolbarActions: some View {
+        if savedCreationID != nil && store.connected {
+            Button {
+                Haptics.selection()
+                showingVersions = true
+            } label: {
+                Image(systemName: "clock.arrow.circlepath")
+                    .frame(minWidth: 32, minHeight: 40)
+            }
+            .accessibilityLabel("查看历史版本")
+        }
+
         Button {
             Task { await saveToLibrary() }
         } label: {
@@ -352,6 +443,14 @@ struct ArtifactPreviewSheet: View {
         }
     }
 
+    private func showToast(_ message: String) {
+        saveToast = message
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.5))
+            if saveToast == message { saveToast = nil }
+        }
+    }
+
     private func saveToLibrary() async {
         guard canSave else { return }
         saving = true
@@ -367,13 +466,12 @@ struct ArtifactPreviewSheet: View {
             if let nextID = outcome.savedID, !nextID.isEmpty {
                 savedCreationID = nextID
             }
+            baselineCode = editedCode
+            renderedCode = editedCode
+            onContentUpdated?(editedCode)
             Haptics.selection()
-            let message = outcome.updated ? "已原地更新资源库作品" : "已存入资源库，再次点击可原地更新"
-            saveToast = message
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(3.5))
-                if saveToast == message { saveToast = nil }
-            }
+            let message = outcome.updated ? "已原地更新资源库作品并记录历史版本" : "已存入资源库，再次点击可原地更新"
+            showToast(message)
         } catch {
             saveError = error.localizedDescription
         }

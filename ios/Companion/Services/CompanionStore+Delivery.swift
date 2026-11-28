@@ -624,6 +624,35 @@ extension CompanionStore {
         return (savedID, updated)
     }
 
+    /// Lists historical `.history/` snapshots for a creation (`companion.creations.versions` `action: "list"`).
+    func listCreationVersions(creationID: String) async throws -> CreationVersionsPayload {
+        let raw = try await changeResource("companion.creations.versions", payload: [
+            "id": .string(creationID),
+            "action": .string("list"),
+        ])
+        return CreationVersionsPayload(json: raw)
+    }
+
+    /// Reads one historical creation snapshot (`companion.creations.versions` `action: "read"`).
+    func readCreationVersion(creationID: String, versionID: String) async throws -> CreationVersionDetail {
+        let raw = try await changeResource("companion.creations.versions", payload: [
+            "id": .string(creationID),
+            "action": .string("read"),
+            "version_id": .string(versionID),
+        ])
+        return CreationVersionDetail(json: raw)
+    }
+
+    /// Restores a historical creation snapshot in-place (`companion.creations.versions` `action: "restore"`).
+    func restoreCreationVersion(creationID: String, versionID: String) async throws -> CreationRestoreResult {
+        let raw = try await changeResource("companion.creations.versions", payload: [
+            "id": .string(creationID),
+            "action": .string("restore"),
+            "version_id": .string(versionID),
+        ])
+        return CreationRestoreResult(json: raw)
+    }
+
     @discardableResult
     func forkChat(chatId: String, turnId: String? = nil) async -> String? {
         guard !chatId.isEmpty, connected else { show(ServiceError.message("连接后再试一次")); return nil }

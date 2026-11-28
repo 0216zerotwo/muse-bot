@@ -45,6 +45,8 @@ struct ChatView: View {
     /// Prevents async media/file card expansion during initial open from clearing `followingBottom`.
     @State private var settlingBottom = false
     @State private var settleGeneration = UUID()
+    @State private var settleTask: Task<Void, Never>?
+    @State private var revealTask: Task<Void, Never>?
     /// Shown once it sits at the newest message (opening a chat never shows it scrolling down).
     @State private var revealed = false
     @State private var paging = false
@@ -286,10 +288,18 @@ struct ChatView: View {
         }
         if let message = entry.message {
             let targetChat = activeChatID
+            let bookmarked = store.isBookmarked(chatID: targetChat, turnID: message.turnId, role: message.role)
+            let resolvedSpeaker: String = {
+                guard let messenger else { return store.companionName }
+                let candidate = messenger.speaker(message).name ?? messenger.title
+                return candidate.isEmpty ? store.companionName : candidate
+            }()
+            let speakerName = message.role == "user" ? "我" : resolvedSpeaker
             MessageRow(store: store, message: message,
                        answerable: answerable == message.id,
                        isRunning: chatRunning,
                        highlighted: highlightedMessageID == message.id,
+                       bookmarked: bookmarked,
                        speaker: message.role == "user" ? nil : messenger?.speaker(message),
                        messenger: messenger != nil,
                        chatID: targetChat,
@@ -301,6 +311,10 @@ struct ChatView: View {
                        onFork: {
                            Haptics.selection()
                            Task { await store.forkChat(chatId: targetChat, turnId: message.turnId) }
+                       },
+                       onToggleBookmark: {
+                           Haptics.selection()
+                           Task { _ = await store.toggleBookmark(chatID: targetChat, message: message, speaker: speakerName) }
                        },
                        onOpenCitations: { sources, focusID in
                            citationSheet = CitationSheetContext(sources: sources, focusedID: focusID)
@@ -324,7 +338,13 @@ struct ChatView: View {
                     }
                     if latest {
                         let again: (() -> Void)? = canRegenerate(message) ? { Task { await store.regenerate(message, chatID: targetChat) } } : nil
-                        ReplyActions(store: store, message: message, regenerate: again)
+                        let toggleBookmark: (() -> Void)? = (store.connected && !(message.turnId ?? "").isEmpty)
+                            ? {
+                                Haptics.selection()
+                                Task { _ = await store.toggleBookmark(chatID: targetChat, message: message, speaker: speakerName) }
+                            }
+                            : nil
+                        ReplyActions(store: store, message: message, bookmarked: bookmarked, toggleBookmark: toggleBookmark, regenerate: again)
                     }
                 }.padding(.top, -6)
             }
@@ -344,8 +364,8 @@ struct ChatView: View {
     }
 
     private func applyScrollObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
-        let step1 = applyScrollFollowObservers(content, proxy: proxy)
-        let step2 = applyChatSwitchAndFocusObservers(step1, proxy: proxy)
+        let step1 = applyChatSwitchAndFocusObservers(content, proxy: proxy)
+        let step2 = applyScrollFollowObservers(step1, proxy: proxy)
         let step3 = applyDraftAndQuoteObservers(step2)
         return applyUnreadAndRevealObservers(step3, proxy: proxy)
     }
@@ -368,6 +388,8 @@ struct ChatView: View {
             .onChange(of: activeChatID) { _, _ in
                 voice.cancel()
                 highlightTask?.cancel()
+                settleTask?.cancel()
+                revealTask?.cancel()
                 highlightedMessageID = nil
                 followupSuggestions = []
                 drafts.forEach { $0.removeStagedBlob() }
@@ -401,6 +423,7 @@ struct ChatView: View {
             }
             .onChange(of: store.suggestedDraft) { _, _ in acceptDraft() }
             .onChange(of: store.suggestedQuote) { _, _ in acceptDraft() }
+            .onChange(of: store.draftRevision) { _, _ in acceptDraft() }
     }
 
     private func applyUnreadAndRevealObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
@@ -456,6 +479,9 @@ struct ChatView: View {
             .onDisappear {
                 voice.cancel()
                 highlightTask?.cancel()
+                settleTask?.cancel()
+                revealTask?.cancel()
+                settlingBottom = false
             }
             .onChange(of: scenePhase) { _, phase in if phase == .background { voice.cancel() } }
             .inAppLinks()
@@ -840,42 +866,49 @@ struct ChatView: View {
         guard !paging, followingBottom || !positioned else { return }
         let first = !positioned
         positioned = !chatLoadingHistory && !entries.isEmpty
-        guard first else { scrollBottom(proxy, animated: animated); return }
+        guard first else {
+            // While initial settle is already pinning to bottom, avoid stacking overlapping
+            // animated `scrollTo` transactions on LazyVStack during chat switches or hydrate.
+            guard !settlingBottom else { return }
+            scrollBottom(proxy, animated: animated)
+            return
+        }
         // Opening: straight to the newest while unseen, then shown — no run down from the top.
         // Async file/picture/chart cards grow over the first second; keep `settlingBottom` active
         // so card expansion never flips `followingBottom` to false before the final settle scroll.
         guard positioned else {
-            Task { @MainActor in
+            settleTask?.cancel()
+            let token = UUID()
+            settleGeneration = token
+            settleTask = Task { @MainActor in
                 await Task.yield()
+                guard !Task.isCancelled, settleGeneration == token else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             return
         }
+        settleTask?.cancel()
         let token = UUID()
         settleGeneration = token
         settlingBottom = true
-        Task { @MainActor in
+        settleTask = Task { @MainActor in
             await Task.yield()
-            guard settleGeneration == token else { return }
+            guard !Task.isCancelled, settleGeneration == token else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(120))
-            guard settleGeneration == token else { return }
+            guard !Task.isCancelled, settleGeneration == token else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
-            revealed = true
+            if !revealed { revealed = true }
             try? await Task.sleep(for: .milliseconds(450))
-            guard settleGeneration == token else { return }
-            followingBottom = true
+            guard !Task.isCancelled, settleGeneration == token else { return }
+            if !followingBottom { followingBottom = true }
             proxy.scrollTo("bottom", anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(550))
-            guard settleGeneration == token else { return }
-            followingBottom = true
-            proxy.scrollTo("bottom", anchor: .bottom)
-            try? await Task.sleep(for: .milliseconds(550))
-            guard settleGeneration == token else { return }
-            followingBottom = true
+            guard !Task.isCancelled, settleGeneration == token else { return }
+            if !followingBottom { followingBottom = true }
             proxy.scrollTo("bottom", anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(150))
-            if settleGeneration == token { settlingBottom = false }
+            if !Task.isCancelled, settleGeneration == token { settlingBottom = false }
         }
     }
     /// 查找聊天记录 → a message: expands `visibleCounts` (and older pages if needed), scrolls cleanly
@@ -884,12 +917,15 @@ struct ChatView: View {
         guard !isIsolatedHelperChat, let turn = store.revealTurn, revealed, !chatLoadingHistory else { return }
         let targetChat = activeChatID
         guard !targetChat.isEmpty else { return }
+        let preferredRole = store.revealRole
         store.revealTurn = nil
+        store.revealRole = nil
+        settleTask?.cancel()
         settlingBottom = false
         settleGeneration = UUID()
         followingBottom = false
         Task { @MainActor in
-            guard let target = await store.ensureTurnVisible(turn, in: targetChat),
+            guard let target = await store.ensureTurnVisible(turn, in: targetChat, preferredRole: preferredRole),
                   targetChat == activeChatID else { return }
             await Task.yield()
             try? await Task.sleep(for: .milliseconds(260))
@@ -938,15 +974,17 @@ struct ChatView: View {
     }
     /// Whatever happens, the chat shows within a moment (a chat with nothing to settle on included).
     private func revealSoon() {
-        Task { @MainActor in
+        revealTask?.cancel()
+        revealTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1_200))
+            guard !Task.isCancelled, !revealed else { return }
             revealed = true
         }
     }
     private func scrollBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
         Task { @MainActor in
             await Task.yield()
-            if animated && !reduceMotion {
+            if animated && !reduceMotion && revealed && !settlingBottom {
                 withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
             } else {
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -1112,6 +1150,7 @@ private struct MessageRow: View, Equatable {
     let answerable: Bool
     let isRunning: Bool
     let highlighted: Bool
+    let bookmarked: Bool
     /// Chat-app style: who said this reply (their face beside it, and in a group their name).
     let speaker: Speaker?
     let messenger: Bool
@@ -1122,11 +1161,12 @@ private struct MessageRow: View, Equatable {
     var onSelect: (String) -> Void
     var onEdit: () -> Void
     var onFork: () -> Void
+    var onToggleBookmark: () -> Void
     var onOpenCitations: ([CitationSource], Int?) -> Void
 
     nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool {
         a.message == b.message && a.answerable == b.answerable && a.isRunning == b.isRunning
-            && a.highlighted == b.highlighted && a.speaker == b.speaker
+            && a.highlighted == b.highlighted && a.bookmarked == b.bookmarked && a.speaker == b.speaker
             && a.messenger == b.messenger && a.chatID == b.chatID && a.chatKey == b.chatKey
     }
 
@@ -1137,6 +1177,9 @@ private struct MessageRow: View, Equatable {
     }
     private var canFork: Bool {
         !messenger && store.connected && !(message.turnId ?? "").isEmpty && message.deliveryStatus != "sending"
+    }
+    private var canBookmark: Bool {
+        store.connected && !(message.turnId ?? "").isEmpty && message.deliveryStatus != "sending"
     }
     private var media: [MediaAttachment] {
         var result = message.media
@@ -1168,6 +1211,12 @@ private struct MessageRow: View, Equatable {
                         ForEach(media) { attachment in
                             AttachmentView(item: attachment, baseURL: store.baseURL) { onMedia(attachment) }
                         }
+                        if bookmarked {
+                            Label("已收藏", systemImage: "bookmark.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(CompanionPalette.primary)
+                                .padding(.horizontal, 4)
+                        }
                         if ["queued", "pending", "sending"].contains(message.deliveryStatus ?? "") {
                             Label("等待发送", systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
                         } else if message.deliveryStatus == "failed" {
@@ -1192,6 +1241,9 @@ private struct MessageRow: View, Equatable {
                     Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.content; Haptics.selection() }
                     Button("选择文字", systemImage: "selection.pin.in.out") {
                         onSelect(isUser ? UserQuote.parse(message.content).content : ReplyContent.textWithoutCards(message.content))
+                    }
+                    if canBookmark {
+                        Button(bookmarked ? "取消收藏" : "收藏消息", systemImage: bookmarked ? "bookmark.slash" : "bookmark", action: onToggleBookmark)
                     }
                     if canEdit {
                         Button("编辑并重发", systemImage: "pencil.line", action: onEdit)
@@ -1377,6 +1429,8 @@ private struct TaskChip: View {
 private struct ReplyActions: View {
     let store: CompanionStore
     let message: ChatMessage
+    var bookmarked: Bool = false
+    var toggleBookmark: (() -> Void)? = nil
     var regenerate: (() -> Void)?
     @ObservedObject private var reader = ReadAloud.shared
     @State private var copied = false
@@ -1388,6 +1442,17 @@ private struct ReplyActions: View {
                 Haptics.selection()
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            }
+            if let toggleBookmark {
+                Button(action: toggleBookmark) {
+                    Image(systemName: bookmarked ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(bookmarked ? CompanionPalette.primary : Color.secondary)
+                        .frame(width: 34, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(bookmarked ? "取消收藏" : "收藏消息")
             }
             let reading = reader.speakingID == message.id
             let loadingAudio = reader.loadingID == message.id

@@ -103,6 +103,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_SHOOT = 5;
     private static final int REQUEST_PHOTOS = 6;
     private static final String KEY_PHOTOS_ASKED = "photos-asked";
+    private static final int TTS_MAX_CHUNK_CHARS = 3500;
     /** Files picked with ＋: the page fetches them from here (answered by the app, never the server). */
     private static final String PICKED_PATH = "/__android/picked/";
     /** The server's file links: opened, shared or saved by the app instead of shown as a page. */
@@ -1012,11 +1013,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Splits long replies at natural sentence/newline boundaries so Android TTS never silently fails over 4000 chars. */
+    static List<String> splitSpeechChunks(String text, int maxChars) {
+        List<String> chunks = new ArrayList<>();
+        if (text == null) return chunks;
+        String normalized = text.trim();
+        if (normalized.isEmpty()) return chunks;
+        int limit = Math.max(1, maxChars);
+        int len = normalized.length();
+        int start = 0;
+        while (start < len) {
+            while (start < len && Character.isWhitespace(normalized.charAt(start))) start++;
+            if (start >= len) break;
+            if (len - start <= limit) {
+                String tail = normalized.substring(start).trim();
+                if (!tail.isEmpty()) chunks.add(tail);
+                break;
+            }
+            int hardEnd = start + limit;
+            if (hardEnd < len && Character.isLowSurrogate(normalized.charAt(hardEnd))) {
+                hardEnd--;
+            }
+            if (hardEnd <= start) {
+                hardEnd = Math.min(len, start + limit);
+            }
+            int minSplit = start + Math.max(1, limit / 2);
+            int split = -1;
+            for (int i = hardEnd - 1; i >= minSplit; i--) {
+                char c = normalized.charAt(i);
+                if (c == '\n' || c == '。' || c == '！' || c == '？' || c == '；') {
+                    split = i + 1;
+                    break;
+                }
+                if ((c == '.' || c == '!' || c == '?' || c == ';')
+                        && (i + 1 >= len || Character.isWhitespace(normalized.charAt(i + 1)))) {
+                    split = i + 1;
+                    break;
+                }
+            }
+            if (split == -1) {
+                for (int i = hardEnd - 1; i >= minSplit; i--) {
+                    char c = normalized.charAt(i);
+                    if (c == '，' || c == '、' || c == ',' || Character.isWhitespace(c)) {
+                        split = i + 1;
+                        break;
+                    }
+                }
+            }
+            if (split == -1) split = hardEnd;
+            String part = normalized.substring(start, split).trim();
+            if (!part.isEmpty()) chunks.add(part);
+            start = split;
+        }
+        return chunks;
+    }
+
     private void say(String text, String lang) {
-        if (voice == null) return;
+        if (voice == null || text == null || text.isEmpty()) return;
         Locale locale = Locale.forLanguageTag(lang == null || lang.isEmpty() ? "zh-CN" : lang);
         if (voice.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) voice.setLanguage(locale);
-        voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply");
+        int engineMax = TextToSpeech.getMaxSpeechInputLength();
+        int limit = engineMax > 0 ? Math.min(TTS_MAX_CHUNK_CHARS, engineMax) : TTS_MAX_CHUNK_CHARS;
+        List<String> chunks = splitSpeechChunks(text, limit);
+        for (int i = 0; i < chunks.size(); i++) {
+            int mode = (i == 0) ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+            voice.speak(chunks.get(i), mode, null, "reply-" + i);
+        }
     }
 
     /** Called from JavaScript as {@code window.PersonalBotAndroid}. */

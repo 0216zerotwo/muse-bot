@@ -11,6 +11,7 @@ struct LibraryScreen: View {
     }
 
     @EnvironmentObject private var store: CompanionStore
+    @Environment(\.openURL) private var openURL
     @StateObject private var resource = TabResource()
     @State private var segment: Segment = .creations
     @State private var filter = "all"
@@ -23,7 +24,9 @@ struct LibraryScreen: View {
     @State private var kbError: String?
     @State private var kbQuery = ""
     @State private var kbCollection = ""
+    @State private var kbImportChooser = false
     @State private var kbImporting = false
+    @State private var kbURLImporting = false
     @State private var kbUploading = false
     @State private var kbToast: String?
     @State private var selectedHit: KnowledgeSearchHit?
@@ -49,7 +52,7 @@ struct LibraryScreen: View {
     private var trimmedKBQuery: String { kbQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        applyPresentations(libraryScrollBody)
+        applyDialogsAndImporters(applySheets(libraryScrollBody))
     }
 
     private var libraryScrollBody: some View {
@@ -57,7 +60,7 @@ struct LibraryScreen: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 ScreenHeading(
                     title: "资源库",
-                    action: segment == .knowledge ? { kbImporting = true; Haptics.selection() } : nil,
+                    action: segment == .knowledge ? { kbImportChooser = true; Haptics.selection() } : nil,
                     icon: "plus"
                 )
                 Picker("资源库分区", selection: $segment) {
@@ -117,9 +120,13 @@ struct LibraryScreen: View {
         .padding(.horizontal, 16)
     }
 
-    private func applyPresentations<Content: View>(_ content: Content) -> some View {
+    private func applySheets<Content: View>(_ content: Content) -> some View {
         content
-            .fullScreenCover(item: $viewing) { MediaViewer(destination: $0) }
+            .fullScreenCover(item: $viewing) { destination in
+                MediaViewer(destination: destination) {
+                    Task { await loadCreations() }
+                }
+            }
             .sheet(item: $selectedHit) { hit in
                 KnowledgeHitDetailSheet(hit: hit, query: trimmedKBQuery) { prompt, quote in
                     store.composeDraft(prompt, quote: quote)
@@ -133,12 +140,37 @@ struct LibraryScreen: View {
                 }
                 .environmentObject(store)
             }
+            .sheet(isPresented: $kbURLImporting) {
+                KnowledgeURLImportSheet(
+                    initialCollection: kbCollection.isEmpty ? "默认" : kbCollection,
+                    collections: knowledge.collections,
+                    listCollection: kbCollection.isEmpty ? nil : kbCollection
+                ) { updatedPayload, addedTitle, deduplicated in
+                    knowledge = updatedPayload
+                    kbLoaded = true
+                    if !trimmedKBQuery.isEmpty {
+                        Task { await loadKnowledge() }
+                    }
+                    Haptics.selection()
+                    showToast(deduplicated ? "已刷新网页「\(addedTitle)」" : "已抓取网页「\(addedTitle)」入知识库")
+                }
+                .environmentObject(store)
+            }
+    }
+
+    private func applyDialogsAndImporters<Content: View>(_ content: Content) -> some View {
+        content
             .fileImporter(
                 isPresented: $kbImporting,
                 allowedContentTypes: [.pdf, .plainText, .html, .json, .sourceCode, .spreadsheet, .presentation, .data, .item],
                 allowsMultipleSelection: true
             ) { result in
                 Task { await importKnowledgeFiles(result) }
+            }
+            .confirmationDialog("导入到知识库", isPresented: $kbImportChooser, titleVisibility: .visible) {
+                Button("选择本地文件") { kbImporting = true }
+                Button("粘贴网页链接入库") { kbURLImporting = true }
+                Button("取消", role: .cancel) { }
             }
             .confirmationDialog(
                 "从知识库删除「\(deletingDoc?.title ?? "")」？",
@@ -221,11 +253,21 @@ struct LibraryScreen: View {
                 ForEach(docItems) { item in
                     let name = item["name"].nonemptyString ?? item.title
                     let kind = FileKind.of(name)
+                    let versionCount = item["version_count"].intValue ?? 0
                     Button { open(item) } label: {
                         HStack(spacing: 12) {
                             FileBadge(name: name, kind: kind, size: 34)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title).font(.system(size: 15, weight: .medium)).lineLimit(2)
+                                HStack(spacing: 6) {
+                                    Text(item.title).font(.system(size: 15, weight: .medium)).lineLimit(2)
+                                    if versionCount > 0 {
+                                        Text("v\(versionCount + 1)")
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(CompanionPalette.primary)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(CompanionPalette.primary.opacity(0.13), in: Capsule())
+                                    }
+                                }
                                 Text(FileKinds.subtitle(kind, pages: nil, bytes: item["size"].intValue)).font(.caption).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(12).background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -251,14 +293,20 @@ struct LibraryScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button {
-                    kbImporting = true
-                    Haptics.selection()
+                Menu {
+                    Button("选择本地文件", systemImage: "doc.badge.plus") {
+                        kbImporting = true
+                        Haptics.selection()
+                    }
+                    Button("粘贴网页链接入库", systemImage: "globe") {
+                        kbURLImporting = true
+                        Haptics.selection()
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         if kbUploading { ProgressView().controlSize(.mini).tint(CompanionPalette.primaryText) }
-                        else { Image(systemName: "doc.badge.plus").font(.system(size: 13, weight: .semibold)) }
-                        Text(kbUploading ? "导入中…" : "导入文档")
+                        else { Image(systemName: "plus.circle.fill").font(.system(size: 13, weight: .semibold)) }
+                        Text(kbUploading ? "导入中…" : "导入知识")
                             .font(.system(size: 14, weight: .semibold))
                     }
                     .padding(.horizontal, 14)
@@ -266,8 +314,8 @@ struct LibraryScreen: View {
                     .background(CompanionPalette.primary, in: Capsule())
                     .foregroundStyle(CompanionPalette.primaryText)
                 }
-                .buttonStyle(.plain)
                 .disabled(kbUploading || !store.connected)
+                .accessibilityLabel("导入文档或网页到知识库")
             }
             .padding(14)
             .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 18))
@@ -452,6 +500,13 @@ struct LibraryScreen: View {
                                             .foregroundStyle(.primary)
                                             .padding(.horizontal, 7).padding(.vertical, 2)
                                             .background(CompanionPalette.elevated, in: Capsule())
+                                        if doc.isWebOrigin {
+                                            Label("网页抓取", systemImage: "globe")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(CompanionPalette.primary)
+                                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                                .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                                        }
                                         Text("\(doc.chunkCount) 片段 · \(ByteCountFormatter.string(fromByteCount: Int64(doc.sizeBytes), countStyle: .file))")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -459,6 +514,12 @@ struct LibraryScreen: View {
                                     Text("\(doc.originLabel) · \(formatDocDate(doc.updatedAt))")
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
+                                    if let sourceURL = doc.sourceURL {
+                                        Text(sourceURL.host ?? sourceURL.absoluteString)
+                                            .font(.caption2)
+                                            .foregroundStyle(CompanionPalette.primary)
+                                            .lineLimit(1)
+                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -471,6 +532,15 @@ struct LibraryScreen: View {
                             Button("阅读全文分块", systemImage: "doc.text.magnifyingglass") {
                                 readingDoc = doc
                                 Haptics.selection()
+                            }
+                            if let sourceURL = doc.sourceURL {
+                                Button("打开原网页", systemImage: "safari") {
+                                    openURL(sourceURL)
+                                    Haptics.selection()
+                                }
+                                Button("重新抓取同步", systemImage: "arrow.clockwise") {
+                                    Task { await refreshKnowledgeURL(doc) }
+                                }
                             }
                             Button("引用去提问", systemImage: "quote.bubble") {
                                 store.composeDraft("请结合知识库里的《\(doc.title)》帮我总结核心要点", quote: "知识库文档：《\(doc.title)》（\(doc.collection)）")
@@ -494,6 +564,14 @@ struct LibraryScreen: View {
                     .contextMenu {
                         Button("阅读全文分块", systemImage: "doc.text.magnifyingglass") {
                             readingDoc = doc
+                        }
+                        if let sourceURL = doc.sourceURL {
+                            Button("打开原网页", systemImage: "safari") {
+                                openURL(sourceURL)
+                            }
+                            Button("重新抓取同步", systemImage: "arrow.clockwise") {
+                                Task { await refreshKnowledgeURL(doc) }
+                            }
                         }
                         Button("引用去提问", systemImage: "quote.bubble") {
                             store.composeDraft("请结合知识库里的《\(doc.title)》帮我总结核心要点", quote: "知识库文档：《\(doc.title)》（\(doc.collection)）")
@@ -534,7 +612,8 @@ struct LibraryScreen: View {
         viewing = MediaDestination(
             item: MediaAttachment(url: item["url"].stringValue, name: name, kind: item["kind"].stringValue),
             baseURL: store.baseURL,
-            creationID: item.id
+            creationID: item.id,
+            versionCount: item["version_count"].intValue ?? 0
         )
     }
 
@@ -571,6 +650,7 @@ struct LibraryScreen: View {
             let urls = try result.get()
             guard !urls.isEmpty else { return }
             let targetCol = kbCollection.isEmpty ? "默认" : kbCollection
+            let activeFilter = kbCollection.isEmpty ? nil : kbCollection
             var importedCount = 0
             var dedupCount = 0
             for url in urls {
@@ -580,7 +660,8 @@ struct LibraryScreen: View {
                 let res = try await store.uploadKnowledgeFile(
                     data: bytes,
                     filename: url.lastPathComponent,
-                    collection: targetCol
+                    collection: targetCol,
+                    listCollection: activeFilter
                 )
                 knowledge = res.payload
                 kbLoaded = true
@@ -600,6 +681,32 @@ struct LibraryScreen: View {
             }
         } catch is CancellationError { }
         catch {
+            kbError = error.localizedDescription
+        }
+    }
+
+    private func refreshKnowledgeURL(_ doc: KnowledgeDocument) async {
+        guard !doc.sourceRef.isEmpty else { return }
+        kbUploading = true
+        kbError = nil
+        defer { kbUploading = false }
+        do {
+            let activeFilter = kbCollection.isEmpty ? nil : kbCollection
+            let res = try await store.ingestKnowledgeURL(
+                url: doc.sourceRef,
+                collection: doc.collection,
+                title: doc.title,
+                replaceExisting: true,
+                listCollection: activeFilter
+            )
+            knowledge = res.payload
+            kbLoaded = true
+            if !trimmedKBQuery.isEmpty {
+                await loadKnowledge()
+            }
+            Haptics.selection()
+            showToast("已重新抓取并同步「\(res.addedTitle)」")
+        } catch {
             kbError = error.localizedDescription
         }
     }
@@ -727,6 +834,7 @@ private struct KnowledgeDocumentReaderSheet: View {
     @State private var error: String?
     @State private var filterText = ""
     @State private var copiedChunkIndex: Int?
+    @State private var safari: SafariDestination?
 
     private var activeDoc: KnowledgeDocument { detail?.document ?? document }
     private var chunks: [KnowledgeChunk] { detail?.chunks ?? [] }
@@ -786,17 +894,25 @@ private struct KnowledgeDocumentReaderSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .tint(CompanionPalette.primary)
+        .sheet(item: $safari) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
         .task(id: document.id) { await loadDocument() }
     }
 
     private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Label(activeDoc.collection, systemImage: "books.vertical.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CompanionPalette.primary)
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                if activeDoc.isWebOrigin {
+                    Label("网页抓取", systemImage: "globe")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CompanionPalette.primary)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(CompanionPalette.primary.opacity(0.10), in: Capsule())
+                }
                 Text("\(max(activeDoc.chunkCount, chunks.count)) 个片段")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -806,10 +922,35 @@ private struct KnowledgeDocumentReaderSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text(activeDoc.filename)
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            if let sourceURL = activeDoc.sourceURL {
+                Button {
+                    Haptics.selection()
+                    safari = SafariDestination(url: sourceURL)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "safari")
+                            .font(.caption)
+                        Text(sourceURL.absoluteString)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(CompanionPalette.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(CompanionPalette.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开原网页链接")
+            } else {
+                Text(activeDoc.filename)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -911,6 +1052,145 @@ private struct KnowledgeDocumentReaderSheet: View {
             detail = try await store.readKnowledgeDocument(id: document.id)
         } catch is CancellationError { }
         catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Sheet for pasting an `http(s)://` webpage URL to fetch, convert to Markdown/text, and index into Knowledge Vault.
+@MainActor
+private struct KnowledgeURLImportSheet: View {
+    let initialCollection: String
+    let collections: [String]
+    let listCollection: String?
+    var onImported: (KnowledgePayload, String, Bool) -> Void
+
+    @EnvironmentObject private var store: CompanionStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var urlText = ""
+    @State private var titleText = ""
+    @State private var collectionText = "默认"
+    @State private var busy = false
+    @State private var error: String?
+
+    private var trimmedURL: String { urlText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var isValidURL: Bool {
+        guard let parsed = URL(string: trimmedURL),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = parsed.host, !host.isEmpty else { return false }
+        return true
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://example.com/article", text: $urlText)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit { if isValidURL && !busy { Task { await submit() } } }
+                        .accessibilityLabel("网页链接地址")
+                    Button {
+                        if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                            urlText = clip
+                            error = nil
+                            Haptics.selection()
+                        }
+                    } label: {
+                        Label("从剪贴板粘贴链接", systemImage: "doc.on.clipboard")
+                    }
+                    .disabled(busy)
+                } header: {
+                    Text("网页链接")
+                } footer: {
+                    Text("支持公开网页、技术文档、博客文章或在线 PDF；抓取后会按段落自动切片索引，并记住原文链接以便同步更新。")
+                }
+
+                Section("标题与分组（选填）") {
+                    TextField("留空自动提取网页标题", text: $titleText)
+                        .accessibilityLabel("自定义文档标题")
+                    TextField("知识库分组", text: $collectionText)
+                        .accessibilityLabel("知识库分组名称")
+                    if !collections.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(collections, id: \.self) { col in
+                                    Button(col) {
+                                        collectionText = col
+                                        Haptics.selection()
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(collectionText == col ? CompanionPalette.primary.opacity(0.18) : CompanionPalette.elevated, in: Capsule())
+                                    .foregroundStyle(collectionText == col ? CompanionPalette.primary : Color.primary)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if busy { ProgressView().controlSize(.small) }
+                            Text(busy ? "正在抓取并索引网页…" : "抓取并入库")
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .disabled(!isValidURL || busy || !store.connected)
+                }
+            }
+            .navigationTitle("粘贴网页链接入库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(busy)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .tint(CompanionPalette.primary)
+        .onAppear {
+            collectionText = initialCollection.isEmpty ? "默认" : initialCollection
+        }
+    }
+
+    private func submit() async {
+        guard isValidURL, !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let result = try await store.ingestKnowledgeURL(
+                url: trimmedURL,
+                collection: collectionText,
+                title: cleanTitle.isEmpty ? nil : cleanTitle,
+                replaceExisting: true,
+                listCollection: listCollection
+            )
+            onImported(result.payload, result.addedTitle, result.deduplicated)
+            dismiss()
+        } catch {
             self.error = error.localizedDescription
         }
     }
