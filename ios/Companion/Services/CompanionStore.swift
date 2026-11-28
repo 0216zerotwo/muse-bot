@@ -46,6 +46,9 @@ final class CompanionStore: ObservableObject {
     @Published private(set) var currentGoal: GoalState?
     @Published var suggestedDraft: String?
     @Published var suggestedQuote: String?
+    @Published var draftRevision = 0
+    @Published private(set) var bookmarks: [BookmarkItem] = []
+    @Published private(set) var bookmarkedKeys: Set<String> = []
     @Published private(set) var helperChatID = ""
     @Published private(set) var helperMessages: [ChatMessage] = []
     @Published private(set) var helperApprovals: [JSONValue] = []
@@ -78,6 +81,7 @@ final class CompanionStore: ObservableObject {
         }
         if let quote { suggestedQuote = quote }
         suggestedDraft = text
+        draftRevision &+= 1
     }
     var activityLabel: String {
         if !pendingApprovals.isEmpty { return "等你确认" }
@@ -127,8 +131,9 @@ final class CompanionStore: ObservableObject {
     var savedEvents: [String: [JSONValue]] = [:]
     /// Goes up when the server says 动态 changed (a new post): the feed and its badge read it again.
     @Published var feedRevision = 0
-    /// 查找聊天记录 → a message: the turn the chat scrolls to once it has opened.
+    /// 查找聊天记录 / 收藏夹 → a message: the turn (and optional role) the chat scrolls to once it has opened.
     @Published var revealTurn: String?
+    @Published var revealRole: String?
     var duringHistory: [String: [JSONValue]] = [:]
     var visibleCounts: [String: Int] = [:]
     var beforeCursors: [String: String] = [:]
@@ -680,6 +685,7 @@ final class CompanionStore: ObservableObject {
             await self?.refreshSessions()
             await self?.refreshLibrary()
             await self?.refreshModelStatus()
+            await self?.refreshBookmarks()
             await self?.planReminders()
         }
         await changeChat(currentChatID, forceHistory: true)
@@ -743,7 +749,8 @@ final class CompanionStore: ObservableObject {
         let slow = ["companion.ideas.refresh", "companion.models.check", "companion.memory.learn",
                     "companion.memory.tidy", "settings.mcp.custom", "companion.skills.change"]
         let drawingAvatar = action.contains("avatar") || (action == "companion.helpers.change" && payload["action"]?.stringValue == "avatar")
-        let timeout: Double = drawingAvatar ? 240 : slow.contains(action) ? 180 : 60
+        let ingestingURL = action == "companion.knowledge.change" && ["ingest_url", "import_url"].contains(payload["action"]?.stringValue ?? "")
+        let timeout: Double = drawingAvatar ? 240 : slow.contains(action) ? 180 : ingestingURL ? 90 : 60
         let result = try await requestMutation(action, payload: payload, timeout: timeout)
         if action == "companion.update" {
             companionState = result
@@ -864,13 +871,22 @@ final class CompanionStore: ObservableObject {
         }
     }
 
-    /// Expands `visibleCounts` (and fetches older pages if needed) so a search hit turn is guaranteed to be rendered.
+    /// Expands `visibleCounts` (and fetches older pages if needed) so a search/bookmark hit turn is guaranteed to be rendered.
     @discardableResult
-    func ensureTurnVisible(_ turnID: String, in chatID: String) async -> ChatMessage? {
+    func ensureTurnVisible(_ turnID: String, in chatID: String, preferredRole: String? = nil) async -> ChatMessage? {
         guard !turnID.isEmpty, !chatID.isEmpty else { return nil }
+        let normalizedRole = preferredRole.map { BookmarkItem.normalizedRole($0) }
         for attempt in 0..<4 {
             let all = projections[chatID]?.messages ?? []
-            if let index = all.firstIndex(where: { $0.turnId == turnID && Presentation.isVisible($0) }) {
+            let matchedIndex: Int?
+            if let normalizedRole {
+                matchedIndex = all.firstIndex(where: {
+                    $0.turnId == turnID && Presentation.isVisible($0) && BookmarkItem.normalizedRole($0.role) == normalizedRole
+                }) ?? all.firstIndex(where: { $0.turnId == turnID && Presentation.isVisible($0) })
+            } else {
+                matchedIndex = all.firstIndex(where: { $0.turnId == turnID && Presentation.isVisible($0) })
+            }
+            if let index = matchedIndex {
                 let needed = max(60, all.count - index + 8)
                 if (visibleCounts[chatID] ?? 60) < needed {
                     visibleCounts[chatID] = needed
@@ -908,10 +924,37 @@ final class CompanionStore: ObservableObject {
         return KnowledgePayload(json: raw)
     }
 
-    func uploadKnowledgeFile(data: Data, filename: String, collection: String = "默认", title: String? = nil) async throws -> (payload: KnowledgePayload, deduplicated: Bool) {
+    func uploadKnowledgeFile(data: Data, filename: String, collection: String = "默认", title: String? = nil, listCollection: String? = nil) async throws -> (payload: KnowledgePayload, deduplicated: Bool) {
         guard let api, connected else { throw ServiceError.message("连接后再试一次") }
-        let raw = try await api.uploadKnowledge(data: data, filename: filename, collection: collection, title: title)
+        let raw = try await api.uploadKnowledge(data: data, filename: filename, collection: collection, title: title, listCollection: listCollection)
         return (KnowledgePayload(json: raw), raw["added"]["deduplicated"].boolValue)
+    }
+
+    func ingestKnowledgeURL(
+        url: String,
+        collection: String = "默认",
+        title: String? = nil,
+        replaceExisting: Bool = true,
+        listCollection: String? = nil
+    ) async throws -> (payload: KnowledgePayload, addedTitle: String, deduplicated: Bool) {
+        let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else { throw ServiceError.message("请先粘贴网页链接") }
+        let targetCollection = collection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "默认" : collection.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: JSONValue] = [
+            "action": .string("ingest_url"),
+            "url": .string(cleanURL),
+            "collection": .string(targetCollection),
+            "replace_existing": .bool(replaceExisting),
+        ]
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["title"] = .string(title.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let listCollection, !listCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["list_collection"] = .string(listCollection.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let raw = try await changeResource("companion.knowledge.change", payload: payload)
+        let addedTitle = raw["added"]["title"].nonemptyString ?? title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? cleanURL
+        return (KnowledgePayload(json: raw), addedTitle, raw["added"]["deduplicated"].boolValue)
     }
 
     func deleteKnowledgeDocument(id: String, listCollection: String? = nil) async throws -> KnowledgePayload {
@@ -926,12 +969,17 @@ final class CompanionStore: ObservableObject {
         return KnowledgePayload(json: raw)
     }
 
-    func importCreationToKnowledge(creationID: String, collection: String = "默认") async throws -> (payload: KnowledgePayload, deduplicated: Bool) {
-        let raw = try await changeResource("companion.knowledge.change", payload: [
+    func importCreationToKnowledge(creationID: String, collection: String = "默认", replaceExisting: Bool = true, listCollection: String? = nil) async throws -> (payload: KnowledgePayload, deduplicated: Bool) {
+        var payload: [String: JSONValue] = [
             "action": .string("import_creation"),
             "creation_id": .string(creationID),
             "collection": .string(collection),
-        ])
+            "replace_existing": .bool(replaceExisting),
+        ]
+        if let listCollection, !listCollection.isEmpty {
+            payload["list_collection"] = .string(listCollection)
+        }
+        let raw = try await changeResource("companion.knowledge.change", payload: payload)
         return (KnowledgePayload(json: raw), raw["added"]["deduplicated"].boolValue)
     }
 
@@ -941,6 +989,113 @@ final class CompanionStore: ObservableObject {
             "id": .string(id),
         ])
         return KnowledgeDocumentDetail(json: raw)
+    }
+
+    // MARK: - Cross-Session Bookmarks
+
+    func isBookmarked(chatID: String, turnID: String?, role: String) -> Bool {
+        guard let turnID, !turnID.isEmpty, !chatID.isEmpty else { return false }
+        return bookmarkedKeys.contains(BookmarkItem.lookupKey(chatID: chatID, turnID: turnID, role: role))
+    }
+
+    func applyBookmarksPayload(_ payload: BookmarksPayload) {
+        if bookmarks != payload.bookmarks {
+            bookmarks = payload.bookmarks
+        }
+        let keys = Set(payload.bookmarks.map(\.lookupKey))
+        if bookmarkedKeys != keys {
+            bookmarkedKeys = keys
+        }
+    }
+
+    func fetchBookmarks(query: String? = nil, tag: String? = nil, limit: Int = 100) async throws -> BookmarksPayload {
+        guard let api, !api.apiToken.isEmpty else { throw ServiceError.message("连接后再试一次") }
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "q", value: query.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        if let tag, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "tag", value: tag.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        let raw = try await api.get("/api/webui/companion/bookmarks", query: items)
+        let payload = BookmarksPayload(json: raw)
+        if (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            applyBookmarksPayload(payload)
+        }
+        return payload
+    }
+
+    func refreshBookmarks() async {
+        guard let api, !api.apiToken.isEmpty else { return }
+        let attempt = generation
+        guard let raw = try? await api.get("/api/webui/companion/bookmarks", query: [URLQueryItem(name: "limit", value: "200")]),
+              attempt == generation else { return }
+        applyBookmarksPayload(BookmarksPayload(json: raw))
+    }
+
+    @discardableResult
+    func toggleBookmark(chatID: String, message: ChatMessage, speaker: String? = nil) async -> Bool? {
+        guard connected, !chatID.isEmpty, let turnID = message.turnId, !turnID.isEmpty else { return nil }
+        let role = BookmarkItem.normalizedRole(message.role)
+        let cleanedText = role == "user"
+            ? UserQuote.parse(message.content).content
+            : ReplyContent.textWithoutCards(message.content)
+        var payload: [String: JSONValue] = [
+            "action": .string("toggle"),
+            "chat_id": .string(chatID),
+            "turn_id": .string(turnID),
+            "role": .string(role),
+            "text": .string(cleanedText.isEmpty ? message.content : cleanedText),
+        ]
+        if let speaker, !speaker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["speaker"] = .string(speaker.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        do {
+            let raw = try await changeResource("companion.bookmarks.change", payload: payload)
+            if case .array = raw["bookmarks"] {
+                applyBookmarksPayload(BookmarksPayload(json: raw))
+            } else {
+                await refreshBookmarks()
+            }
+            return raw["bookmarked"].boolValue
+        } catch {
+            show(error)
+            return nil
+        }
+    }
+
+    func updateBookmark(id: String, note: String, tags: [String]? = nil) async throws -> BookmarksPayload {
+        var payload: [String: JSONValue] = [
+            "action": .string("update"),
+            "id": .string(id),
+            "note": .string(note),
+        ]
+        if let tags {
+            payload["tags"] = .array(tags.map(JSONValue.string))
+        }
+        let raw = try await changeResource("companion.bookmarks.change", payload: payload)
+        let parsed = BookmarksPayload(json: raw)
+        if case .array = raw["bookmarks"] {
+            applyBookmarksPayload(parsed)
+        } else {
+            await refreshBookmarks()
+        }
+        return parsed
+    }
+
+    func removeBookmark(id: String) async throws -> BookmarksPayload {
+        let raw = try await changeResource("companion.bookmarks.change", payload: [
+            "action": .string("remove"),
+            "id": .string(id),
+        ])
+        let parsed = BookmarksPayload(json: raw)
+        if case .array = raw["bookmarks"] {
+            applyBookmarksPayload(parsed)
+        } else {
+            await refreshBookmarks()
+        }
+        return parsed
     }
 
     @discardableResult
@@ -1213,6 +1368,10 @@ final class CompanionStore: ObservableObject {
         currentGoal = nil
         suggestedDraft = nil
         suggestedQuote = nil
+        revealTurn = nil
+        revealRole = nil
+        bookmarks = []
+        bookmarkedKeys = []
         closeHelperChat()
         sttAvailable = true
         ttsAvailable = false

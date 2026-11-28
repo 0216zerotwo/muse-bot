@@ -286,10 +286,13 @@ struct ChatView: View {
         }
         if let message = entry.message {
             let targetChat = activeChatID
+            let bookmarked = store.isBookmarked(chatID: targetChat, turnID: message.turnId, role: message.role)
+            let speakerName = message.role == "user" ? "我" : (messenger?.speaker(message)?.name ?? store.companionName)
             MessageRow(store: store, message: message,
                        answerable: answerable == message.id,
                        isRunning: chatRunning,
                        highlighted: highlightedMessageID == message.id,
+                       bookmarked: bookmarked,
                        speaker: message.role == "user" ? nil : messenger?.speaker(message),
                        messenger: messenger != nil,
                        chatID: targetChat,
@@ -301,6 +304,10 @@ struct ChatView: View {
                        onFork: {
                            Haptics.selection()
                            Task { await store.forkChat(chatId: targetChat, turnId: message.turnId) }
+                       },
+                       onToggleBookmark: {
+                           Haptics.selection()
+                           Task { _ = await store.toggleBookmark(chatID: targetChat, message: message, speaker: speakerName) }
                        },
                        onOpenCitations: { sources, focusID in
                            citationSheet = CitationSheetContext(sources: sources, focusedID: focusID)
@@ -324,7 +331,13 @@ struct ChatView: View {
                     }
                     if latest {
                         let again: (() -> Void)? = canRegenerate(message) ? { Task { await store.regenerate(message, chatID: targetChat) } } : nil
-                        ReplyActions(store: store, message: message, regenerate: again)
+                        let toggleBookmark: (() -> Void)? = (store.connected && !(message.turnId ?? "").isEmpty)
+                            ? {
+                                Haptics.selection()
+                                Task { _ = await store.toggleBookmark(chatID: targetChat, message: message, speaker: speakerName) }
+                            }
+                            : nil
+                        ReplyActions(store: store, message: message, bookmarked: bookmarked, toggleBookmark: toggleBookmark, regenerate: again)
                     }
                 }.padding(.top, -6)
             }
@@ -401,6 +414,7 @@ struct ChatView: View {
             }
             .onChange(of: store.suggestedDraft) { _, _ in acceptDraft() }
             .onChange(of: store.suggestedQuote) { _, _ in acceptDraft() }
+            .onChange(of: store.draftRevision) { _, _ in acceptDraft() }
     }
 
     private func applyUnreadAndRevealObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
@@ -884,12 +898,14 @@ struct ChatView: View {
         guard !isIsolatedHelperChat, let turn = store.revealTurn, revealed, !chatLoadingHistory else { return }
         let targetChat = activeChatID
         guard !targetChat.isEmpty else { return }
+        let preferredRole = store.revealRole
         store.revealTurn = nil
+        store.revealRole = nil
         settlingBottom = false
         settleGeneration = UUID()
         followingBottom = false
         Task { @MainActor in
-            guard let target = await store.ensureTurnVisible(turn, in: targetChat),
+            guard let target = await store.ensureTurnVisible(turn, in: targetChat, preferredRole: preferredRole),
                   targetChat == activeChatID else { return }
             await Task.yield()
             try? await Task.sleep(for: .milliseconds(260))
@@ -1112,6 +1128,7 @@ private struct MessageRow: View, Equatable {
     let answerable: Bool
     let isRunning: Bool
     let highlighted: Bool
+    let bookmarked: Bool
     /// Chat-app style: who said this reply (their face beside it, and in a group their name).
     let speaker: Speaker?
     let messenger: Bool
@@ -1122,11 +1139,12 @@ private struct MessageRow: View, Equatable {
     var onSelect: (String) -> Void
     var onEdit: () -> Void
     var onFork: () -> Void
+    var onToggleBookmark: () -> Void
     var onOpenCitations: ([CitationSource], Int?) -> Void
 
     nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool {
         a.message == b.message && a.answerable == b.answerable && a.isRunning == b.isRunning
-            && a.highlighted == b.highlighted && a.speaker == b.speaker
+            && a.highlighted == b.highlighted && a.bookmarked == b.bookmarked && a.speaker == b.speaker
             && a.messenger == b.messenger && a.chatID == b.chatID && a.chatKey == b.chatKey
     }
 
@@ -1137,6 +1155,9 @@ private struct MessageRow: View, Equatable {
     }
     private var canFork: Bool {
         !messenger && store.connected && !(message.turnId ?? "").isEmpty && message.deliveryStatus != "sending"
+    }
+    private var canBookmark: Bool {
+        store.connected && !(message.turnId ?? "").isEmpty && message.deliveryStatus != "sending"
     }
     private var media: [MediaAttachment] {
         var result = message.media
@@ -1168,6 +1189,12 @@ private struct MessageRow: View, Equatable {
                         ForEach(media) { attachment in
                             AttachmentView(item: attachment, baseURL: store.baseURL) { onMedia(attachment) }
                         }
+                        if bookmarked {
+                            Label("已收藏", systemImage: "bookmark.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(CompanionPalette.primary)
+                                .padding(.horizontal, 4)
+                        }
                         if ["queued", "pending", "sending"].contains(message.deliveryStatus ?? "") {
                             Label("等待发送", systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
                         } else if message.deliveryStatus == "failed" {
@@ -1192,6 +1219,9 @@ private struct MessageRow: View, Equatable {
                     Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.content; Haptics.selection() }
                     Button("选择文字", systemImage: "selection.pin.in.out") {
                         onSelect(isUser ? UserQuote.parse(message.content).content : ReplyContent.textWithoutCards(message.content))
+                    }
+                    if canBookmark {
+                        Button(bookmarked ? "取消收藏" : "收藏消息", systemImage: bookmarked ? "bookmark.slash" : "bookmark", action: onToggleBookmark)
                     }
                     if canEdit {
                         Button("编辑并重发", systemImage: "pencil.line", action: onEdit)
@@ -1377,6 +1407,8 @@ private struct TaskChip: View {
 private struct ReplyActions: View {
     let store: CompanionStore
     let message: ChatMessage
+    var bookmarked: Bool = false
+    var toggleBookmark: (() -> Void)? = nil
     var regenerate: (() -> Void)?
     @ObservedObject private var reader = ReadAloud.shared
     @State private var copied = false
@@ -1388,6 +1420,17 @@ private struct ReplyActions: View {
                 Haptics.selection()
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            }
+            if let toggleBookmark {
+                Button(action: toggleBookmark) {
+                    Image(systemName: bookmarked ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(bookmarked ? CompanionPalette.primary : Color.secondary)
+                        .frame(width: 34, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(bookmarked ? "取消收藏" : "收藏消息")
             }
             let reading = reader.speakingID == message.id
             let loadingAudio = reader.loadingID == message.id

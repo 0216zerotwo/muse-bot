@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct GoalArea: Identifiable {
     let id: String
@@ -13,6 +14,12 @@ struct GoalArea: Identifiable {
     ]
 }
 
+private struct TriggerTestFeedback: Equatable {
+    let ok: Bool
+    let message: String
+    let preview: String?
+}
+
 @MainActor
 struct GoalsScreen: View {
     @EnvironmentObject private var store: CompanionStore
@@ -21,6 +28,12 @@ struct GoalsScreen: View {
     @StateObject private var jobs = TabResource()
     @StateObject private var triggers = TabResource()
     @State private var selected: TabRecord?
+    @State private var selectedJob: TabRecord?
+    @State private var deletingJob: TabRecord?
+    @State private var deletingTrigger: TabRecord?
+    @State private var copiedTriggerID: String?
+    @State private var testingTriggerID: String?
+    @State private var triggerTestResults: [String: TriggerTestFeedback] = [:]
     @State private var creating = false
     @State private var proactive = false
     @State private var area: GoalArea?
@@ -31,69 +44,101 @@ struct GoalsScreen: View {
     private var visibleJobs: [TabRecord] {
         TabRecords.items(jobs.payload, key: "jobs").filter { !$0["protected"].boolValue && !["每日早报", "审批回执"].contains($0["name"].stringValue) && !$0["name"].stringValue.hasPrefix("目标跟进：") && !$0["name"].stringValue.hasPrefix("自动触发：") }
     }
+    private var triggerRecords: [TabRecord] { TabRecords.items(triggers.payload, key: "triggers") }
 
     var body: some View {
+        applyGoalsConfirmations(applyGoalsSheets(goalsScrollContent))
+    }
+
+    private var goalsScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ScreenHeading(title: "目标", action: { creating = true })
-                if let error = goals.error { ResourceErrorView(message: error, retry: { Task { await load() } }) }
-                if goals.busy { ProgressView("正在读取…").frame(maxWidth: .infinity) }
-                ForEach(Array(store.pendingApprovals.filter { $0["action"].stringValue == "goal_plan" }.enumerated()), id: \.offset) { _, approval in
-                    NativeApprovalView(approval: approval) { decision, scope in await store.approve(id: approval["id"].stringValue, decision: decision, scope: scope); await goals.load("/api/webui/companion/goals", store: store) }.padding(.horizontal, 20)
-                }
-                Label("在跟进", systemImage: "circle.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.green).padding(.horizontal, 20)
-                if goals.hasLoaded && tracked.isEmpty { Text("还没有在跟进的目标").font(.system(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 20) }
-                ForEach(tracked) { goal in goalRow(goal) }
-                if records.contains(where: { $0["done"].boolValue }) {
-                    Text("已完成").font(.headline).padding(.horizontal, 20)
-                    ForEach(records.filter { $0["done"].boolValue }) { goal in goalRow(goal) }
-                }
-                Text("例行").font(.headline).padding(.horizontal, 20).padding(.top, 16)
-                Button { proactive = true } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: "bell.badge").font(.title2).foregroundStyle(CompanionPalette.primary)
-                        VStack(alignment: .leading, spacing: 4) { Text("早报与主动关心").font(.system(size: 16, weight: .semibold)); Text(routineSummary).font(.system(size: 13)).foregroundStyle(.secondary) }
-                        Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                    }.padding(.horizontal, 20).frame(minHeight: 58)
-                }.buttonStyle(.plain)
-                if let error = routines.error { ResourceErrorView(message: error, retry: { Task { await routines.load("/api/webui/companion/routines", store: store) } }) }
-                ForEach(visibleJobs) { job in
-                    HStack {
-                        Label { VStack(alignment: .leading, spacing: 4) { Text(job["name"].stringValue); Text(schedule(job)).font(.caption).foregroundStyle(.secondary) } } icon: { Image(systemName: "bolt").foregroundStyle(CompanionPalette.primary) }
-                        Spacer()
-                        Toggle(job["name"].stringValue, isOn: Binding(get: { job["enabled"].boolValue }, set: { value in Task { await jobs.change(value ? "automation.enable" : "automation.disable", payload: ["id": .string(job.id)], store: store) } })).labelsHidden().disabled(jobs.busy)
-                    }.padding(.horizontal, 20).contextMenu {
-                        Button("现在运行") { Task { await jobs.change("automation.run", payload: ["id": .string(job.id)], store: store) } }
-                        Button("删除", role: .destructive) { Task { await jobs.change("automation.delete", payload: ["id": .string(job.id)], store: store) } }
-                    }
-                }
-                if let error = jobs.error { ResourceErrorView(message: error, retry: { Task { await jobs.load("/api/webui/automations", store: store) } }) }
-                Text("自动触发").font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.top, 8)
-                if let error = triggers.error { ResourceErrorView(message: error, retry: { Task { await triggers.load("/api/webui/companion/triggers", store: store) } }) }
-                if TabRecords.items(triggers.payload, key: "triggers").isEmpty {
-                    Text("还没有。跟\(store.companionName)说「来了重要邮件告诉我」「开会前 15 分钟提醒我」或「这个网页降价了叫我」，就会设好。").font(.system(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 20)
-                }
-                ForEach(TabRecords.items(triggers.payload, key: "triggers")) { trigger in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(trigger["name"].nonemptyString ?? "自动触发").font(.headline)
-                            Spacer()
-                            Toggle("启用", isOn: Binding(get: { !trigger["paused"].boolValue }, set: { on in Task { await triggers.change("companion.triggers.change", payload: ["id": .string(trigger.id), "action": .string(on ? "resume" : "pause")], store: store) } })).labelsHidden().disabled(triggers.busy)
-                        }
-                        Text(trigger["instruction"].stringValue).font(.subheadline).foregroundStyle(.secondary)
-                        Button("删除", role: .destructive) { Task { await triggers.change("companion.triggers.change", payload: ["id": .string(trigger.id), "action": .string("remove")], store: store) } }
-                    }.padding(.horizontal, 20)
-                }
-                Divider().padding(.top, 6)
-                Text("定个新目标").font(.system(size: 18, weight: .semibold)).padding(.horizontal, 20)
-                ForEach(GoalArea.all.filter { $0.id != "other" }) { choice in
-                    Button { area = choice } label: {
-                        HStack(spacing: 16) { Image(systemName: choice.icon).font(.system(size: 22)).frame(width: 26); Text(choice.name).font(.system(size: 16)); Spacer(); Image(systemName: "plus").foregroundStyle(.secondary) }.frame(minHeight: 44).padding(.horizontal, 20)
-                    }.buttonStyle(.plain)
-                }
+                goalsSection
+                routinesSection
+                triggersSection
+                newGoalAreasSection
             }.padding(.top, 174).padding(.bottom, 24)
-        }.task { await load() }.refreshable { await load() }
+        }
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private var goalsSection: some View {
+        ScreenHeading(title: "目标", action: { creating = true })
+        if let error = goals.error { ResourceErrorView(message: error, retry: { Task { await load() } }) }
+        if goals.busy { ProgressView("正在读取…").frame(maxWidth: .infinity) }
+        ForEach(Array(store.pendingApprovals.filter { $0["action"].stringValue == "goal_plan" }.enumerated()), id: \.offset) { _, approval in
+            NativeApprovalView(approval: approval) { decision, scope in
+                await store.approve(id: approval["id"].stringValue, decision: decision, scope: scope)
+                await goals.load("/api/webui/companion/goals", store: store)
+            }.padding(.horizontal, 20)
+        }
+        Label("在跟进", systemImage: "circle.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.green).padding(.horizontal, 20)
+        if goals.hasLoaded && tracked.isEmpty { Text("还没有在跟进的目标").font(.system(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 20) }
+        ForEach(tracked) { goal in goalRow(goal) }
+        if records.contains(where: { $0["done"].boolValue }) {
+            Text("已完成").font(.headline).padding(.horizontal, 20)
+            ForEach(records.filter { $0["done"].boolValue }) { goal in goalRow(goal) }
+        }
+    }
+
+    @ViewBuilder
+    private var routinesSection: some View {
+        Text("例行").font(.headline).padding(.horizontal, 20).padding(.top, 16)
+        Button { proactive = true } label: {
+            HStack(spacing: 13) {
+                Image(systemName: "bell.badge").font(.title2).foregroundStyle(CompanionPalette.primary)
+                VStack(alignment: .leading, spacing: 4) { Text("早报与主动关心").font(.system(size: 16, weight: .semibold)); Text(routineSummary).font(.system(size: 13)).foregroundStyle(.secondary) }
+                Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }.padding(.horizontal, 20).frame(minHeight: 58)
+        }.buttonStyle(.plain)
+        if let error = routines.error { ResourceErrorView(message: error, retry: { Task { await routines.load("/api/webui/companion/routines", store: store) } }) }
+        ForEach(visibleJobs) { job in
+            jobRow(job)
+        }
+        if let error = jobs.error { ResourceErrorView(message: error, retry: { Task { await jobs.load("/api/webui/automations", store: store) } }) }
+    }
+
+    @ViewBuilder
+    private var triggersSection: some View {
+        Text("自动触发").font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.top, 8)
+        if let error = triggers.error { ResourceErrorView(message: error, retry: { Task { await triggers.load("/api/webui/companion/triggers", store: store) } }) }
+        if triggerRecords.isEmpty {
+            Text("还没有。跟\(store.companionName)说「来了重要邮件告诉我」「开会前 15 分钟提醒我」或「这个网页降价了叫我」，就会设好。").font(.system(size: 14)).foregroundStyle(.secondary).padding(.horizontal, 20)
+        }
+        ForEach(triggerRecords) { trigger in
+            triggerCard(trigger)
+        }
+    }
+
+    @ViewBuilder
+    private var newGoalAreasSection: some View {
+        Divider().padding(.top, 6)
+        Text("定个新目标").font(.system(size: 18, weight: .semibold)).padding(.horizontal, 20)
+        ForEach(GoalArea.all.filter { $0.id != "other" }) { choice in
+            Button { area = choice } label: {
+                HStack(spacing: 16) { Image(systemName: choice.icon).font(.system(size: 22)).frame(width: 26); Text(choice.name).font(.system(size: 16)); Spacer(); Image(systemName: "plus").foregroundStyle(.secondary) }.frame(minHeight: 44).padding(.horizontal, 20)
+            }.buttonStyle(.plain)
+        }
+    }
+
+    private func applyGoalsSheets<Content: View>(_ content: Content) -> some View {
+        content
             .sheet(item: $selected) { goal in GoalDetailScreen(resource: goals, record: goal, onSend: send, onLibrary: { selected = nil; onLibrary() }) }
+            .sheet(item: $selectedJob) { job in
+                JobSheet(
+                    job: job.value,
+                    changed: { updated in jobs.payload = .object(["jobs": .array(updated)]) },
+                    editInChat: {
+                        let name = job["name"].stringValue
+                        selectedJob = nil
+                        store.composeDraft("修改定时任务「\(name)」：")
+                        onChat()
+                    }
+                )
+                .environmentObject(store)
+            }
             .sheet(isPresented: $creating) { NewGoalScreen(resource: goals, onSend: send) }
             .sheet(isPresented: $proactive) { RoutineScreen(resource: routines) }
             .sheet(item: $area) { choice in
@@ -106,6 +151,42 @@ struct GoalsScreen: View {
                 }.presentationDetents([.medium])
             }
     }
+
+    private func applyGoalsConfirmations<Content: View>(_ content: Content) -> some View {
+        content
+            .confirmationDialog(
+                "删除例行任务「\(deletingJob?["name"].stringValue ?? "")」？",
+                isPresented: Binding(get: { deletingJob != nil }, set: { if !$0 { deletingJob = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let target = deletingJob {
+                        deletingJob = nil
+                        Task { await jobs.change("automation.delete", payload: ["id": .string(target.id)], store: store) }
+                    }
+                }
+                Button("取消", role: .cancel) { deletingJob = nil }
+            } message: {
+                Text("删除后该定时任务和后续提醒将停止执行。")
+            }
+            .confirmationDialog(
+                "删除自动触发「\(deletingTrigger?["name"].nonemptyString ?? "自动触发")」？",
+                isPresented: Binding(get: { deletingTrigger != nil }, set: { if !$0 { deletingTrigger = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let target = deletingTrigger {
+                        deletingTrigger = nil
+                        triggerTestResults.removeValue(forKey: target.id)
+                        Task { await triggers.change("companion.triggers.change", payload: ["id": .string(target.id), "action": .string("remove")], store: store) }
+                    }
+                }
+                Button("取消", role: .cancel) { deletingTrigger = nil }
+            } message: {
+                Text("删除后将不再监听或响应这个触发条件。")
+            }
+    }
+
     private var routineSummary: String {
         var parts: [String] = []; if let time = routines.payload["brief_time"].nonemptyString { parts.append("早报 \(time)") }; if routines.payload["checkins"].boolValue { parts.append("主动关心") }; return parts.isEmpty ? "关闭" : parts.joined(separator: " · ")
     }
@@ -116,14 +197,290 @@ struct GoalsScreen: View {
         await triggers.load("/api/webui/companion/triggers", store: store)
     }
     private func send(_ text: String) { Task { await store.changeChat(store.mainChatID); if store.send(text: text) { onChat() } } }
+
     private func goalRow(_ goal: TabRecord) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Button { Task { await changeGoal(goal, changes: ["done": .bool(!goal["done"].boolValue)]) } } label: { Image(systemName: goal["done"].boolValue ? "checkmark.square.fill" : "square").font(.title2).frame(width: 44, height: 44) }.accessibilityLabel(goal["done"].boolValue ? "标为未完成" : "标为完成")
-            Button { selected = goal } label: {
-                VStack(alignment: .leading, spacing: 4) { Text(goal.title).font(.system(size: 16, weight: .semibold)); Text(goal["paused"].boolValue ? "已暂停" : "\(goal["steps"].array.filter { $0["status"].stringValue == "done" }.count)/\(goal["steps"].array.count) 步已完成").font(.system(size: 13)).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44)
+        let steps = goal["steps"].array
+        let doneSteps = steps.filter { $0["status"].stringValue == "done" }.count
+        let totalSteps = steps.count
+        let isDone = goal["done"].boolValue
+        let isPaused = goal["paused"].boolValue
+        let progress = totalSteps > 0 ? Double(doneSteps) / Double(totalSteps) : (isDone ? 1.0 : 0.0)
+        let goalArea = GoalArea.all.first { $0.id == goal["category"].stringValue }
+        let due = goal["due"].nonemptyString
+
+        return HStack(alignment: .top, spacing: 12) {
+            Button { Task { await changeGoal(goal, changes: ["done": .bool(!isDone)]) } } label: {
+                Image(systemName: isDone ? "checkmark.square.fill" : "square").font(.title2).frame(width: 44, height: 44)
+            }.accessibilityLabel(isDone ? "标为未完成" : "标为完成")
+            Button { selected = goal; Haptics.selection() } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(goal.title)
+                            .font(.system(size: 16, weight: .semibold))
+                            .strikethrough(isDone)
+                            .lineLimit(2)
+                        if isPaused {
+                            Text("已暂停")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    if goalArea != nil || due != nil {
+                        HStack(spacing: 6) {
+                            if let goalArea {
+                                Label(goalArea.name, systemImage: goalArea.icon)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(CompanionPalette.elevated, in: Capsule())
+                            }
+                            if let due {
+                                Label("截止 \(due)", systemImage: "calendar")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(CompanionPalette.elevated, in: Capsule())
+                            }
+                        }
+                    }
+                    if totalSteps > 0 {
+                        HStack(spacing: 8) {
+                            ProgressView(value: progress)
+                                .tint(isDone ? Color.green : (isPaused ? Color.secondary : CompanionPalette.primary))
+                                .frame(maxWidth: 160)
+                            Text("\(doneSteps)/\(totalSteps) 步")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(isDone ? "已完成" : (isPaused ? "已暂停" : "点击补充步骤"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }.buttonStyle(.plain)
-        }.padding(.horizontal, 12)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
     }
+
+    private func jobRow(_ job: TabRecord) -> some View {
+        let runsCount = job["runs"].array.count
+        let lastStatus = job["runs"].array.first?["status"].stringValue
+        return HStack(spacing: 10) {
+            Button {
+                selectedJob = job
+                Haptics.selection()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "bolt")
+                        .foregroundStyle(CompanionPalette.primary)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(job["name"].stringValue)
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(schedule(job))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if runsCount > 0 {
+                                Text("· \(runsCount) 次记录")
+                                    .font(.caption)
+                                    .foregroundStyle(lastStatus == "error" ? Color.red : Color.secondary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看例行任务：\(job["name"].stringValue)")
+
+            Toggle(
+                job["name"].stringValue,
+                isOn: Binding(
+                    get: { job["enabled"].boolValue },
+                    set: { value in Task { await jobs.change(value ? "automation.enable" : "automation.disable", payload: ["id": .string(job.id)], store: store) } }
+                )
+            )
+            .labelsHidden()
+            .disabled(jobs.busy)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 4)
+        .contextMenu {
+            Button("查看历史运行报告", systemImage: "doc.text.magnifyingglass") { selectedJob = job }
+            Button("现在运行", systemImage: "play") { Task { await jobs.change("automation.run", payload: ["id": .string(job.id)], store: store) } }
+            Button("删除", systemImage: "trash", role: .destructive) { deletingJob = job }
+        }
+    }
+
+    private func triggerCard(_ trigger: TabRecord) -> some View {
+        let paused = trigger["paused"].boolValue
+        let kind = trigger["kind"].stringValue
+        let emoji = Schedules.triggerEmoji[kind] ?? "🔗"
+        let timing = paused ? "已暂停" : Schedules.triggerWhen(trigger.value)
+        let lastRunStatus = trigger["last_run"]["status"].nonemptyString
+        let hook = trigger["hook_url"].nonemptyString
+        let testing = testingTriggerID == trigger.id
+        let feedback = triggerTestResults[trigger.id]
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                EmojiIcon(emoji: emoji, size: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(trigger["name"].nonemptyString ?? "自动触发")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(timing)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let lastRunStatus {
+                            Text(lastRunStatus == "error" ? "· 上次出错" : "· 最近正常")
+                                .font(.caption)
+                                .foregroundStyle(lastRunStatus == "error" ? Color.red : Color.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+                Toggle("启用", isOn: Binding(
+                    get: { !paused },
+                    set: { on in Task { await triggers.change("companion.triggers.change", payload: ["id": .string(trigger.id), "action": .string(on ? "resume" : "pause")], store: store) } }
+                ))
+                .labelsHidden()
+                .disabled(triggers.busy)
+            }
+
+            if let instruction = trigger["instruction"].nonemptyString {
+                Text(instruction)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                if let hook {
+                    Button {
+                        UIPasteboard.general.string = hook
+                        Haptics.selection()
+                        copiedTriggerID = trigger.id
+                        let targetID = trigger.id
+                        Task {
+                            try? await Task.sleep(for: .seconds(2.0))
+                            if copiedTriggerID == targetID { copiedTriggerID = nil }
+                        }
+                    } label: {
+                        Label(copiedTriggerID == trigger.id ? "已复制地址" : "复制地址", systemImage: copiedTriggerID == trigger.id ? "checkmark" : "link")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CompanionPalette.primary)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    Task { await testTrigger(trigger) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if testing { ProgressView().controlSize(.mini) }
+                        else { Image(systemName: "play.fill").font(.caption2) }
+                        Text(testing ? "试跑中…" : "试跑")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(CompanionPalette.elevated, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(testing || triggers.busy || !store.connected)
+                .accessibilityLabel("试跑触发器：\(trigger["name"].nonemptyString ?? "自动触发")")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    deletingTrigger = trigger
+                    Haptics.selection()
+                } label: {
+                    Label("删除", systemImage: "trash")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(Color.red.opacity(0.09), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(triggers.busy)
+            }
+
+            if let feedback {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: feedback.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(feedback.ok ? Color.green : Color.red)
+                        Text(feedback.message)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(feedback.ok ? Color.primary : Color.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            triggerTestResults.removeValue(forKey: trigger.id)
+                        } label: {
+                            Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let preview = feedback.preview, !preview.isEmpty {
+                        Text(preview)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                    }
+                }
+                .padding(10)
+                .background(CompanionPalette.elevated, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .padding(14)
+        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(CompanionPalette.border))
+        .opacity(paused ? 0.72 : 1)
+        .padding(.horizontal, 16)
+    }
+
+    private func testTrigger(_ trigger: TabRecord) async {
+        guard testingTriggerID == nil else { return }
+        testingTriggerID = trigger.id
+        defer { testingTriggerID = nil }
+        do {
+            let reply = try await store.changeResource("companion.triggers.change", payload: [
+                "id": .string(trigger.id),
+                "action": .string("test"),
+            ])
+            if case .array = reply["triggers"] {
+                triggers.payload = reply
+            }
+            let result = reply["test_result"]
+            let ok = result == .null ? true : result["ok"].boolValue
+            let message = result["message"].nonemptyString ?? (ok ? "试跑已触发" : "试跑失败，请检查配置")
+            let preview = result["preview"].nonemptyString
+            triggerTestResults[trigger.id] = TriggerTestFeedback(ok: ok, message: message, preview: preview)
+            Haptics.selection()
+        } catch {
+            triggerTestResults[trigger.id] = TriggerTestFeedback(ok: false, message: error.localizedDescription, preview: nil)
+        }
+    }
+
     private func changeGoal(_ goal: TabRecord, changes: [String: JSONValue]) async { await goals.change("companion.goals.change", payload: ["action": .string("update"), "id": .string(goal.id), "changes": .object(changes)], store: store) }
     /// "每天 08:00", "工作日 07:30", "每 30 分钟", as the web words a schedule.
     private func schedule(_ job: TabRecord) -> String { Schedules.describe(job.value) }

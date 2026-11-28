@@ -107,6 +107,7 @@ struct MediaDestination: Identifiable {
     let item: MediaAttachment
     let baseURL: URL?
     var creationID: String? = nil
+    var versionCount: Int = 0
 }
 
 /// A picture, clip, sound or file in the chat, each shown as itself: a file by its first page.
@@ -138,6 +139,7 @@ struct MediaViewer: View {
     }
 
     let destination: MediaDestination
+    var onMutated: (() -> Void)? = nil
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
     @State private var localURL: URL?
@@ -149,6 +151,8 @@ struct MediaViewer: View {
     @State private var busy = false
     @State private var copied = false
     @State private var importingKB = false
+    @State private var editingCanvas: ArtifactPreviewItem?
+    @State private var showingVersions = false
     @State private var message: String?
 
     private var item: MediaAttachment { destination.item }
@@ -156,6 +160,10 @@ struct MediaViewer: View {
     private var isSVG: Bool { FileKinds.isSVG(name: item.name, url: item.url) }
     private var isHTML: Bool { FileKinds.isHTML(name: item.name, url: item.url) }
     private var isCodeOrText: Bool { !isSVG && !isHTML && FileKinds.isCodeOrText(name: item.name, url: item.url) }
+    private var isMarkdownDoc: Bool { FileKind.of(item.name ?? item.url) == .markdown }
+    private var isEditableCreation: Bool {
+        destination.creationID != nil && store.connected && (isSVG || isHTML || isCodeOrText)
+    }
     private var isBitmapImage: Bool { item.kind == "image" && !isSVG }
     private var isDarkMediaStage: Bool { isBitmapImage || item.kind == "video" }
     private var canImportKnowledge: Bool {
@@ -163,6 +171,10 @@ struct MediaViewer: View {
     }
 
     var body: some View {
+        applyViewerSheets(applyViewerLifecycle(viewerNavContent))
+    }
+
+    private var viewerNavContent: some View {
         NavigationStack {
             ZStack {
                 if isDarkMediaStage {
@@ -220,34 +232,7 @@ struct MediaViewer: View {
                         .accessibilityLabel("关闭")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if canImportKnowledge {
-                        Button { Task { await importToKnowledge() } } label: {
-                            if importingKB {
-                                ProgressView().controlSize(.small).frame(minWidth: 32, minHeight: 40)
-                            } else {
-                                Image(systemName: "books.vertical.fill").frame(minWidth: 32, minHeight: 40)
-                            }
-                        }
-                        .accessibilityLabel("加入知识库")
-                        .disabled(importingKB || busy)
-                    }
-                    if let textContent, !textContent.isEmpty {
-                        Button {
-                            UIPasteboard.general.string = textContent
-                            Haptics.selection()
-                            copied = true
-                            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(minWidth: 32, minHeight: 40)
-                        }
-                        .accessibilityLabel(copied ? "已复制文本" : "复制文本")
-                    }
-                    if isBitmapImage || item.kind == "video" {
-                        Button { Task { await save() } } label: { Image(systemName: "square.and.arrow.down").frame(minWidth: 36, minHeight: 44) }
-                            .accessibilityLabel("保存到照片").disabled(busy)
-                    }
-                    Button { Task { await share() } } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 36, minHeight: 44) }
-                        .accessibilityLabel("分享或保存文件").disabled(busy)
+                    viewerToolbarActions
                 }
             }
             .toolbarBackground(isDarkMediaStage ? Color.black : CompanionPalette.background, for: .navigationBar)
@@ -257,17 +242,112 @@ struct MediaViewer: View {
                 if busy { ProgressView("正在准备…").padding(16).background(.regularMaterial, in: Capsule()).padding() }
             }
         }
-        .task { await load() }
-        .onDisappear {
-            player?.pause()
-            if let localURL, localURL.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "CompanionMedia" {
-                try? FileManager.default.removeItem(at: localURL.deletingLastPathComponent())
+    }
+
+    @ViewBuilder
+    private var viewerToolbarActions: some View {
+        if isEditableCreation, let textContent {
+            Button {
+                Haptics.selection()
+                let language = ArtifactPreviewItem.canvasLanguage(name: item.name, url: item.url)
+                let title = FileKinds.title(item.name ?? "作品")
+                editingCanvas = ArtifactPreviewItem(
+                    title: title,
+                    language: language,
+                    code: textContent,
+                    creationID: destination.creationID
+                )
+            } label: {
+                Image(systemName: "square.and.pencil").frame(minWidth: 32, minHeight: 40)
             }
+            .accessibilityLabel("在画布中编辑")
+
+            Button {
+                Haptics.selection()
+                showingVersions = true
+            } label: {
+                Image(systemName: "clock.arrow.circlepath").frame(minWidth: 32, minHeight: 40)
+            }
+            .accessibilityLabel("查看历史版本")
         }
-        .sheet(isPresented: $sharing) { if let localURL { ShareSheet(items: [localURL]) } }
-        .alert("媒体", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("好", role: .cancel) { message = nil }
-        } message: { Text(message ?? "") }
+        if canImportKnowledge {
+            Button { Task { await importToKnowledge() } } label: {
+                if importingKB {
+                    ProgressView().controlSize(.small).frame(minWidth: 32, minHeight: 40)
+                } else {
+                    Image(systemName: "books.vertical.fill").frame(minWidth: 32, minHeight: 40)
+                }
+            }
+            .accessibilityLabel("加入知识库")
+            .disabled(importingKB || busy)
+        }
+        if let textContent, !textContent.isEmpty {
+            Button {
+                UIPasteboard.general.string = textContent
+                Haptics.selection()
+                copied = true
+                Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(minWidth: 32, minHeight: 40)
+            }
+            .accessibilityLabel(copied ? "已复制文本" : "复制文本")
+        }
+        if isBitmapImage || item.kind == "video" {
+            Button { Task { await save() } } label: { Image(systemName: "square.and.arrow.down").frame(minWidth: 36, minHeight: 44) }
+                .accessibilityLabel("保存到照片").disabled(busy)
+        }
+        Button { Task { await share() } } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 36, minHeight: 44) }
+            .accessibilityLabel("分享或保存文件").disabled(busy)
+    }
+
+    private func applyViewerLifecycle<Content: View>(_ content: Content) -> some View {
+        content
+            .task { await load() }
+            .onDisappear {
+                player?.pause()
+                if let localURL, localURL.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "CompanionMedia" {
+                    try? FileManager.default.removeItem(at: localURL.deletingLastPathComponent())
+                }
+            }
+    }
+
+    private func applyViewerSheets<Content: View>(_ content: Content) -> some View {
+        content
+            .sheet(isPresented: $sharing) { if let localURL { ShareSheet(items: [localURL]) } }
+            .sheet(item: $editingCanvas) { artifact in
+                ArtifactPreviewSheet(item: artifact, initialMode: .edit) { updated in
+                    textContent = updated
+                    syncEditedLocalCopy(updated)
+                    onMutated?()
+                }
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showingVersions) {
+                if let creationID = destination.creationID, !creationID.isEmpty {
+                    CreationVersionsSheet(
+                        creationID: creationID,
+                        title: item.name ?? "作品",
+                        isSVG: isSVG,
+                        isHTML: isHTML,
+                        isMarkdown: isMarkdownDoc
+                    ) { restored in
+                        textContent = restored
+                        syncEditedLocalCopy(restored)
+                        onMutated?()
+                        message = "已恢复至选定的历史版本。"
+                    }
+                    .environmentObject(store)
+                }
+            }
+            .alert("媒体", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("好", role: .cancel) { message = nil }
+            } message: { Text(message ?? "") }
+    }
+
+    private func syncEditedLocalCopy(_ updatedText: String) {
+        guard let localURL,
+              localURL.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "CompanionMedia" else { return }
+        try? Data(updatedText.utf8).write(to: localURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     private func load() async {

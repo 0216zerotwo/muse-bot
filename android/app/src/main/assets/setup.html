@@ -76,6 +76,7 @@
 
   <section class="stack" id="reconnect-panel" hidden>
     <p class="error" id="reconnect-error" role="alert"></p>
+    <p class="muted" id="reconnect-status" aria-live="polite" hidden></p>
     <button type="button" id="retry-btn">重新连接</button>
     <button type="button" class="secondary" id="switch-btn">更换服务器地址</button>
   </section>
@@ -110,11 +111,124 @@
   var subtitle = document.getElementById("subtitle");
   var reconnectPanel = document.getElementById("reconnect-panel");
   var reconnectError = document.getElementById("reconnect-error");
+  var reconnectStatus = document.getElementById("reconnect-status");
   var setupPanel = document.getElementById("setup-panel");
   var input = document.getElementById("server");
   var error = document.getElementById("error");
 
+  var savedServer = "";
+  var probeDelays = [4000, 8000, 15000, 25000, 30000];
+  var probeAttempt = 0;
+  var probeTimer = null;
+  var countdownTimer = null;
+  var probeController = null;
+  var probing = false;
+
+  function setReconnectStatus(text) {
+    if (!reconnectStatus) return;
+    reconnectStatus.textContent = text || "";
+    reconnectStatus.hidden = !text;
+  }
+
+  function stopAutoReconnect() {
+    if (probeTimer) {
+      clearTimeout(probeTimer);
+      probeTimer = null;
+    }
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    if (probeController) {
+      try { probeController.abort(); } catch (e) {}
+      probeController = null;
+    }
+    probing = false;
+  }
+
+  function probeOnce() {
+    if (reconnectPanel.hidden || document.hidden || probing || !savedServer || !bridge || !bridge.retry) {
+      return;
+    }
+    probing = true;
+    setReconnectStatus("正在自动探测服务器…");
+    var probeUrl = savedServer.replace(/\/+$/, "") + "/companion.html";
+    var timeoutId = null;
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    probeController = controller;
+    var finished = false;
+
+    function finish(ok) {
+      if (finished) return;
+      finished = true;
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (probeController === controller) probeController = null;
+      probing = false;
+      if (reconnectPanel.hidden) return;
+      if (ok) {
+        stopAutoReconnect();
+        setReconnectStatus("服务器已恢复，正在自动重连…");
+        reconnectError.textContent = "正在重新连接…";
+        bridge.retry();
+      } else {
+        probeAttempt = Math.min(probeAttempt + 1, probeDelays.length - 1);
+        scheduleNextProbe();
+      }
+    }
+
+    if (typeof fetch !== "function") {
+      finish(false);
+      return;
+    }
+    timeoutId = setTimeout(function () {
+      if (controller) {
+        try { controller.abort(); } catch (e) {}
+      }
+      finish(false);
+    }, 5000);
+
+    var options = { method: "HEAD", mode: "no-cors", cache: "no-store" };
+    if (controller) options.signal = controller.signal;
+    fetch(probeUrl, options).then(function () {
+      finish(true);
+    }, function () {
+      finish(false);
+    });
+  }
+
+  function scheduleNextProbe(overrideDelay) {
+    stopAutoReconnect();
+    if (reconnectPanel.hidden || document.hidden || !savedServer || !bridge || !bridge.retry) {
+      return;
+    }
+    var delay = typeof overrideDelay === "number" ? overrideDelay : probeDelays[Math.min(probeAttempt, probeDelays.length - 1)];
+    var remainingSec = Math.max(1, Math.ceil(delay / 1000));
+    setReconnectStatus("服务器恢复后将自动重连（" + remainingSec + " 秒后探测）");
+    countdownTimer = setInterval(function () {
+      remainingSec -= 1;
+      if (remainingSec > 0 && !reconnectPanel.hidden && !probing) {
+        setReconnectStatus("服务器恢复后将自动重连（" + remainingSec + " 秒后探测）");
+      } else if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    }, 1000);
+    probeTimer = setTimeout(function () {
+      probeTimer = null;
+      if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+      probeOnce();
+    }, delay);
+  }
+
   function showSetupForm() {
+    stopAutoReconnect();
+    setReconnectStatus("");
     heading.textContent = "连接你的伙伴";
     subtitle.textContent = "伙伴运行在你自己的服务器上。连一次就行，以后打开直接用。";
     reconnectPanel.hidden = true;
@@ -126,6 +240,7 @@
     var saved = bridge.server();
     var lastErr = bridge.error();
     var configured = bridge.hasServer ? bridge.hasServer() : false;
+    savedServer = configured ? (saved || "") : "";
     input.value = saved;
     if (configured && lastErr) {
       heading.textContent = "暂时连不上伙伴";
@@ -133,6 +248,8 @@
       reconnectError.textContent = lastErr;
       reconnectPanel.hidden = false;
       setupPanel.hidden = true;
+      probeAttempt = 0;
+      scheduleNextProbe();
     } else {
       error.textContent = lastErr || "";
     }
@@ -140,6 +257,8 @@
 
   document.getElementById("retry-btn").addEventListener("click", function () {
     if (bridge && bridge.retry) {
+      stopAutoReconnect();
+      setReconnectStatus("");
       reconnectError.textContent = "正在重新连接…";
       bridge.retry();
     }
@@ -152,8 +271,21 @@
 
   window.addEventListener("online", function () {
     if (!reconnectPanel.hidden && bridge && bridge.retry) {
+      stopAutoReconnect();
+      probeAttempt = 0;
       reconnectError.textContent = "网络已恢复，正在重新连接…";
+      setReconnectStatus("");
       bridge.retry();
+    }
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (reconnectPanel.hidden) return;
+    if (document.hidden) {
+      stopAutoReconnect();
+    } else {
+      probeAttempt = 0;
+      scheduleNextProbe(1500);
     }
   });
 

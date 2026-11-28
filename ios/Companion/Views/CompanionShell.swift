@@ -22,6 +22,7 @@ struct CompanionRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var menu = false
     @State private var settings = false
+    @State private var bookmarks = false
     @State private var identity = false
     @State private var appearance = false
     @State private var keyboardUp = false
@@ -92,6 +93,21 @@ struct CompanionRootView: View {
             .sheet(item: $exportedChatFile, onDismiss: { exportedChatFile = nil; cleanupExportedChat() }) { file in
                 ShareSheet(items: [file.url])
             }
+            .sheet(isPresented: $bookmarks) {
+                BookmarksSheet(
+                    onJumpToTurn: { chatID, turnID, role in
+                        store.revealTurn = turnID
+                        store.revealRole = role
+                        selectedTab = .chat
+                        Task { await store.changeChat(chatID) }
+                        Haptics.selection()
+                    },
+                    onQuoteAsk: { prompt, quote in
+                        store.composeDraft(prompt, quote: quote)
+                    }
+                )
+                .environmentObject(store)
+            }
     }
 
     private func applyRootAlerts<Content: View>(_ content: Content) -> some View {
@@ -108,7 +124,7 @@ struct CompanionRootView: View {
             )) {
                 Button("取消", role: .cancel) { store.cancelPendingDeepLink() }
                 Button("切换并连接", role: .destructive) {
-                    settings = false; identity = false; appearance = false; menu = false; sessionControls = false
+                    settings = false; bookmarks = false; identity = false; appearance = false; menu = false; sessionControls = false
                     Task { await store.confirmPendingDeepLink() }
                 }
             } message: {
@@ -138,20 +154,23 @@ struct CompanionRootView: View {
     private func applyRootDeviceObservers<Content: View>(_ content: Content) -> some View {
         content
             .onChange(of: store.needsPairing) { _, needed in
-                if needed { settings = false; identity = false; appearance = false; menu = false; sessionControls = false }
+                if needed { settings = false; bookmarks = false; identity = false; appearance = false; menu = false; sessionControls = false }
             }
             .onChange(of: store.needsServer) { _, needed in
-                if needed { settings = false; identity = false; appearance = false; menu = false; sessionControls = false }
+                if needed { settings = false; bookmarks = false; identity = false; appearance = false; menu = false; sessionControls = false }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 if !menu { keyboardUp = true }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
             .onChange(of: store.suggestedDraft) { _, value in
-                if value != nil { selectedTab = .chat; settings = false; identity = false }
+                if value != nil { selectedTab = .chat; settings = false; bookmarks = false; identity = false }
             }
             .onChange(of: store.suggestedQuote) { _, value in
-                if value != nil { selectedTab = .chat; settings = false; identity = false }
+                if value != nil { selectedTab = .chat; settings = false; bookmarks = false; identity = false }
+            }
+            .onChange(of: store.draftRevision) { _, _ in
+                selectedTab = .chat; settings = false; bookmarks = false; identity = false
             }
     }
 
@@ -187,7 +206,9 @@ struct CompanionRootView: View {
                         .onTapGesture { toggleMenu(false) }
                         .accessibilityLabel("关闭菜单").accessibilityAddTraits(.isButton)
                     SideMenu(selectedTab: $selectedTab, order: order, onReorder: saveOrder,
-                             onClose: { toggleMenu(false) }, onSettings: { toggleMenu(false); settings = true })
+                             onClose: { toggleMenu(false) },
+                             onSettings: { toggleMenu(false); settings = true },
+                             onBookmarks: { toggleMenu(false); bookmarks = true })
                         .frame(width: min(360, geometry.size.width * 0.82))
                         .frame(maxHeight: .infinity)
                         .background(CompanionPalette.background.ignoresSafeArea())

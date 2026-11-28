@@ -8,6 +8,7 @@ struct SideMenu: View {
     var onReorder: ([CompanionTab]) -> Void
     var onClose: () -> Void
     var onSettings: () -> Void
+    var onBookmarks: () -> Void = {}
     @State private var query = ""
     @State private var renaming: SideChat?
     @State private var title = ""
@@ -100,6 +101,7 @@ struct SideMenu: View {
             }
             if trimmedQuery.isEmpty {
                 tabsSection
+                bookmarksSection
             }
             if !pinnedChats.isEmpty {
                 pinnedChatsSection
@@ -210,6 +212,45 @@ struct SideMenu: View {
                 Text("选项卡").font(.caption)
                 Text("你可以长按来重新排序").font(.subheadline)
             }.foregroundStyle(.secondary).textCase(nil).padding(.bottom, 8)
+        }
+    }
+
+    private var bookmarksSection: some View {
+        Section {
+            Button {
+                Haptics.selection()
+                onBookmarks()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(CompanionPalette.primary)
+                        .frame(width: 32)
+                    Text("我的收藏夹")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if !store.bookmarks.isEmpty {
+                        Text("\(store.bookmarks.count)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(CompanionPalette.elevated, in: Capsule())
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .padding(.horizontal, 16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("我的收藏夹")
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
         }
     }
 

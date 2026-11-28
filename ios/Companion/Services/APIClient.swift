@@ -308,7 +308,7 @@ final class APIClient {
         return data
     }
 
-    func uploadKnowledge(data: Data, filename: String, collection: String = "默认", title: String? = nil) async throws -> JSONValue {
+    func uploadKnowledge(data: Data, filename: String, collection: String = "默认", title: String? = nil, listCollection: String? = nil) async throws -> JSONValue {
         guard !data.isEmpty, data.count <= 20 * 1024 * 1024 else {
             throw ServiceError.message("单个文档不能超过 20 MB")
         }
@@ -318,6 +318,9 @@ final class APIClient {
         ]
         if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             queryItems.append(URLQueryItem(name: "title", value: title))
+        }
+        if let listCollection, !listCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append(URLQueryItem(name: "list_collection", value: listCollection))
         }
         var request = URLRequest(url: try url("/api/webui/companion/knowledge/upload", query: queryItems))
         request.httpMethod = "POST"

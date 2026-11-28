@@ -435,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, feed())
         if path == "/api/webui/companion/model-catalog":
             return self.send(200, catalog())
+        if path == "/api/webui/companion/bookmarks":
+            return self.send(200, {"bookmarks": [], "tags": [], "count": 0})
         if path == "/api/webui/companion":
             return self.send(200, STATE)
         name = ROUTES.get(path)
