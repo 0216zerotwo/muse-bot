@@ -12,6 +12,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 import zipfile
 import xml.etree.ElementTree as ET
@@ -35,6 +36,11 @@ MAX_CHUNKS_PER_DOC = 500
 DEFAULT_SEARCH_LIMIT = 6
 MAX_SEARCH_LIMIT = 50
 SNIPPET_CHARS = 240
+MAX_SOURCE_REF_CHARS = 1024
+MAX_URL_INGEST_BYTES = 5 * 1024 * 1024
+MAX_URL_REDIRECTS = 5
+_URL_FETCH_TIMEOUT_S = 20.0
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
 _PDF_EXTS = frozenset({".pdf"})
 _OFFICE_EXTS = frozenset({".docx", ".xlsx", ".pptx", ".odt"})
@@ -568,7 +574,15 @@ def chunk_document_text(text: str, *, doc_kind: str = "markdown") -> list[dict[s
     return chunks
 
 
+def _normalize_source_ref(source_ref: str | None) -> str:
+    cleaned = " ".join(str(source_ref or "").split())
+    if not cleaned:
+        return ""
+    return _scrub_utf8(cleaned)[:MAX_SOURCE_REF_CHARS].strip()
+
+
 def _doc_row_to_dict(row: sqlite3.Row, *, deduplicated: bool | None = None) -> dict[str, Any]:
+    source_ref = str(row["source_ref"] or "") if "source_ref" in row.keys() else ""
     out: dict[str, Any] = {
         "id": str(row["id"]),
         "title": str(row["title"]),
@@ -580,11 +594,10 @@ def _doc_row_to_dict(row: sqlite3.Row, *, deduplicated: bool | None = None) -> d
         "chunk_count": int(row["chunk_count"]),
         "content_sha256": str(row["content_sha256"]),
         "origin": str(row["origin"]),
+        "source_ref": source_ref,
         "created_at": float(row["created_at"]),
         "updated_at": float(row["updated_at"]),
     }
-    if "source_ref" in row.keys() and row["source_ref"]:
-        out["source_ref"] = str(row["source_ref"])
     if deduplicated is not None:
         out["deduplicated"] = deduplicated
     return out
@@ -607,7 +620,7 @@ def ingest_bytes(
     clean_filename = _normalize_filename(filename)
     clean_collection = _normalize_collection(collection)
     clean_origin = " ".join(str(origin or "upload").split())[:32] or "upload"
-    clean_ref = " ".join(str(source_ref or "").split())[:260]
+    clean_ref = _normalize_source_ref(source_ref)
 
     extracted, doc_kind, html_title = _extract_text(clean_filename, raw_bytes)
     clean_text = _scrub_utf8(extracted).strip()
@@ -770,6 +783,343 @@ def import_from_creation(
         source_ref=ref_tag,
         home=home,
     )
+
+
+def _decode_fetched_text(raw_bytes: bytes, explicit_charset: str) -> str:
+    if b"\x00" in raw_bytes[:8192]:
+        raise ValueError("检测到二进制内容，无法作为网页文本导入知识库")
+    if explicit_charset:
+        with contextlib.suppress(LookupError, UnicodeDecodeError):
+            decoded = raw_bytes.decode(explicit_charset)
+            ctrl = sum(1 for ch in decoded[:4096] if ord(ch) < 32 and ch not in "\n\r\t")
+            if not decoded or ctrl / min(len(decoded), 4096) <= 0.12:
+                return decoded
+    return _decode_text_bytes(raw_bytes)
+
+
+def _safe_url_filename(base_label: str, suffix: str) -> str:
+    candidate = f"{base_label}{suffix}"
+    if secrets_guard.is_secret_path(candidate):
+        return f"webpage-doc{suffix}"
+    return candidate
+
+
+def _parse_fetched_url_payload(
+    final_url: str,
+    raw_bytes: bytes,
+    content_type_raw: str,
+) -> tuple[str, str, str, str, str]:
+    """Parse fetched URL response into `(extracted_text, doc_kind, suggested_title, filename, mime)`."""
+    if not raw_bytes:
+        raise ValueError("网页返回内容为空，无法导入知识库")
+
+    from muse.tools import web as web_tools
+
+    ctype_parts = [p.strip() for p in (content_type_raw or "").split(";") if p.strip()]
+    ctype = ctype_parts[0].lower() if ctype_parts else ""
+    explicit_charset = ""
+    for part in ctype_parts[1:]:
+        if part.lower().startswith("charset="):
+            explicit_charset = part.split("=", 1)[1].strip().strip("\"'")
+            break
+
+    parsed_url = urllib.parse.urlsplit(final_url)
+    host = (parsed_url.hostname or "webpage").strip().lower().rstrip(".")
+    if host.startswith("www.") and len(host) > 4:
+        host = host[4:]
+    raw_leaf = Path(urllib.parse.unquote(parsed_url.path or "")).name.strip()
+    url_ext = Path(raw_leaf).suffix.lower() if raw_leaf else ""
+    safe_stem = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff._-]+", "-", Path(raw_leaf).stem).strip("-._")[:48]
+    base_label = (
+        f"{host}-{safe_stem}"
+        if safe_stem and safe_stem.lower() not in ("index", "default")
+        else (host or "webpage")
+    )
+
+    # 1) PDF responses
+    if (
+        ctype == "application/pdf"
+        or (ctype in ("", "application/octet-stream", "binary/octet-stream") and url_ext == ".pdf")
+        or raw_bytes[:5] == b"%PDF-"
+    ):
+        extracted, doc_kind, _ = _extract_text("doc.pdf", raw_bytes)
+        filename = _safe_url_filename(base_label, ".pdf")
+        return extracted, doc_kind, (safe_stem or host), filename, "application/pdf"
+
+    # 2) Office documents linked directly via URL
+    matched_office_ext = next(
+        (ext for ext in _OFFICE_EXTS if ctype == _MIME_BY_EXT.get(ext) or (ctype in ("", "application/octet-stream") and url_ext == ext)),
+        None,
+    )
+    if matched_office_ext is not None:
+        extracted, doc_kind, _ = _extract_text(f"doc{matched_office_ext}", raw_bytes)
+        filename = _safe_url_filename(base_label, matched_office_ext)
+        return extracted, doc_kind, (safe_stem or host), filename, _guess_mime(filename)
+
+    # 3) Reject non-document binary media/archive MIME types early
+    if (ctype.startswith(("image/", "video/", "audio/")) and ctype != "image/svg+xml") or ctype in {
+        "application/zip",
+        "application/gzip",
+        "application/x-tar",
+        "application/x-7z-compressed",
+        "application/wasm",
+    }:
+        raise ValueError(f"不支持将该媒体或二进制文件（{ctype}）导入知识库")
+
+    decoded = _decode_fetched_text(raw_bytes, explicit_charset)
+    head_sample = decoded[:1024].lower()
+
+    # 4) HTML / XHTML -> clean Markdown + <title>
+    if (
+        ctype in ("text/html", "application/xhtml+xml")
+        or (ctype == "" and (url_ext in _HTML_EXTS or "<html" in head_sample or "<!doctype html" in head_sample))
+        or (url_ext in _HTML_EXTS and ("<html" in head_sample or "<!doctype html" in head_sample))
+    ):
+        html_title, md_text = web_tools.html_to_markdown(decoded, base_url=final_url)
+        if not md_text.strip():
+            raise ValueError("网页正文为空，无法导入知识库")
+        filename = _safe_url_filename(base_label, ".html")
+        return md_text.strip(), "markdown", (html_title.strip() or safe_stem or host), filename, "text/html"
+
+    if not decoded.strip():
+        raise ValueError("网页文档内容为空，无法导入知识库")
+
+    # 5) Markdown documents (including text/plain raw URLs ending with .md/.markdown/.mdx)
+    if ctype in ("text/markdown", "text/x-markdown") or url_ext in _MD_EXTS:
+        md_heading_title = ""
+        for line in decoded.splitlines()[:15]:
+            hm = re.match(r"^#\s+(.+?)\s*#*\s*$", line.strip())
+            if hm:
+                md_heading_title = hm.group(1).strip()
+                break
+        ext_out = url_ext if url_ext in _MD_EXTS else ".md"
+        filename = _safe_url_filename(base_label, ext_out)
+        return decoded.strip(), "markdown", (md_heading_title or safe_stem or host), filename, "text/markdown"
+
+    # 6) JSON / structured data / source code
+    code_like_exts = _CODE_EXTS | {".json", ".jsonl", ".yaml", ".yml", ".xml", ".svg", ".mmd", ".mermaid", ".ini", ".toml", ".conf", ".cfg"}
+    ctype_ext_map = {
+        "application/json": ".json",
+        "application/ld+json": ".json",
+        "text/json": ".json",
+        "application/jsonl": ".jsonl",
+        "application/x-ndjson": ".jsonl",
+        "application/xml": ".xml",
+        "text/xml": ".xml",
+        "image/svg+xml": ".svg",
+        "application/yaml": ".yaml",
+        "application/x-yaml": ".yaml",
+        "text/yaml": ".yaml",
+        "text/x-yaml": ".yaml",
+        "application/javascript": ".js",
+        "text/javascript": ".js",
+        "application/typescript": ".ts",
+        "text/typescript": ".ts",
+    }
+    if ctype in ctype_ext_map or url_ext in code_like_exts:
+        ext_out = url_ext if url_ext in code_like_exts else ctype_ext_map.get(ctype, ".txt")
+        filename = _safe_url_filename(base_label, ext_out)
+        return decoded.strip(), "code", (safe_stem or host), filename, _guess_mime(filename)
+
+    # 7) Plain text / CSV / TSV
+    if ctype.startswith("text/") or ctype in ("", "application/octet-stream") or url_ext in _TEXT_EXTS:
+        ext_out = url_ext if url_ext in _TEXT_EXTS else (".csv" if ctype == "text/csv" else ".txt")
+        filename = _safe_url_filename(base_label, ext_out)
+        return decoded.strip(), "text", (safe_stem or host), filename, _guess_mime(filename)
+
+    raise ValueError(f"不支持抓取该内容格式（{ctype or '未知类型'}），请提供网页、PDF、Markdown 或纯文本链接")
+
+
+def ingest_url(
+    url: str,
+    *,
+    title: str | None = None,
+    collection: str = DEFAULT_COLLECTION,
+    replace_existing: bool = True,
+    max_bytes: int = MAX_URL_INGEST_BYTES,
+    home: Path | str | None = None,
+) -> dict[str, Any]:
+    """Fetch a public HTTP(S) URL with per-hop SSRF validation, convert to clean Markdown/text, and index into KB."""
+    raw_url = " ".join(str(url or "").split()).strip()
+    if not raw_url:
+        raise ValueError("请提供要抓取的网页链接")
+    try:
+        parsed_init = urllib.parse.urlsplit(raw_url)
+    except ValueError as exc:
+        raise ValueError("网页链接格式不正确") from exc
+    if parsed_init.scheme.lower() not in ("http", "https") or not parsed_init.hostname:
+        raise ValueError("仅支持抓取 http:// 或 https:// 网页链接")
+    if parsed_init.username or parsed_init.password:
+        raise ValueError("网页链接不能包含内嵌账号或密码")
+
+    eff_max_bytes = max(1, min(MAX_DOCUMENT_BYTES, int(max_bytes)))
+    current = urllib.parse.urlunsplit(
+        (parsed_init.scheme.lower(), parsed_init.netloc, parsed_init.path or "/", parsed_init.query, "")
+    )
+    input_ref = _normalize_source_ref(current)
+
+    import httpx
+    from muse.tools import web as web_tools
+
+    if not web_tools.is_safe_public_url(current):
+        raise ValueError("目标链接未通过安全检查（SSRF 防护：禁止访问本机、内网或非公开地址）")
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; MuseBot/2.0; +https://musebot.local)",
+        "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/pdf,application/json;q=0.9,*/*;q=0.5",
+    }
+
+    raw_bytes = b""
+    content_type_raw = ""
+    try:
+        with httpx.Client(trust_env=False, follow_redirects=False, timeout=_URL_FETCH_TIMEOUT_S) as client:
+            for hop in range(MAX_URL_REDIRECTS + 1):
+                with client.stream("GET", current, headers=headers) as resp:
+                    if resp.status_code in _REDIRECT_STATUS_CODES:
+                        if hop >= MAX_URL_REDIRECTS:
+                            raise ValueError(f"网页重定向次数过多（超过 {MAX_URL_REDIRECTS} 次）")
+                        loc = (resp.headers.get("location") or "").strip()
+                        if not loc:
+                            raise ValueError("网页重定向缺少 Location 目标地址")
+                        nxt_raw = urllib.parse.urljoin(str(resp.request.url), loc)
+                        try:
+                            parsed_nxt = urllib.parse.urlsplit(nxt_raw)
+                        except ValueError as exc:
+                            raise ValueError("重定向目标链接格式不正确") from exc
+                        if parsed_nxt.scheme.lower() not in ("http", "https") or not parsed_nxt.hostname:
+                            raise ValueError("重定向目标仅支持 http:// 或 https:// 协议")
+                        if parsed_nxt.username or parsed_nxt.password:
+                            raise ValueError("重定向目标链接不能包含内嵌凭据")
+                        nxt = urllib.parse.urlunsplit(
+                            (parsed_nxt.scheme.lower(), parsed_nxt.netloc, parsed_nxt.path or "/", parsed_nxt.query, "")
+                        )
+                        if not web_tools.is_safe_public_url(nxt):
+                            raise ValueError("重定向目标未通过安全检查（SSRF 防护已拦截）")
+                        current = nxt
+                        continue
+
+                    if resp.status_code >= 400:
+                        raise ValueError(f"网页抓取失败（HTTP {resp.status_code}）")
+
+                    cl_header = resp.headers.get("content-length")
+                    if cl_header is not None:
+                        with contextlib.suppress(ValueError):
+                            if int(cl_header) > eff_max_bytes:
+                                raise ValueError(f"网页内容大小超过上限（{eff_max_bytes} 字节）")
+
+                    content_type_raw = resp.headers.get("content-type") or ""
+                    buf: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        total += len(chunk)
+                        if total > eff_max_bytes:
+                            raise ValueError(f"网页内容大小超过上限（{eff_max_bytes} 字节）")
+                        buf.append(chunk)
+                    raw_bytes = b"".join(buf)
+                    break
+    except ValueError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise ValueError("抓取目标网页超时，请稍后再试") from exc
+    except httpx.HTTPError as exc:
+        raise ValueError(f"无法连接目标网页：{type(exc).__name__}") from exc
+
+    extracted, doc_kind, suggested_title, clean_filename, mime = _parse_fetched_url_payload(
+        current, raw_bytes, content_type_raw
+    )
+    clean_text = _scrub_utf8(extracted).strip()
+    if not clean_text:
+        raise ValueError("网页文档正文为空，无法导入知识库")
+
+    clean_collection = _normalize_collection(collection)
+    clean_url = _normalize_source_ref(current) or input_ref
+    explicit_title = (
+        _scrub_utf8(" ".join(str(title).split())[:120]).strip()
+        if title is not None and str(title).strip()
+        else None
+    )
+    resolved_title = (
+        explicit_title
+        or _scrub_utf8(" ".join(suggested_title.split())[:120]).strip()
+        or Path(clean_filename).stem
+        or "未命名网页"
+    )
+    content_sha256 = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
+    chunks = chunk_document_text(clean_text, doc_kind=doc_kind)
+    if not chunks:
+        raise ValueError("网页未能切分出有效段落，无法导入知识库")
+
+    now = time.time()
+    ref_candidates = tuple({r for r in (clean_url, input_ref) if r})
+
+    with _open_db(home) as (conn, _):
+        with _tx_on(conn):
+            if replace_existing and ref_candidates:
+                placeholders = ",".join("?" for _ in ref_candidates)
+                stale_rows = conn.execute(
+                    f"SELECT id, content_sha256 FROM kb_documents WHERE collection = ? AND source_ref IN ({placeholders})",
+                    [clean_collection, *ref_candidates],
+                ).fetchall()
+                for row in stale_rows:
+                    if str(row["content_sha256"]) != content_sha256:
+                        conn.execute("DELETE FROM kb_documents WHERE id = ?", (str(row["id"]),))
+
+            existing = conn.execute(
+                "SELECT * FROM kb_documents WHERE collection = ? AND content_sha256 = ?",
+                (clean_collection, content_sha256),
+            ).fetchone()
+            if existing is not None:
+                doc_id = str(existing["id"])
+                new_title = explicit_title if explicit_title else str(existing["title"])
+                eff_ref = clean_url or str(existing["source_ref"] or "")
+                conn.execute(
+                    "UPDATE kb_documents SET title = ?, origin = 'url', source_ref = ?, updated_at = ? WHERE id = ?",
+                    (new_title, eff_ref, now, doc_id),
+                )
+                if new_title != existing["title"]:
+                    conn.execute(
+                        "UPDATE kb_chunks_fts SET title = ? WHERE rowid IN (SELECT id FROM kb_chunks WHERE doc_id = ?)",
+                        (new_title, doc_id),
+                    )
+                updated_row = conn.execute("SELECT * FROM kb_documents WHERE id = ?", (doc_id,)).fetchone()
+                assert updated_row is not None
+                return _doc_row_to_dict(updated_row, deduplicated=True)
+
+            doc_id = uuid.uuid4().hex[:16]
+            conn.execute(
+                "INSERT INTO kb_documents "
+                "(id, title, filename, collection, mime, size_bytes, char_count, chunk_count, content_sha256, origin, source_ref, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    doc_id,
+                    resolved_title,
+                    clean_filename,
+                    clean_collection,
+                    mime,
+                    len(raw_bytes),
+                    len(clean_text),
+                    len(chunks),
+                    content_sha256,
+                    "url",
+                    clean_url,
+                    now,
+                    now,
+                ),
+            )
+            for ch in chunks:
+                cur = conn.execute(
+                    "INSERT INTO kb_chunks (doc_id, chunk_index, heading, content) VALUES (?, ?, ?, ?)",
+                    (doc_id, int(ch["chunk_index"]), str(ch["heading"]), str(ch["content"])),
+                )
+                chunk_id = int(cur.lastrowid or 0)
+                conn.execute(
+                    "INSERT INTO kb_chunks_fts (rowid, title, heading, content) VALUES (?, ?, ?, ?)",
+                    (chunk_id, resolved_title, str(ch["heading"]), str(ch["content"])),
+                )
+
+            created_row = conn.execute("SELECT * FROM kb_documents WHERE id = ?", (doc_id,)).fetchone()
+            assert created_row is not None
+            return _doc_row_to_dict(created_row, deduplicated=False)
 
 
 def _extract_query_terms(query: str) -> tuple[list[str], list[str]]:
@@ -1272,12 +1622,15 @@ __all__ = [
     "MAX_CHUNKS_PER_DOC",
     "MAX_DOCUMENT_BYTES",
     "MAX_SEARCH_LIMIT",
+    "MAX_SOURCE_REF_CHARS",
+    "MAX_URL_INGEST_BYTES",
     "chunk_document_text",
     "delete_document",
     "get_document",
     "import_from_creation",
     "ingest_bytes",
     "ingest_file",
+    "ingest_url",
     "knowledge_db_path",
     "list_knowledge",
     "search_knowledge",

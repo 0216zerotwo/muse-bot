@@ -280,6 +280,208 @@ def hide_creation(creation_id: str) -> None:
         _write_index(root, data)
 
 
+def _resolve_creation_target_locked(root: Path, creation_id: str) -> tuple[Path, str]:
+    from .secrets_guard import is_secret_path
+
+    cid = str(creation_id or "").strip().replace("\\", "/")
+    if not cid or cid.startswith("/") or any(part in ("", ".", "..") or part.startswith(".") for part in Path(cid).parts):
+        raise ValueError("找不到这个作品")
+    if is_secret_path(cid):
+        raise ValueError("找不到这个作品")
+    root_resolved = root.resolve()
+    target = (root / cid).resolve()
+    if root_resolved not in target.parents or not target.is_file() or is_secret_path(target):
+        raise ValueError("找不到这个作品")
+    rel = target.relative_to(root_resolved).as_posix()
+    return target, rel
+
+
+def _safe_history_file_locked(root: Path, raw_version_id: str) -> tuple[Path, str] | None:
+    vid = str(raw_version_id or "").strip()
+    if not vid or "/" in vid or "\\" in vid or vid in (".", "..") or vid.startswith(".") or Path(vid).name != vid:
+        return None
+    history_dir = (root / ".history").resolve()
+    if not history_dir.is_dir():
+        return None
+    candidate = (history_dir / vid).resolve()
+    if candidate.parent != history_dir or not candidate.is_file():
+        return None
+    return candidate, vid
+
+
+def _read_utf8_creation_text(path: Path) -> str:
+    raw = path.read_bytes()
+    if b"\x00" in raw[:8192]:
+        raise ValueError("该作品是二进制文件，不支持文本版本对比或回滚")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("该作品不是有效的 UTF-8 文本，不支持版本对比或回滚") from exc
+
+
+def _build_valid_versions_locked(root: Path, raw_versions: Any, default_title: str) -> list[dict[str, Any]]:
+    if not isinstance(raw_versions, list):
+        return []
+    collected: list[tuple[int, dict[str, Any]]] = []
+    for idx, ver in enumerate(raw_versions):
+        if not isinstance(ver, dict):
+            continue
+        vid_raw = str(ver.get("backup") or ver.get("version_id") or "").strip()
+        resolved = _safe_history_file_locked(root, vid_raw)
+        if resolved is None:
+            continue
+        bak_path, vid = resolved
+        try:
+            size = int(ver["size"]) if ver.get("size") is not None else bak_path.stat().st_size
+        except (OSError, TypeError, ValueError):
+            continue
+        collected.append(
+            (
+                idx,
+                {
+                    "version_id": vid,
+                    "saved_at": str(ver.get("saved_at") or ""),
+                    "size": size,
+                    "title": str(ver.get("title") or default_title),
+                },
+            )
+        )
+    collected.sort(key=lambda pair: (pair[1]["saved_at"], pair[0]), reverse=True)
+    return [item for _, item in collected]
+
+
+def list_versions(creation_id: str) -> dict[str, Any]:
+    """List existing `.history` versions (newest first) and current text for ``creation_id``."""
+    root = creations_root()
+    with _LOCK:
+        target, rel = _resolve_creation_target_locked(root, creation_id)
+        current_content = _read_utf8_creation_text(target)
+        data = _read_index(root)
+        entry = dict(data["entries"].get(rel) or {})
+        title = str(entry.get("title") or _display_title(target.stem))
+        updated_at = str(entry["updated_at"]) if entry.get("updated_at") else None
+        versions = _build_valid_versions_locked(root, entry.get("versions"), title)
+        return {
+            "id": rel,
+            "title": title,
+            "updated_at": updated_at,
+            "current_content": current_content,
+            "versions": versions,
+        }
+
+
+def read_version(creation_id: str, version_id: str) -> dict[str, Any]:
+    """Read a specific `.history` snapshot alongside ``current_content`` for diffing/preview."""
+    root = creations_root()
+    with _LOCK:
+        target, rel = _resolve_creation_target_locked(root, creation_id)
+        resolved = _safe_history_file_locked(root, version_id)
+        if resolved is None:
+            raise ValueError("找不到这个历史版本")
+        bak_path, vid = resolved
+        data = _read_index(root)
+        entry = dict(data["entries"].get(rel) or {})
+        default_title = str(entry.get("title") or _display_title(target.stem))
+        matched = next(
+            (
+                v
+                for v in (entry.get("versions") or [])
+                if isinstance(v, dict) and str(v.get("backup") or v.get("version_id") or "").strip() == vid
+            ),
+            None,
+        )
+        if matched is None:
+            raise ValueError("找不到这个历史版本")
+        content = _read_utf8_creation_text(bak_path)
+        current_content = _read_utf8_creation_text(target)
+        return {
+            "id": rel,
+            "version_id": vid,
+            "saved_at": str(matched.get("saved_at") or ""),
+            "title": str(matched.get("title") or default_title),
+            "content": content,
+            "current_content": current_content,
+        }
+
+
+def restore_version(creation_id: str, version_id: str) -> dict[str, Any]:
+    """Snapshot current live file into `.history/` (so rollback is undoable), then atomically restore ``version_id``."""
+    from muse.interceptors import scrub_url_secrets
+    from .fs_atomic import atomic_write_bytes, atomic_write_text
+
+    root = creations_root()
+    with _LOCK:
+        target, rel = _resolve_creation_target_locked(root, creation_id)
+        resolved = _safe_history_file_locked(root, version_id)
+        if resolved is None:
+            raise ValueError("找不到这个历史版本")
+        bak_path, vid = resolved
+
+        data = _read_index(root)
+        entry = dict(data["entries"].get(rel) or {})
+        raw_versions = list(entry.get("versions") or [])
+        matched = next(
+            (
+                v
+                for v in raw_versions
+                if isinstance(v, dict) and str(v.get("backup") or v.get("version_id") or "").strip() == vid
+            ),
+            None,
+        )
+        if matched is None:
+            raise ValueError("找不到这个历史版本")
+
+        restored_raw = _read_utf8_creation_text(bak_path)
+        clean_restored = scrub_url_secrets(restored_raw)
+        _ = _read_utf8_creation_text(target)
+        current_bytes = target.read_bytes()
+
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        history_dir = root / ".history"
+        history_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_name = f"{uuid.uuid4().hex[:12]}{target.suffix}"
+        atomic_write_bytes(history_dir / snapshot_name, current_bytes)
+
+        cur_title = str(entry.get("title") or _display_title(target.stem))
+        raw_versions.append(
+            {
+                "backup": snapshot_name,
+                "saved_at": now_iso,
+                "size": len(current_bytes),
+                "title": cur_title,
+            }
+        )
+        if len(raw_versions) > 10:
+            evicted = raw_versions[:-10]
+            raw_versions = raw_versions[-10:]
+            for old_ver in evicted:
+                old_bak = str((old_ver or {}).get("backup") or "")
+                if old_bak:
+                    with contextlib.suppress(OSError):
+                        (history_dir / Path(old_bak).name).unlink(missing_ok=True)
+
+        atomic_write_text(target, clean_restored)
+        entry["title"] = cur_title
+        entry["origin"] = entry.get("origin") or "canvas"
+        entry["created_at"] = entry.get("created_at") or now_iso
+        entry["updated_at"] = now_iso
+        entry["versions"] = raw_versions
+        data["entries"][rel] = entry
+        _write_index(root, data)
+
+        public_versions = _build_valid_versions_locked(root, raw_versions, cur_title)
+        return {
+            "id": rel,
+            "restored_id": rel,
+            "version_id": vid,
+            "snapshot_version_id": snapshot_name,
+            "title": cur_title,
+            "updated_at": now_iso,
+            "content": clean_restored,
+            "versions": public_versions,
+        }
+
+
 # ---------- sources ----------
 
 
@@ -504,7 +706,9 @@ def list_creations(sign: Callable[[str], str]) -> dict[str, Any]:
                 if meta.get("updated_at"):
                     item["updated_at"] = meta["updated_at"]
                 if meta.get("versions"):
-                    item["version_count"] = len(meta["versions"])
+                    valid_versions = _build_valid_versions_locked(root, meta.get("versions"), item["title"])
+                    if valid_versions:
+                        item["version_count"] = len(valid_versions)
                 items.append(item)
     items.sort(key=lambda item: item["created_at"], reverse=True)
     counts = {kind: sum(1 for item in items if item["kind"] == kind) for kind in KIND_DIRS}
