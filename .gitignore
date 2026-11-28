@@ -13,6 +13,12 @@ data/
 .env.lock
 muse.db
 muse.db-*
+state.db
+state.db-*
+knowledge.db
+knowledge.db-*
+bookmarks.db
+bookmarks.db-*
 
 # --- Legacy v1.x local checkouts (ignored until cleaned via `musebot doctor --clean-legacy`) --------
 hermes/
@@ -44,6 +50,10 @@ deploy/dist/
 android/signing/
 *.jks
 *.keystore
+*.pem
+*.key
+*.p12
+*.pfx
 
 # --- Python / OS / editors ---------------------------------------------------------------------------
 __pycache__/
