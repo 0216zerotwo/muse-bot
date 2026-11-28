@@ -287,7 +287,12 @@ struct ChatView: View {
         if let message = entry.message {
             let targetChat = activeChatID
             let bookmarked = store.isBookmarked(chatID: targetChat, turnID: message.turnId, role: message.role)
-            let speakerName = message.role == "user" ? "我" : (messenger?.speaker(message)?.name ?? store.companionName)
+            let resolvedSpeaker: String = {
+                guard let messenger else { return store.companionName }
+                let candidate = messenger.speaker(message).name ?? messenger.title
+                return candidate.isEmpty ? store.companionName : candidate
+            }()
+            let speakerName = message.role == "user" ? "我" : resolvedSpeaker
             MessageRow(store: store, message: message,
                        answerable: answerable == message.id,
                        isRunning: chatRunning,
