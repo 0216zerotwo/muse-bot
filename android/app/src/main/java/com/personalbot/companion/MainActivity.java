@@ -230,7 +230,9 @@ public class MainActivity extends Activity {
             if (savedShared != null && !savedShared.isEmpty()) shared = savedShared;
         }
         if (state == null || web.restoreState(state) == null) {
-            open();
+            if (!takeConnect(getIntent())) {
+                open();
+            }
         } else if (web.getUrl() != null) {
             currentUrl = web.getUrl();
         }
@@ -242,10 +244,61 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (takeConnect(intent)) return;
         ShareOutcome outcome = takeShare(intent);
         if (outcome.hasText && isAlive() && web != null && isCompanion(currentUrl)) {
             web.evaluateJavascript(SHARED_EVENT_JS, null);
         }
+    }
+
+    /**
+     * Handles a pairing connection URL passed via ACTION_VIEW or intent extra ("pair_url")
+     * when the app is on the setup screen or connecting to loopback (adb reverse).
+     */
+    private boolean takeConnect(Intent intent) {
+        if (intent == null) return false;
+        String raw = intent.getStringExtra("pair_url");
+        if ((raw == null || raw.trim().isEmpty()) && Intent.ACTION_VIEW.equals(intent.getAction())) {
+            raw = intent.getDataString();
+        }
+        if (raw == null || raw.trim().isEmpty()) return false;
+        ParsedConnect parsed = parseConnectInput(raw);
+        if (parsed == null || parsed.pairCode == null || parsed.pairCode.isEmpty()) return false;
+        Uri target = Uri.parse(parsed.server);
+        String host = target.getHost() == null ? "" : target.getHost().toLowerCase(Locale.ROOT);
+        boolean loopback = "127.0.0.1".equals(host) || "localhost".equals(host) || "[::1]".equals(host);
+        String currentServer = server();
+        boolean unpaired = prefs().getString(KEY_DEVICE, "").isEmpty();
+        if (!loopback && !unpaired && currentServer != null && !currentServer.equalsIgnoreCase(parsed.server)) {
+            return false;
+        }
+        intent.removeExtra("pair_url");
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.setData(null);
+        }
+        return connectToServer(raw).isEmpty();
+    }
+
+    private String connectToServer(String address) {
+        ParsedConnect parsed = parseConnectInput(address);
+        if (parsed == null) return "地址要像 https://你的域名，或粘贴服务器给的连接链接";
+        String previous = server();
+        SharedPreferences.Editor edit = prefs().edit().putString(KEY_SERVER, parsed.server);
+        boolean serverChanged = !parsed.server.equals(previous);
+        if (serverChanged) edit.remove(KEY_DEVICE);
+        edit.apply();
+        if (serverChanged) Reminders.clearInBackground(this);
+        lastError = "";
+        String suffix = "";
+        if (parsed.pairCode != null && !parsed.pairCode.isEmpty()) {
+            suffix = "#pair=" + Uri.encode(parsed.pairCode);
+        }
+        final String page = parsed.server + COMPANION_PATH + suffix;
+        runOnUiThread(() -> {
+            if (isAlive() && web != null) web.loadUrl(page);
+        });
+        return "";
     }
 
     private static final class ShareOutcome {
@@ -410,6 +463,9 @@ public class MainActivity extends Activity {
         if (raw == null) return null;
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return null;
+        if (trimmed.startsWith(DEFAULT_SERVER + "http")) {
+            trimmed = trimmed.substring(DEFAULT_SERVER.length()).trim();
+        }
 
         String pairCode = null;
         Matcher pairMatcher = PAIR_PARAM.matcher(trimmed);
@@ -1224,24 +1280,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String connect(String address) {
             if (!isSetupOrigin()) return "";
-            ParsedConnect parsed = parseConnectInput(address);
-            if (parsed == null) return "地址要像 https://你的域名，或粘贴服务器给的连接链接";
-            String previous = MainActivity.this.server();
-            SharedPreferences.Editor edit = prefs().edit().putString(KEY_SERVER, parsed.server);
-            boolean serverChanged = !parsed.server.equals(previous);
-            if (serverChanged) edit.remove(KEY_DEVICE);
-            edit.apply();
-            if (serverChanged) Reminders.clearInBackground(MainActivity.this);
-            lastError = "";
-            String suffix = "";
-            if (parsed.pairCode != null && !parsed.pairCode.isEmpty()) {
-                suffix = "#pair=" + Uri.encode(parsed.pairCode);
-            }
-            final String page = parsed.server + COMPANION_PATH + suffix;
-            runOnUiThread(() -> {
-                if (isAlive() && web != null) web.loadUrl(page);
-            });
-            return "";
+            return MainActivity.this.connectToServer(address);
         }
 
         /** This device's token for the configured server, "" when not paired. */
@@ -1499,6 +1538,9 @@ public class MainActivity extends Activity {
                 if (isCompanion(currentUrl)) {
                     companionPageLoaded = true;
                     flushPendingAttach();
+                    if (shared != null && !shared.isEmpty()) {
+                        view.evaluateJavascript(SHARED_EVENT_JS, null);
+                    }
                 }
             }
         }

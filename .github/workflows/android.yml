@@ -1,6 +1,7 @@
 name: Build Android
 
-# The Android app (android/): an installable APK when Android files change (or manually), under Artifacts → muse-bot-android.
+# The Android app (android/): an installable APK when Android files change (or manually), under Artifacts → muse-bot-android,
+# plus a live Android 14 (API 34) KVM emulator end-to-end verification job (install, cold start, pairing, share intent, 0 crashes).
 on:
   workflow_dispatch:
   push:
@@ -25,7 +26,7 @@ concurrency:
 jobs:
   apk:
     name: APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -33,7 +34,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate Android manifest, resources, and bridge contracts
-        run: python3 android/scripts/validate.py
+        run: |
+          set -euo pipefail
+          python3 -m py_compile android/scripts/validate.py android/scripts/emulator_e2e.py
+          python3 android/scripts/validate.py
       - name: Ensure Android SDK platform 34 & build-tools
         run: |
           set -euo pipefail
@@ -77,3 +81,172 @@ jobs:
           path: android/dist/*.apk
           if-no-files-found: error
           retention-days: 30
+
+  emulator-e2e:
+    name: Emulator E2E (API 34 KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0, node24
+        with:
+          persist-credentials: false
+      - name: Enable KVM hardware acceleration
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "ERROR: /dev/kvm is not available on this runner" >&2
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+          ls -la /dev/kvm
+      - name: Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0, node24
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install uv
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://astral.sh/uv/0.11.8/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Cache uv packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        with:
+          path: ~/.cache/uv
+          key: uv-linux-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          restore-keys: |
+            uv-linux-
+      - name: Prepare Python 3.14 backend & build WebUI
+        run: |
+          set -euo pipefail
+          uv sync --frozen --no-dev --python 3.14
+          (cd web && npm ci && npm run build)
+      - name: Cache Android 34 system image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-34
+          key: android-sysimg-34-default-x86_64-v1
+      - name: Install Android 34 emulator image, create AVD, and build APK
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          fi
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          if [ ! -f "$SDK/platforms/android-34/android.jar" ] || [ ! -d "$SDK/build-tools/34.0.0" ]; then
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+          fi
+          "$SDKMANAGER" "platform-tools" "emulator"
+          IMAGE_PKG="system-images;android-34;default;x86_64"
+          if [ ! -f "$SDK/system-images/android-34/default/x86_64/system.img" ]; then
+            "$SDKMANAGER" "$IMAGE_PKG"
+          fi
+          bash android/build.sh
+          rm -rf android/signing
+          echo "no" | "$AVDMANAGER" create avd --force -n test -k "$IMAGE_PKG" -p "$ANDROID_AVD_HOME/test.avd" --device "pixel_6" || \
+            echo "no" | "$AVDMANAGER" create avd --force -n test -k "$IMAGE_PKG" -p "$ANDROID_AVD_HOME/test.avd"
+          if [ ! -f "$ANDROID_AVD_HOME/test.ini" ] && [ -d "$HOME/.config/.android/avd" ]; then
+            cp -a "$HOME/.config/.android/avd/." "$ANDROID_AVD_HOME/"
+          fi
+          "$SDK/emulator/emulator" -list-avds
+          "$SDK/emulator/emulator" -list-avds | grep -qx "test"
+      - name: Boot Android 34 emulator, start live musebot server, and run E2E checks
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          export PATH="$JAVA_HOME/bin:$SDK/platform-tools:$SDK/emulator:$PATH"
+          OUT_DIR="$GITHUB_WORKSPACE/android/build/e2e-artifacts"
+          MUSE_E2E_HOME="/tmp/muse-android-e2e"
+          rm -rf "$OUT_DIR" "$MUSE_E2E_HOME"
+          mkdir -p "$OUT_DIR" "$MUSE_E2E_HOME/companion"
+
+          cat > "$MUSE_E2E_HOME/companion/companion.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "name": "伙伴",
+            "avatar": "pet:orange-cat",
+            "tone": "warm",
+            "onboarded": true
+          }
+          EOF
+
+          "$GITHUB_WORKSPACE/.venv/bin/musebot" serve --host 127.0.0.1 --port 8766 --home "$MUSE_E2E_HOME" > "$OUT_DIR/musebot-server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; adb emu kill 2>/dev/null || true' EXIT
+
+          SERVER_READY=0
+          for _ in $(seq 1 30); do
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8766/companion.html || true)"
+            if [ "$CODE" = "200" ]; then
+              SERVER_READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$SERVER_READY" -ne 1 ]; then
+            echo "ERROR: musebot serve did not become ready on port 8766" >&2
+            cat "$OUT_DIR/musebot-server.log" >&2 || true
+            exit 1
+          fi
+
+          PAIR_OUTPUT="$("$GITHUB_WORKSPACE/.venv/bin/python" tools/companion-pair.py http://127.0.0.1:8766 8766)"
+          PAIR_LINK="$(printf '%s\n' "$PAIR_OUTPUT" | sed -n 's/^一键连接：//p' | head -n 1)"
+          if [ -z "$PAIR_LINK" ]; then
+            echo "ERROR: tools/companion-pair.py did not return a pairing link" >&2
+            exit 1
+          fi
+          echo "Generated one-time pairing link for local E2E server (code redacted)"
+
+          adb start-server
+          "$SDK/emulator/emulator" -avd test \
+            -no-window \
+            -gpu guest \
+            -cores 4 \
+            -no-snapshot \
+            -noaudio \
+            -no-boot-anim \
+            -memory 3072 \
+            > "$OUT_DIR/emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          sleep 3
+          if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+            echo "ERROR: emulator exited prematurely on startup:" >&2
+            cat "$OUT_DIR/emulator.log" >&2 || true
+            exit 1
+          fi
+
+          APK_PATH="$(ls -1 android/dist/*.apk | head -n 1)"
+          python3 android/scripts/emulator_e2e.py \
+            --apk "$APK_PATH" \
+            --server-port 8766 \
+            --pair-code "$PAIR_LINK" \
+            --server-home "$MUSE_E2E_HOME" \
+            --out-dir "$OUT_DIR" \
+            --emulator-pid "$EMULATOR_PID" \
+            --emulator-log "$OUT_DIR/emulator.log"
+      - name: Upload Android emulator E2E screenshots and logcat
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, node24
+        with:
+          name: muse-bot-android-e2e
+          path: |
+            android/build/e2e-artifacts/*.png
+            android/build/e2e-artifacts/*.xml
+            android/build/e2e-artifacts/logcat.txt
+            android/build/e2e-artifacts/summary.json
+            android/build/e2e-artifacts/emulator.log
+            android/build/e2e-artifacts/musebot-server.log
+          if-no-files-found: warn
+          retention-days: 14
