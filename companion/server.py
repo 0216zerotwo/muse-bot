@@ -26,7 +26,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from .modules import chat_branch
 from .modules import chat_export as chat_export_module
 from .modules import chat_search as chat_search_module
-from .modules import automations, avatars, bookmarks, chat_context, companion_state, computer, connections, creations, feed, followups, helpers, ideas, knowledge, memory, memory_learn, model_catalog, models, oauth_login, permissions, plans, push, routines, skills_page, stt_sensevoice, triggers, tts_api, vault, widgets
+from .modules import automations, avatars, bookmarks, chat_context, companion_state, computer, connections, creations, feed, followups, helpers, ideas, knowledge, memory, memory_learn, model_catalog, models, oauth_login, permissions, plans, profile_backup, push, routines, skills_page, snippets, stt_sensevoice, triggers, tts_api, vault, widgets
 from .approvals import SCOPES as APPROVAL_SCOPES
 from .media import child_file
 from .store import chat_id_of
@@ -563,6 +563,24 @@ async def _bookmarks_change(adapter: "CompanionAdapter", payload: dict[str, Any]
     except ValueError as exc:
         msg = str(exc)
         raise ApiError(404 if "找不到" in msg else 400, msg) from None
+
+
+async def _snippets_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
+    try:
+        return await asyncio.to_thread(snippets.change_snippets, payload)
+    except snippets.SnippetError as exc:
+        raise ApiError(exc.status, exc.message) from None
+    except ValueError as exc:
+        raise ApiError(400, str(exc)) from None
+
+
+async def _profile_import(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
+    try:
+        return await asyncio.to_thread(profile_backup.import_profile, payload, adapter=adapter)
+    except profile_backup.ProfileBackupError as exc:
+        raise ApiError(exc.status, exc.message) from None
+    except ValueError as exc:
+        raise ApiError(400, str(exc)) from None
 
 
 async def _knowledge_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
@@ -1155,6 +1173,8 @@ MUTATIONS: dict[str, Mutation] = {
     "companion.creations.save": _creations_save,
     "companion.creations.versions": _creations_versions,
     "companion.bookmarks.change": _bookmarks_change,
+    "companion.snippets.change": _snippets_change,
+    "companion.profile.import": _profile_import,
     "companion.knowledge.change": _knowledge_change,
     "companion.ideas.refresh": _ideas_refresh,
     "companion.memory.forget": _memory_forget,
@@ -1398,6 +1418,35 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
             store=adapter.store,
         )
         return JSONResponse(payload, headers=NO_STORE)
+
+    async def profile_export(request: Request) -> Response:
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401, headers=NO_STORE)
+        raw_sections = request.query_params.get("sections")
+        try:
+            exported = await asyncio.to_thread(
+                profile_backup.export_profile,
+                adapter=adapter,
+                sections=raw_sections,
+            )
+        except profile_backup.ProfileBackupError as exc:
+            return JSONResponse({"error": exc.message}, status_code=exc.status, headers=NO_STORE)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400, headers=NO_STORE)
+
+        import json as _json
+
+        headers = dict(NO_STORE)
+        download_flag = (request.query_params.get("download") or "").strip().lower()
+        if download_flag in ("1", "true", "yes"):
+            filename = profile_backup.export_filename()
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        body_text = _json.dumps(exported, ensure_ascii=False, indent=2) + "\n"
+        return Response(
+            body_text,
+            media_type="application/json; charset=utf-8",
+            headers=headers,
+        )
 
     async def tts_synthesize(request: Request) -> Response:
         """按需神经语音朗读：清洗文本、本地 SHA-256 缓存并通过安全签名媒体 URL 返回。"""
@@ -1714,6 +1763,8 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
         Route("/api/webui/approvals", approvals),
         Route("/api/webui/companion/search", chat_search),
         Route("/api/webui/companion/bookmarks", bookmarks_view),
+        Route("/api/webui/companion/snippets", guarded(snippets.list_snippets)),
+        Route("/api/webui/companion/profile/export", profile_export),
         Route("/api/webui/companion/tts", tts_synthesize, methods=["POST"]),
         Route(TTS_PREFIX + "/{sig}/{payload}", tts_file),
         Route("/api/webui/approvals/grants", guarded(lambda: _grants(adapter))),
