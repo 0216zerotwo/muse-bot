@@ -154,25 +154,47 @@ class AdbDriver:
     def shell(self, cmd: str, *, timeout: float = 60.0, check: bool = True) -> str:
         return self.text(["shell", cmd], timeout=timeout, check=check)
 
-    def wait_for_boot(self, timeout_sec: int = 300) -> None:
-        _log("Waiting for emulator device connection...")
-        self.run(["wait-for-device"], timeout=min(timeout_sec, 180), check=True)
+    def wait_for_boot(
+        self,
+        timeout_sec: int = 300,
+        emulator_pid: int | None = None,
+        emulator_log: Path | None = None,
+    ) -> None:
+        _log("Waiting for emulator device connection and boot completion...")
         deadline = time.monotonic() + timeout_sec
         boot_ok = False
         pm_ok = False
         while time.monotonic() < deadline:
-            boot_prop = self.shell("getprop sys.boot_completed", timeout=15, check=False)
-            boot_anim = self.shell("getprop init.svc.bootanim", timeout=15, check=False)
-            if boot_prop == "1" and boot_anim in ("stopped", ""):
-                boot_ok = True
-                pm_out = self.shell("pm path android", timeout=20, check=False)
-                if "package:" in pm_out:
-                    pm_ok = True
-                    break
+            if emulator_pid is not None and emulator_pid > 0:
+                try:
+                    os.kill(emulator_pid, 0)
+                except OSError:
+                    log_tail = ""
+                    if emulator_log is not None and emulator_log.is_file():
+                        lines = emulator_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                        log_tail = "\n" + "\n".join(lines[-40:])
+                    raise RuntimeError(
+                        f"Emulator process (PID {emulator_pid}) exited prematurely before boot!{log_tail}"
+                    )
+            state = self.text(["get-state"], timeout=8, check=False)
+            if state == "device":
+                boot_prop = self.shell("getprop sys.boot_completed", timeout=12, check=False)
+                boot_anim = self.shell("getprop init.svc.bootanim", timeout=12, check=False)
+                if boot_prop == "1" and boot_anim in ("stopped", ""):
+                    boot_ok = True
+                    pm_out = self.shell("pm path android", timeout=15, check=False)
+                    if "package:" in pm_out:
+                        pm_ok = True
+                        break
             time.sleep(2.0)
         if not (boot_ok and pm_ok):
+            log_tail = ""
+            if emulator_log is not None and emulator_log.is_file():
+                lines = emulator_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = "\n" + "\n".join(lines[-40:])
             raise TimeoutError(
-                f"Emulator did not finish booting within {timeout_sec}s (boot_ok={boot_ok}, pm_ok={pm_ok})"
+                f"Emulator did not finish booting within {timeout_sec}s "
+                f"(boot_ok={boot_ok}, pm_ok={pm_ok}){log_tail}"
             )
         _log("Emulator sys.boot_completed=1 and PackageManager ready.")
 
@@ -401,6 +423,8 @@ def run_e2e(
     server_home: Path,
     serial: str | None = None,
     boot_timeout: int = 300,
+    emulator_pid: int | None = None,
+    emulator_log: Path | None = None,
 ) -> int:
     if not apk_path.is_file():
         raise FileNotFoundError(f"APK file not found: {apk_path}")
@@ -412,10 +436,15 @@ def run_e2e(
     adb = AdbDriver(adb_bin, serial=serial)
     tracked_pids: set[str] = set()
     logcat_path = out_dir / "logcat.txt"
+    effective_emu_log = emulator_log if emulator_log is not None else (out_dir / "emulator.log")
 
     try:
         # a) Wait for device boot, disable animations, unlock screen, adb reverse
-        adb.wait_for_boot(timeout_sec=boot_timeout)
+        adb.wait_for_boot(
+            timeout_sec=boot_timeout,
+            emulator_pid=emulator_pid,
+            emulator_log=effective_emu_log,
+        )
         adb.prepare_system_ui(server_port=server_port)
 
         # b) Clear logcat & install APK
@@ -651,6 +680,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--serial", default=None, help="Optional explicit adb device serial")
     parser.add_argument("--boot-timeout", type=int, default=300, help="Emulator boot timeout in seconds")
+    parser.add_argument(
+        "--emulator-pid",
+        type=int,
+        default=None,
+        help="Optional background emulator process PID for early-exit detection",
+    )
+    parser.add_argument(
+        "--emulator-log",
+        default=None,
+        help="Optional path to emulator stdout/stderr log file for diagnostics",
+    )
     return parser
 
 
@@ -665,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
             server_home=Path(args.server_home).resolve(),
             serial=args.serial,
             boot_timeout=int(args.boot_timeout),
+            emulator_pid=args.emulator_pid,
+            emulator_log=Path(args.emulator_log).resolve() if args.emulator_log else None,
         )
     except Exception as exc:
         print(f"FAIL Android emulator E2E: {type(exc).__name__}: {exc}", file=sys.stderr)

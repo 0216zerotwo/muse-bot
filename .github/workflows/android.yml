@@ -133,6 +133,9 @@ jobs:
           set -euo pipefail
           export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)"
@@ -149,13 +152,20 @@ jobs:
           fi
           bash android/build.sh
           rm -rf android/signing
-          echo "no" | "$AVDMANAGER" create avd --force -n test -k "$IMAGE_PKG" --device "pixel_6" || \
-            echo "no" | "$AVDMANAGER" create avd --force -n test -k "$IMAGE_PKG"
+          echo "no" | "$AVDMANAGER" create avd --force -n test -k "$IMAGE_PKG" -p "$ANDROID_AVD_HOME/test.avd" --device "pixel_6" || \
+            echo "no" | "$AVDMANAGER" create avd --force -n test -k "$IMAGE_PKG" -p "$ANDROID_AVD_HOME/test.avd"
+          if [ ! -f "$ANDROID_AVD_HOME/test.ini" ] && [ -d "$HOME/.config/.android/avd" ]; then
+            cp -a "$HOME/.config/.android/avd/." "$ANDROID_AVD_HOME/"
+          fi
+          "$SDK/emulator/emulator" -list-avds
+          "$SDK/emulator/emulator" -list-avds | grep -qx "test"
       - name: Boot Android 34 emulator, start live musebot server, and run E2E checks
         run: |
           set -euo pipefail
           export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
           export PATH="$JAVA_HOME/bin:$SDK/platform-tools:$SDK/emulator:$PATH"
           OUT_DIR="$GITHUB_WORKSPACE/android/build/e2e-artifacts"
           MUSE_E2E_HOME="/tmp/muse-android-e2e"
@@ -208,6 +218,13 @@ jobs:
             -no-boot-anim \
             -memory 3072 \
             > "$OUT_DIR/emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          sleep 3
+          if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+            echo "ERROR: emulator exited prematurely on startup:" >&2
+            cat "$OUT_DIR/emulator.log" >&2 || true
+            exit 1
+          fi
 
           APK_PATH="$(ls -1 android/dist/*.apk | head -n 1)"
           python3 android/scripts/emulator_e2e.py \
@@ -215,7 +232,9 @@ jobs:
             --server-port 8766 \
             --pair-code "$PAIR_LINK" \
             --server-home "$MUSE_E2E_HOME" \
-            --out-dir "$OUT_DIR"
+            --out-dir "$OUT_DIR" \
+            --emulator-pid "$EMULATOR_PID" \
+            --emulator-log "$OUT_DIR/emulator.log"
       - name: Upload Android emulator E2E screenshots and logcat
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, node24
