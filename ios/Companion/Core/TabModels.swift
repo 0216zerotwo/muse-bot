@@ -35,7 +35,7 @@ private final class FormatterBox: @unchecked Sendable {
 }
 
 /// Tolerant list projection shared by feature screens. Nulls and malformed rows never poison a list.
-struct TabRecord: Identifiable, Equatable {
+struct TabRecord: Identifiable, Equatable, Sendable {
     let id: String
     let value: JSONValue
     subscript(_ key: String) -> JSONValue { value[key] }
@@ -810,5 +810,474 @@ struct BookmarksPayload: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         self.init(json: try JSONValue(from: decoder))
+    }
+}
+
+// MARK: - Prompt Snippets (`GET /api/webui/companion/snippets` & `companion.snippets.change`)
+
+/// One reusable `/` prompt template stored on the server.
+struct PromptSnippetItem: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var command: String
+    var body: String
+    var category: String
+    var pinned: Bool
+    var builtin: Bool
+    var updatedAtMs: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, command, body, category, pinned, builtin
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    static let defaultReservedCommands: [String] = [
+        "stop", "retry", "compact", "goal", "subgoal",
+        "new", "reset", "undo", "approve", "cancel",
+    ]
+
+    var hasInputPlaceholder: Bool { body.contains("{{input}}") }
+
+    nonisolated static func normalizeCommand(_ raw: String) -> String {
+        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasPrefix("/") {
+            clean.removeFirst()
+        }
+        return clean.lowercased()
+    }
+
+    nonisolated static func commandValidationError(
+        _ raw: String,
+        reserved: [String] = defaultReservedCommands
+    ) -> String? {
+        let normalized = normalizeCommand(raw)
+        guard !normalized.isEmpty else { return "请填写快捷指令名（如 translate）" }
+        guard normalized.range(of: "^[a-z0-9][a-z0-9_-]{0,31}$", options: .regularExpression) != nil else {
+            return "指令需以字母或数字开头，仅允许小写字母、数字、- 和 _（最多 32 位）"
+        }
+        let reservedSet = Set(reserved.map { $0.lowercased() })
+        if reservedSet.contains(normalized) {
+            return "/\(normalized) 是系统保留指令，请换一个名称"
+        }
+        return nil
+    }
+
+    nonisolated static func isValidCommand(
+        _ raw: String,
+        reserved: [String] = defaultReservedCommands
+    ) -> Bool {
+        commandValidationError(raw, reserved: reserved) == nil
+    }
+
+    nonisolated func expandedBody(input: String = "") -> String {
+        ComposerAutocomplete.expandTemplate(body, input: input)
+    }
+
+    init(
+        id: String,
+        title: String,
+        command: String,
+        body: String,
+        category: String = "",
+        pinned: Bool = false,
+        builtin: Bool = false,
+        updatedAtMs: Double = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.command = Self.normalizeCommand(command)
+        self.body = body
+        self.category = category
+        self.pinned = pinned
+        self.builtin = builtin
+        self.updatedAtMs = updatedAtMs
+    }
+
+    init(json: JSONValue) {
+        let rawCommand = Self.normalizeCommand(json["command"].stringValue)
+        let title = json["title"].nonemptyString ?? (rawCommand.isEmpty ? "未命名模板" : rawCommand)
+        self.init(
+            id: json["id"].nonemptyString ?? UUID().uuidString,
+            title: title,
+            command: rawCommand,
+            body: json["body"].string ?? json["template"].stringValue,
+            category: json["category"].nonemptyString ?? "",
+            pinned: json["pinned"].boolValue,
+            builtin: json["builtin"].boolValue,
+            updatedAtMs: json["updated_at_ms"].doubleValue ?? json["updatedAtMs"].doubleValue ?? 0
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
+    }
+}
+
+/// Response envelope from `GET /api/webui/companion/snippets` and `companion.snippets.change`.
+struct PromptSnippetsPayload: Codable, Equatable, Sendable {
+    var snippets: [PromptSnippetItem]
+    var reservedCommands: [String]
+    var item: PromptSnippetItem?
+
+    enum CodingKeys: String, CodingKey {
+        case snippets
+        case reservedCommands = "reserved_commands"
+        case item
+    }
+
+    init(
+        snippets: [PromptSnippetItem] = [],
+        reservedCommands: [String] = PromptSnippetItem.defaultReservedCommands,
+        item: PromptSnippetItem? = nil
+    ) {
+        self.snippets = snippets
+        self.reservedCommands = reservedCommands.isEmpty ? PromptSnippetItem.defaultReservedCommands : reservedCommands
+        self.item = item
+    }
+
+    init(json: JSONValue) {
+        let items = json["snippets"].records
+            .map(PromptSnippetItem.init(json:))
+            .filter { !$0.command.isEmpty }
+        let reserved = json["reserved_commands"].array.compactMap(\.nonemptyString)
+        let singleItem: PromptSnippetItem?
+        if case .object = json["item"], !json["item"].object.isEmpty {
+            singleItem = PromptSnippetItem(json: json["item"])
+        } else {
+            singleItem = nil
+        }
+        self.init(
+            snippets: items,
+            reservedCommands: reserved.isEmpty ? PromptSnippetItem.defaultReservedCommands : reserved,
+            item: singleItem
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
+    }
+}
+
+// MARK: - Zero-Secret Profile Backup & Restore (`profile/export` & `companion.profile.import`)
+
+enum ProfileBackupSection: String, CaseIterable, Identifiable, Codable, Sendable {
+    case companion
+    case memory
+    case skills
+    case helpers
+    case snippets
+    case goals
+    case bookmarks
+    case routines
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .companion: return "伙伴人设"
+        case .memory: return "长期记忆"
+        case .skills: return "自建技能"
+        case .helpers: return "帮手配置"
+        case .snippets: return "常用提示词"
+        case .goals: return "长期目标"
+        case .bookmarks: return "收藏夹"
+        case .routines: return "例行与动态"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .companion: return "名称、性格设定（SOUL.md）、外观与时区"
+        case .memory: return "USER.md、MEMORY.md 与置顶记忆条目"
+        case .skills: return "仅包含自建技能（导入时自动执行安全扫描）"
+        case .helpers: return "帮手角色设定、习惯与工作笔记"
+        case .snippets: return "自定义与置顶的 / 提示词模板"
+        case .goals: return "长期目标、步骤与跟进计划"
+        case .bookmarks: return "跨会话精选消息、备注与标签"
+        case .routines: return "早报、主动关心免打扰时段与动态偏好"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .companion: return "person.crop.circle"
+        case .memory: return "brain.head.profile"
+        case .skills: return "graduationcap"
+        case .helpers: return "person.2"
+        case .snippets: return "text.badge.star"
+        case .goals: return "target"
+        case .bookmarks: return "bookmark"
+        case .routines: return "clock"
+        }
+    }
+}
+
+struct ProfileBackupSecurity: Codable, Equatable, Sendable {
+    var zeroSecretsVerified: Bool
+    var scrubbedCount: Int
+    var excludedStores: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case zeroSecretsVerified = "zero_secrets_verified"
+        case scrubbedCount = "scrubbed_count"
+        case excludedStores = "excluded_stores"
+    }
+
+    init(zeroSecretsVerified: Bool = true, scrubbedCount: Int = 0, excludedStores: [String] = []) {
+        self.zeroSecretsVerified = zeroSecretsVerified
+        self.scrubbedCount = max(0, scrubbedCount)
+        self.excludedStores = excludedStores
+    }
+
+    init(json: JSONValue) {
+        self.init(
+            zeroSecretsVerified: json["zero_secrets_verified"] == .null ? true : json["zero_secrets_verified"].boolValue,
+            scrubbedCount: json["scrubbed_count"].intValue ?? 0,
+            excludedStores: json["excluded_stores"].array.compactMap(\.nonemptyString)
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
+    }
+}
+
+struct ProfileImportPreview: Codable, Equatable, Sendable {
+    var ok: Bool
+    var mode: String
+    var availableSections: [String]
+    var counts: [String: Int]
+    var warnings: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, mode, counts, warnings
+        case availableSections = "available_sections"
+    }
+
+    init(
+        ok: Bool = true,
+        mode: String = "merge",
+        availableSections: [String] = [],
+        counts: [String: Int] = [:],
+        warnings: [String] = []
+    ) {
+        self.ok = ok
+        self.mode = mode
+        self.availableSections = availableSections
+        self.counts = counts
+        self.warnings = warnings
+    }
+
+    init(json: JSONValue) {
+        var parsedCounts: [String: Int] = [:]
+        for (key, value) in json["counts"].object {
+            if let num = value.intValue { parsedCounts[key] = max(0, num) }
+        }
+        let sections = json["available_sections"].array.compactMap(\.nonemptyString)
+        let warnings = json["warnings"].array.compactMap(\.nonemptyString)
+        self.init(
+            ok: json["ok"] == .null ? true : json["ok"].boolValue,
+            mode: json["mode"].nonemptyString ?? "merge",
+            availableSections: sections,
+            counts: parsedCounts,
+            warnings: warnings
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
+    }
+
+    var resolvedSections: [ProfileBackupSection] {
+        availableSections.compactMap(ProfileBackupSection.init(rawValue:))
+    }
+
+    func countSummary(for section: ProfileBackupSection) -> String {
+        if let count = counts[section.rawValue] {
+            switch section {
+            case .memory: return "\(count) 条"
+            case .skills: return "\(count) 个"
+            case .helpers: return "\(count) 位"
+            case .snippets: return "\(count) 条"
+            case .goals: return "\(count) 项"
+            case .bookmarks: return "\(count) 条"
+            case .companion, .routines: return count > 0 ? "已包含" : "无变更"
+            }
+        }
+        return availableSections.contains(section.rawValue) ? "已包含" : "未包含"
+    }
+}
+
+struct ProfileImportResult: Codable, Equatable, Sendable {
+    var ok: Bool
+    var mode: String
+    var imported: [String: Int]
+    var warnings: [String]
+
+    init(ok: Bool = true, mode: String = "merge", imported: [String: Int] = [:], warnings: [String] = []) {
+        self.ok = ok
+        self.mode = mode
+        self.imported = imported
+        self.warnings = warnings
+    }
+
+    init(json: JSONValue) {
+        var counts: [String: Int] = [:]
+        for (key, value) in json["imported"].object {
+            if let num = value.intValue { counts[key] = max(0, num) }
+        }
+        self.init(
+            ok: json["ok"] == .null ? true : json["ok"].boolValue,
+            mode: json["mode"].nonemptyString ?? "merge",
+            imported: counts,
+            warnings: json["warnings"].array.compactMap(\.nonemptyString)
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
+    }
+
+    var totalImportedCount: Int {
+        imported.values.reduce(0, +)
+    }
+}
+
+enum ProfileBackupHelper {
+    static let expectedSchema = "musebot.profile.v1"
+    static let maxImportBytes = 5 * 1024 * 1024
+
+    nonisolated static func exportFilename(date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return "muse-profile-\(formatter.string(from: date)).json"
+    }
+
+    nonisolated static func validateImportData(_ data: Data) throws -> JSONValue {
+        guard !data.isEmpty else {
+            throw ServiceError.message("备份文件为空")
+        }
+        guard data.count <= maxImportBytes else {
+            throw ServiceError.message("备份文件不能超过 5 MB")
+        }
+        let parsed: JSONValue
+        do {
+            parsed = try JSONValue.parse(data)
+        } catch {
+            throw ServiceError.message("无法解析 JSON 备份文件，请确认文件未损坏")
+        }
+        guard case .object = parsed else {
+            throw ServiceError.message("备份文件格式不正确，应为 JSON 对象")
+        }
+        let schema = parsed["schema"].nonemptyString ?? ""
+        guard schema == expectedSchema else {
+            throw ServiceError.message("不支持的备份格式（需要 \(expectedSchema)）")
+        }
+        guard case .object = parsed["sections"] else {
+            throw ServiceError.message("备份文件缺少有效的 sections 字段")
+        }
+        return parsed
+    }
+}
+
+// MARK: - Routines & Quiet Hours (`GET /api/webui/companion/routines` & `companion.routines.update`)
+
+struct RoutineSettings: Codable, Equatable, Sendable {
+    var briefTime: String?
+    var checkins: Bool
+    var quietStart: Int
+    var quietEnd: Int
+    var checkinIntervalHours: Int
+
+    static let allowedIntervals: [Int] = [2, 3, 4, 6]
+    static let defaultQuietStart = 22
+    static let defaultQuietEnd = 9
+    static let defaultIntervalHours = 3
+
+    enum CodingKeys: String, CodingKey {
+        case briefTime = "brief_time"
+        case checkins
+        case quietStart = "quiet_start"
+        case quietEnd = "quiet_end"
+        case checkinIntervalHours = "checkin_interval_h"
+    }
+
+    nonisolated static func clampedHour(_ raw: Int?, fallback: Int) -> Int {
+        guard let raw else { return fallback }
+        return max(0, min(23, raw))
+    }
+
+    nonisolated static func normalizedInterval(_ raw: Int?) -> Int {
+        guard let raw, allowedIntervals.contains(raw) else { return defaultIntervalHours }
+        return raw
+    }
+
+    nonisolated static func formatHour(_ hour: Int) -> String {
+        String(format: "%02d:00", max(0, min(23, hour)))
+    }
+
+    init(
+        briefTime: String? = nil,
+        checkins: Bool = false,
+        quietStart: Int = defaultQuietStart,
+        quietEnd: Int = defaultQuietEnd,
+        checkinIntervalHours: Int = defaultIntervalHours
+    ) {
+        let trimmed = briefTime?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.briefTime = (trimmed?.isEmpty == false) ? trimmed : nil
+        self.checkins = checkins
+        self.quietStart = Self.clampedHour(quietStart, fallback: Self.defaultQuietStart)
+        self.quietEnd = Self.clampedHour(quietEnd, fallback: Self.defaultQuietEnd)
+        self.checkinIntervalHours = Self.normalizedInterval(checkinIntervalHours)
+    }
+
+    init(json: JSONValue) {
+        self.init(
+            briefTime: json["brief_time"].nonemptyString ?? json["briefTime"].nonemptyString,
+            checkins: json["checkins"].boolValue,
+            quietStart: Self.clampedHour(
+                json["quiet_start"].intValue ?? json["quietStart"].intValue,
+                fallback: Self.defaultQuietStart
+            ),
+            quietEnd: Self.clampedHour(
+                json["quiet_end"].intValue ?? json["quietEnd"].intValue,
+                fallback: Self.defaultQuietEnd
+            ),
+            checkinIntervalHours: Self.normalizedInterval(
+                json["checkin_interval_h"].intValue ?? json["checkinIntervalHours"].intValue
+            )
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
+    }
+
+    var summaryText: String {
+        var parts: [String] = []
+        if let briefTime {
+            parts.append("早报 \(briefTime)")
+        }
+        if checkins {
+            parts.append("主动关心（每 \(checkinIntervalHours) 小时 · \(Self.formatHour(quietStart))–\(Self.formatHour(quietEnd)) 免打扰）")
+        }
+        return parts.isEmpty ? "关闭" : parts.joined(separator: " · ")
+    }
+
+    var checkinExplanation: String {
+        "大约每 \(checkinIntervalHours) 小时看看它记得的事和最近的聊天，有值得说的才找你；\(Self.formatHour(quietStart))–\(Self.formatHour(quietEnd)) 免打扰。每次会用一点模型额度。"
+    }
+
+    func updatePayload(briefEnabled: Bool, briefTimeText: String) -> [String: JSONValue] {
+        let cleanBrief = briefTimeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "brief_time": briefEnabled ? .string(cleanBrief.isEmpty ? "08:00" : cleanBrief) : .null,
+            "checkins": .bool(checkins),
+            "quiet_start": .number(Double(Self.clampedHour(quietStart, fallback: Self.defaultQuietStart))),
+            "quiet_end": .number(Double(Self.clampedHour(quietEnd, fallback: Self.defaultQuietEnd))),
+            "checkin_interval_h": .number(Double(Self.normalizedInterval(checkinIntervalHours))),
+        ]
     }
 }

@@ -194,7 +194,7 @@ struct GoalsScreen: View {
     }
 
     private var routineSummary: String {
-        var parts: [String] = []; if let time = routines.payload["brief_time"].nonemptyString { parts.append("早报 \(time)") }; if routines.payload["checkins"].boolValue { parts.append("主动关心") }; return parts.isEmpty ? "关闭" : parts.joined(separator: " · ")
+        RoutineSettings(json: routines.payload).summaryText
     }
     private func load() async {
         await goals.load("/api/webui/companion/goals", store: store)
@@ -493,29 +493,103 @@ struct GoalsScreen: View {
 }
 
 @MainActor
-private struct RoutineScreen: View {
+struct RoutineScreen: View {
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var resource: TabResource
     @State private var brief = false
     @State private var time = "08:00"
     @State private var checkins = false
+    @State private var quietStart = RoutineSettings.defaultQuietStart
+    @State private var quietEnd = RoutineSettings.defaultQuietEnd
+    @State private var checkinIntervalHours = RoutineSettings.defaultIntervalHours
+
+    private var currentSettings: RoutineSettings {
+        RoutineSettings(
+            briefTime: brief ? time : nil,
+            checkins: checkins,
+            quietStart: quietStart,
+            quietEnd: quietEnd,
+            checkinIntervalHours: checkinIntervalHours
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section { Toggle("每日早报", isOn: $brief); if brief { TextField("每天几点（HH:MM）", text: $time).keyboardType(.numbersAndPunctuation) }; Text("今天的日程、重要邮件、该记得的事").font(.footnote).foregroundStyle(.secondary) }
-                Section { Toggle("主动关心", isOn: $checkins); Text("白天大约每 3 小时看看它记得的事和最近的聊天，有值得说的才找你；晚上 10 点到早上 9 点不打扰。每次会用一点模型额度。").font(.footnote).foregroundStyle(.secondary) }
-                if let error = resource.error { Text(error).foregroundStyle(.red) }
-            }.navigationTitle("早报与主动关心").navigationBarTitleDisplayMode(.inline).toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("保存") { Task {
-                    do {
-                        if brief { _ = try await store.changeResource("companion.update", payload: ["changes": .object(["timezone": .string(TimeZone.current.identifier)])]) }
-                        if await resource.change("companion.routines.update", payload: ["changes": .object(["brief_time": brief ? .string(time) : .null, "checkins": .bool(checkins)])], store: store) { dismiss() }
-                    } catch { resource.error = error.localizedDescription }
-                } }.disabled(resource.busy) }
+                Section("每日早报") {
+                    Toggle("每日早报", isOn: $brief)
+                    if brief {
+                        TextField("每天几点（HH:MM）", text: $time).keyboardType(.numbersAndPunctuation)
+                    }
+                    Text("今天的日程、重要邮件、该记得的事").font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("主动关心") {
+                    Toggle("主动关心", isOn: $checkins)
+                    if checkins {
+                        Picker("关心频率", selection: $checkinIntervalHours) {
+                            ForEach(RoutineSettings.allowedIntervals, id: \.self) { hours in
+                                Text("每 \(hours) 小时").tag(hours)
+                            }
+                        }
+                        Picker("免打扰开始", selection: $quietStart) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                Text(RoutineSettings.formatHour(hour)).tag(hour)
+                            }
+                        }
+                        Picker("免打扰结束", selection: $quietEnd) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                Text(RoutineSettings.formatHour(hour)).tag(hour)
+                            }
+                        }
+                    }
+                    Text(currentSettings.checkinExplanation)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let error = resource.error {
+                    Section { Text(error).foregroundStyle(.red) }
+                }
             }
-        }.presentationDetents([.medium, .large]).onAppear { brief = resource.payload["brief_time"].nonemptyString != nil; time = resource.payload["brief_time"].nonemptyString ?? "08:00"; checkins = resource.payload["checkins"].boolValue }
+            .navigationTitle("早报与主动关心")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { Task { await save() } }.disabled(resource.busy)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear {
+            let loaded = RoutineSettings(json: resource.payload)
+            brief = loaded.briefTime != nil
+            time = loaded.briefTime ?? "08:00"
+            checkins = loaded.checkins
+            quietStart = loaded.quietStart
+            quietEnd = loaded.quietEnd
+            checkinIntervalHours = loaded.checkinIntervalHours
+        }
+    }
+
+    private func save() async {
+        do {
+            if brief || checkins {
+                _ = try await store.changeResource(
+                    "companion.update",
+                    payload: ["changes": .object(["timezone": .string(TimeZone.current.identifier)])]
+                )
+            }
+            let changes = currentSettings.updatePayload(briefEnabled: brief, briefTimeText: time)
+            if await resource.change("companion.routines.update", payload: ["changes": .object(changes)], store: store) {
+                Haptics.selection()
+                dismiss()
+            }
+        } catch {
+            resource.error = error.localizedDescription
+        }
     }
 }
 

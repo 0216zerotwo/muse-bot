@@ -49,6 +49,8 @@ final class CompanionStore: ObservableObject {
     @Published var draftRevision = 0
     @Published private(set) var bookmarks: [BookmarkItem] = []
     @Published private(set) var bookmarkedKeys: Set<String> = []
+    @Published private(set) var promptSnippets: [PromptSnippetItem] = []
+    @Published private(set) var reservedSnippetCommands: [String] = PromptSnippetItem.defaultReservedCommands
     @Published private(set) var helperChatID = ""
     @Published private(set) var helperMessages: [ChatMessage] = []
     @Published private(set) var helperApprovals: [JSONValue] = []
@@ -686,6 +688,7 @@ final class CompanionStore: ObservableObject {
             await self?.refreshLibrary()
             await self?.refreshModelStatus()
             await self?.refreshBookmarks()
+            await self?.refreshSnippets()
             await self?.planReminders()
         }
         await changeChat(currentChatID, forceHistory: true)
@@ -747,7 +750,8 @@ final class CompanionStore: ObservableObject {
 
     func changeResource(_ action: String, payload: [String: JSONValue] = [:]) async throws -> JSONValue {
         let slow = ["companion.ideas.refresh", "companion.models.check", "companion.memory.learn",
-                    "companion.memory.tidy", "settings.mcp.custom", "companion.skills.change"]
+                    "companion.memory.tidy", "settings.mcp.custom", "companion.skills.change",
+                    "companion.profile.import"]
         let drawingAvatar = action.contains("avatar") || (action == "companion.helpers.change" && payload["action"]?.stringValue == "avatar")
         let ingestingURL = action == "companion.knowledge.change" && ["ingest_url", "import_url"].contains(payload["action"]?.stringValue ?? "")
         let timeout: Double = drawingAvatar ? 240 : slow.contains(action) ? 180 : ingestingURL ? 90 : 60
@@ -1098,6 +1102,93 @@ final class CompanionStore: ObservableObject {
         return parsed
     }
 
+    // MARK: - Prompt Snippets (`GET /api/webui/companion/snippets` & `companion.snippets.change`)
+
+    func applySnippetsPayload(_ payload: PromptSnippetsPayload) {
+        if promptSnippets != payload.snippets {
+            promptSnippets = payload.snippets
+        }
+        if reservedSnippetCommands != payload.reservedCommands {
+            reservedSnippetCommands = payload.reservedCommands
+        }
+    }
+
+    @discardableResult
+    func fetchSnippets() async throws -> PromptSnippetsPayload {
+        guard let api, !api.apiToken.isEmpty else { throw ServiceError.message("连接后再试一次") }
+        let raw = try await api.get("/api/webui/companion/snippets")
+        let payload = PromptSnippetsPayload(json: raw)
+        applySnippetsPayload(payload)
+        return payload
+    }
+
+    func refreshSnippets() async {
+        guard let api, !api.apiToken.isEmpty else { return }
+        let attempt = generation
+        guard let raw = try? await api.get("/api/webui/companion/snippets"),
+              attempt == generation else { return }
+        applySnippetsPayload(PromptSnippetsPayload(json: raw))
+    }
+
+    @discardableResult
+    func changeSnippets(_ payload: [String: JSONValue]) async throws -> PromptSnippetsPayload {
+        let raw = try await changeResource("companion.snippets.change", payload: payload)
+        let parsed = PromptSnippetsPayload(json: raw)
+        applySnippetsPayload(parsed)
+        return parsed
+    }
+
+    // MARK: - Zero-Secret Profile Export & Import
+
+    func exportProfileBackup(sections: [ProfileBackupSection]) async throws -> String {
+        guard let api, !api.apiToken.isEmpty else { throw ServiceError.message("连接后再试一次") }
+        let selected = sections.isEmpty ? ProfileBackupSection.allCases : sections
+        let query = [URLQueryItem(name: "sections", value: selected.map(\.rawValue).joined(separator: ","))]
+        return try await api.getText("/api/webui/companion/profile/export", query: query)
+    }
+
+    func previewProfileImport(
+        data: JSONValue,
+        mode: String = "merge",
+        sections: [ProfileBackupSection]? = nil
+    ) async throws -> ProfileImportPreview {
+        var payload: [String: JSONValue] = [
+            "action": .string("preview"),
+            "mode": .string(mode),
+            "data": data,
+        ]
+        if let sections {
+            payload["sections"] = .array(sections.map { .string($0.rawValue) })
+        }
+        let raw = try await changeResource("companion.profile.import", payload: payload)
+        return ProfileImportPreview(json: raw)
+    }
+
+    func applyProfileImport(
+        data: JSONValue,
+        mode: String = "merge",
+        sections: [ProfileBackupSection]? = nil
+    ) async throws -> ProfileImportResult {
+        var payload: [String: JSONValue] = [
+            "action": .string("apply"),
+            "mode": .string(mode),
+            "data": data,
+        ]
+        if let sections {
+            payload["sections"] = .array(sections.map { .string($0.rawValue) })
+        }
+        let raw = try await changeResource("companion.profile.import", payload: payload)
+        let result = ProfileImportResult(json: raw)
+        Task { [weak self] in
+            await self?.refreshCompanion()
+            await self?.refreshLibrary()
+            await self?.refreshBookmarks()
+            await self?.refreshSnippets()
+            await self?.planReminders()
+        }
+        return result
+    }
+
     @discardableResult
     func refreshCompanion() async -> Bool {
         guard let api else { return false }
@@ -1372,6 +1463,8 @@ final class CompanionStore: ObservableObject {
         revealRole = nil
         bookmarks = []
         bookmarkedKeys = []
+        promptSnippets = []
+        reservedSnippetCommands = PromptSnippetItem.defaultReservedCommands
         closeHelperChat()
         sttAvailable = true
         ttsAvailable = false

@@ -65,23 +65,61 @@ enum MemoryNotes {
     }
 }
 
-/// Composer `/` presets + learned skills and `@帮手` autocomplete helpers, matching `web/src/companion/Composer.tsx`.
+/// Composer `/` presets + prompt snippets + learned skills and `@帮手` autocomplete helpers,
+/// matching `web/src/companion/Composer.tsx`.
 enum ComposerAutocomplete {
     struct SlashItem: Equatable, Identifiable, Sendable {
+        enum Kind: Equatable, Sendable {
+            case command
+            case prompt
+            case skill
+        }
+
         let id: String
         let key: String
         let label: String
         let detail: String
         let text: String
-        let isSkill: Bool
+        let kind: Kind
+        let pinned: Bool
+        let category: String
+        let hasInputPlaceholder: Bool
+
+        var isSkill: Bool { kind == .skill }
+        var isPrompt: Bool { kind == .prompt }
+
+        init(
+            id: String,
+            key: String,
+            label: String,
+            detail: String,
+            text: String,
+            isSkill: Bool = false,
+            kind: Kind? = nil,
+            pinned: Bool = false,
+            category: String = "",
+            hasInputPlaceholder: Bool = false
+        ) {
+            self.id = id
+            self.key = key
+            self.label = label
+            self.detail = detail
+            self.text = text
+            self.kind = kind ?? (isSkill ? .skill : .command)
+            self.pinned = pinned
+            self.category = category
+            self.hasInputPlaceholder = hasInputPlaceholder
+        }
     }
 
+    static let mainOnlyCommands: Set<String> = ["goal", "compact"]
+
     static let presets: [SlashItem] = [
-        SlashItem(id: "preset:goal", key: "goal", label: "长任务", detail: "一直做到完成，中途不用你盯着", text: "/goal ", isSkill: false),
-        SlashItem(id: "preset:compact", key: "compact", label: "整理上下文", detail: "聊得太长时压缩一下，更快也更省", text: "/compact", isSkill: false),
-        SlashItem(id: "preset:draw", key: "draw", label: "画一张图", detail: "用生图模型画出来", text: "画一张图：", isSkill: false),
-        SlashItem(id: "preset:search", key: "search", label: "联网查", detail: "搜最新的信息，给出处", text: "联网查一下：", isSkill: false),
-        SlashItem(id: "preset:routine", key: "routine", label: "设个例行", detail: "定时帮你做一件事", text: "帮我设一个定时任务：", isSkill: false),
+        SlashItem(id: "preset:goal", key: "goal", label: "长任务", detail: "一直做到完成，中途不用你盯着", text: "/goal ", kind: .command),
+        SlashItem(id: "preset:compact", key: "compact", label: "整理上下文", detail: "聊得太长时压缩一下，更快也更省", text: "/compact", kind: .command),
+        SlashItem(id: "preset:draw", key: "draw", label: "画一张图", detail: "用生图模型画出来", text: "画一张图：", kind: .command),
+        SlashItem(id: "preset:search", key: "search", label: "联网查", detail: "搜最新的信息，给出处", text: "联网查一下：", kind: .command),
+        SlashItem(id: "preset:routine", key: "routine", label: "设个例行", detail: "定时帮你做一件事", text: "帮我设一个定时任务：", kind: .command),
     ]
 
     static let homeStarters: [String] = [
@@ -93,25 +131,74 @@ enum ComposerAutocomplete {
     static func slashQuery(in text: String) -> String? {
         guard text.hasPrefix("/") else { return nil }
         let rest = text.dropFirst()
-        guard rest.count <= 24, !rest.contains(where: \.isWhitespace) else { return nil }
+        guard rest.count <= 32, !rest.contains(where: \.isWhitespace) else { return nil }
         return String(rest)
     }
 
-    static func matchingSlashItems(query: String, learnedSkills: [JSONValue] = []) -> [SlashItem] {
+    /// Expands `{{input}}` placeholder inside a prompt snippet template.
+    static func expandTemplate(_ template: String, input: String = "") -> String {
+        let trimmedInput = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if template.contains("{{input}}") {
+            return template.replacingOccurrences(of: "{{input}}", with: trimmedInput)
+        }
+        guard !trimmedInput.isEmpty else { return template }
+        let separator = template.hasSuffix("\n") || template.hasSuffix(" ") ? "" : "\n"
+        return template + separator + trimmedInput
+    }
+
+    /// Resolves the composer text inserted when tapping a slash suggestion item.
+    static func applySlashItem(_ item: SlashItem, currentInput: String = "") -> String {
+        guard item.kind == .prompt else { return item.text }
+        return expandTemplate(item.text, input: currentInput)
+    }
+
+    static func matchingSlashItems(
+        query: String,
+        learnedSkills: [JSONValue] = [],
+        snippets: [PromptSnippetItem] = [],
+        isHelperChat: Bool = false
+    ) -> [SlashItem] {
+        let sortedSnippets = snippets.sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned && !rhs.pinned }
+            return lhs.updatedAtMs > rhs.updatedAtMs
+        }
+        let snippetItems: [SlashItem] = sortedSnippets.map { snippet in
+            let preview = snippet.body
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = preview.isEmpty ? "自定义快捷提示词" : preview
+            return SlashItem(
+                id: "snippet:" + snippet.id,
+                key: snippet.command,
+                label: snippet.title,
+                detail: detail,
+                text: snippet.body,
+                kind: .prompt,
+                pinned: snippet.pinned,
+                category: snippet.category,
+                hasInputPlaceholder: snippet.hasInputPlaceholder
+            )
+        }
+        let pinnedSnippets = snippetItems.filter(\.pinned)
+        let unpinnedSnippets = snippetItems.filter { !$0.pinned }
+        let availablePresets = isHelperChat
+            ? presets.filter { !mainOnlyCommands.contains($0.key) }
+            : presets
         let skillItems: [SlashItem] = learnedSkills.compactMap { skill in
             guard let name = skill["name"].nonemptyString else { return nil }
             let cleanLabel = name.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
             let detail = skill["description"].nonemptyString ?? "已学会的技能"
-            return SlashItem(id: "skill:" + name, key: name, label: cleanLabel, detail: detail, text: "用「\(name)」技能：", isSkill: true)
+            return SlashItem(id: "skill:" + name, key: name, label: cleanLabel, detail: detail, text: "用「\(name)」技能：", kind: .skill)
         }
-        let all = presets + skillItems
+        let all = pinnedSnippets + availablePresets + unpinnedSnippets + skillItems
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return Array(all.prefix(8)) }
+        guard !trimmed.isEmpty else { return Array(all.prefix(12)) }
         return Array(all.filter { item in
             item.key.localizedCaseInsensitiveContains(trimmed)
                 || item.label.localizedCaseInsensitiveContains(trimmed)
                 || item.detail.localizedCaseInsensitiveContains(trimmed)
-        }.prefix(8))
+                || (!item.category.isEmpty && item.category.localizedCaseInsensitiveContains(trimmed))
+        }.prefix(12))
     }
 
     static func mentionQuery(in text: String) -> String? {
@@ -138,6 +225,22 @@ enum ComposerAutocomplete {
     static func replacingMention(in text: String, with helperName: String) -> String {
         guard mentionQuery(in: text) != nil, let atIndex = text.lastIndex(of: "@") else { return text }
         return String(text[..<atIndex]) + "@\(helperName) "
+    }
+
+    /// Inserts or completes an `@helperName ` mention from a quick-mention capsule button.
+    static func insertingMention(in text: String, helperName: String) -> String {
+        let clean = helperName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return text }
+        if mentionQuery(in: text) != nil {
+            return replacingMention(in: text, with: clean)
+        }
+        if text.isEmpty {
+            return "@\(clean) "
+        }
+        if text.last?.isWhitespace == true {
+            return text + "@\(clean) "
+        }
+        return text + " @\(clean) "
     }
 }
 
