@@ -17,6 +17,7 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.buttons["动态"].waitForExistence(timeout: 40), "the tab bar never appeared")
         pause(4)
         snap("01-chat")
+        XCTAssertTrue(app.buttons["打开PDF「Weekend Hike」"].waitForExistence(timeout: 8), "the PDF card never appeared")
         // A file it sent opens whole (Quick Look), from its card's first page.
         if tap(app.buttons["打开PDF「Weekend Hike」"]) {
             pause(2.5)
@@ -62,6 +63,21 @@ final class ScreenshotTests: XCTestCase {
             closeMenu()
         }
 
+        if tap(app.buttons["打开菜单"]) {
+            pause(1.5)
+            let bookmarksBtn = app.buttons["我的收藏夹"]
+            XCTAssertTrue(bookmarksBtn.waitForExistence(timeout: 8), "我的收藏夹入口未出现")
+            if tap(bookmarksBtn) {
+                pause(2)
+                XCTAssertTrue(app.navigationBars["我的收藏夹"].waitForExistence(timeout: 8), "我的收藏夹页面未打开")
+                snap("05-bookmarks")
+                if !tap(app.buttons["关闭"].firstMatch) { dismissSheet() }
+                pause(1)
+            } else {
+                closeMenu()
+            }
+        }
+
         // A link in a post opens the app's own web page (× closes it), not Safari.
         if tap(app.buttons["动态"]) {
             pause(3)
@@ -78,7 +94,20 @@ final class ScreenshotTests: XCTestCase {
             if tap(app.buttons[tab]) {
                 pause(3)
                 snap(name)
-                if tab == "帮手" { walkHelpers() }
+                if tab == "点子" {
+                    let goalBtn = button(containing: "定为目标")
+                    XCTAssertTrue(goalBtn.waitForExistence(timeout: 8), "点子页「定为目标」按钮未出现")
+                    XCTAssertLessThanOrEqual(goalBtn.frame.maxX, app.frame.maxX + 1, "点子页「定为目标」按钮被右侧截断")
+                } else if tab == "帮手" {
+                    walkHelpers()
+                } else if tab == "资源库" {
+                    let knowledgeTab = app.buttons["知识库"]
+                    if tap(knowledgeTab) {
+                        pause(2)
+                        XCTAssertTrue(app.textFields["搜索知识库"].waitForExistence(timeout: 8), "知识库搜索栏未出现")
+                        snap("10b-knowledge")
+                    }
+                }
             }
         }
         tap(app.buttons["主要聊天"])
@@ -99,12 +128,20 @@ final class ScreenshotTests: XCTestCase {
 
         if openSettings() {
             for (name, row) in [("13-models", "模型"), ("14-usage", "用量"),
-                                ("15-skills", "技能"), ("16-services", "已连接的服务"), ("17-permissions", "权限"),
-                                ("18-vault", "安全凭证"), ("19-devices", "设备")] {
+                                ("15-skills", "技能"), ("15b-prompts", "常用提示词"),
+                                ("16-services", "已连接的服务"), ("17-permissions", "权限"),
+                                ("18-vault", "安全凭证"), ("19-devices", "设备"),
+                                ("19b-backup", "档案备份与恢复")] {
                 let link = button(beginningWith: row)
-                if !link.exists { app.swipeUp() }
+                scrollToReveal(link)
+                if row == "常用提示词" || row == "档案备份与恢复" {
+                    XCTAssertTrue(link.waitForExistence(timeout: 8), "设置入口「\(row)」未出现")
+                }
                 if tap(link) {
                     pause(2.5)
+                    if row == "常用提示词" || row == "档案备份与恢复" {
+                        XCTAssertTrue(app.navigationBars[row].waitForExistence(timeout: 8), "设置子页面「\(row)」未打开")
+                    }
                     snap(name)
                     if row == "模型" { walkModels() }
                     app.swipeUp()  // the rest of a long page
@@ -119,11 +156,21 @@ final class ScreenshotTests: XCTestCase {
         if tap(app.buttons["打开菜单"]), tap(app.buttons["新开旁聊"]) {
             pause(3)
             snap("20-side-chat-new")
+            XCTAssertFalse(app.staticTexts["这台设备没有可用的相机。"].exists, "相机错误条不应在切换新旁聊后继续残留")
         }
 
-        if tap(app.buttons["主要聊天"]) {
+        let mainChatBtn = app.buttons["主要聊天"]
+        XCTAssertTrue(mainChatBtn.waitForExistence(timeout: 8), "底部「主要聊天」按钮未出现")
+        if tap(mainChatBtn) {
+            pause(2.5)
             let field = app.textViews["消息内容"].exists ? app.textViews["消息内容"] : app.textFields["消息内容"]
+            XCTAssertTrue(field.waitForExistence(timeout: 8), "切回主要聊天后消息输入框未就绪")
             if tap(field) {
+                field.typeText("/")
+                pause(1.5)
+                XCTAssertTrue(button(containing: "润色精修").waitForExistence(timeout: 8), "输入 / 后快捷提示词菜单未弹出")
+                snap("21-composer-slash")
+                field.typeText(XCUIKeyboardKey.delete.rawValue)
                 field.typeText("你好")
                 pause(1)
                 snap("21-composer-typing")
@@ -266,6 +313,15 @@ final class ScreenshotTests: XCTestCase {
     private func closeMenu() {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         pause(1)
+    }
+
+    private func scrollToReveal(_ element: XCUIElement) {
+        var attempts = 0
+        while (!element.exists || element.frame.isEmpty || element.frame.maxY > app.frame.maxY - 40) && attempts < 3 {
+            app.swipeUp()
+            pause(0.5)
+            attempts += 1
+        }
     }
 
     private func back() {

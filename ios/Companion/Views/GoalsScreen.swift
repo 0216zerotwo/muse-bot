@@ -22,21 +22,35 @@ private struct TriggerTestFeedback: Equatable {
 
 @MainActor
 struct GoalsScreen: View {
+    private enum GoalsSheet: Identifiable {
+        case goal(TabRecord)
+        case job(TabRecord)
+        case creating
+        case proactive
+        case area(GoalArea)
+
+        var id: String {
+            switch self {
+            case .goal(let record): return "goal-\(record.id)"
+            case .job(let record): return "job-\(record.id)"
+            case .creating: return "creating"
+            case .proactive: return "proactive"
+            case .area(let choice): return "area-\(choice.id)"
+            }
+        }
+    }
+
     @EnvironmentObject private var store: CompanionStore
     @StateObject private var goals = TabResource()
     @StateObject private var routines = TabResource()
     @StateObject private var jobs = TabResource()
     @StateObject private var triggers = TabResource()
-    @State private var selected: TabRecord?
-    @State private var selectedJob: TabRecord?
+    @State private var activeSheet: GoalsSheet?
     @State private var deletingJob: TabRecord?
     @State private var deletingTrigger: TabRecord?
     @State private var copiedTriggerID: String?
     @State private var testingTriggerID: String?
     @State private var triggerTestResults: [String: TriggerTestFeedback] = [:]
-    @State private var creating = false
-    @State private var proactive = false
-    @State private var area: GoalArea?
     var onChat: () -> Void = {}
     var onLibrary: () -> Void = {}
     private var records: [TabRecord] { TabRecords.items(goals.payload, key: "goals") }
@@ -71,7 +85,7 @@ struct GoalsScreen: View {
 
     @ViewBuilder
     private var goalsSection: some View {
-        ScreenHeading(title: "目标", action: { creating = true })
+        ScreenHeading(title: "目标", action: { activeSheet = .creating })
         if let error = goals.error { ResourceErrorView(message: error, retry: { Task { await load() } }) }
         if goals.busy { ProgressView("正在读取…").frame(maxWidth: .infinity) }
         ForEach(Array(store.pendingApprovals.filter { $0["action"].stringValue == "goal_plan" }.enumerated()), id: \.offset) { _, approval in
@@ -92,7 +106,7 @@ struct GoalsScreen: View {
     @ViewBuilder
     private var routinesSection: some View {
         Text("例行").font(.headline).padding(.horizontal, 20).padding(.top, 16)
-        Button { proactive = true } label: {
+        Button { activeSheet = .proactive } label: {
             HStack(spacing: 13) {
                 Image(systemName: "bell.badge").font(.title2).foregroundStyle(CompanionPalette.primary)
                 VStack(alignment: .leading, spacing: 4) { Text("早报与主动关心").font(.system(size: 16, weight: .semibold)); Text(routineSummary).font(.system(size: 13)).foregroundStyle(.secondary) }
@@ -123,7 +137,7 @@ struct GoalsScreen: View {
         Divider().padding(.top, 6)
         Text("定个新目标").font(.system(size: 18, weight: .semibold)).padding(.horizontal, 20)
         ForEach(GoalArea.all.filter { $0.id != "other" }) { choice in
-            Button { area = choice } label: {
+            Button { activeSheet = .area(choice) } label: {
                 HStack(spacing: 16) { Image(systemName: choice.icon).font(.system(size: 22)).frame(width: 26); Text(choice.name).font(.system(size: 16)); Spacer(); Image(systemName: "plus").foregroundStyle(.secondary) }.frame(minHeight: 44).padding(.horizontal, 20)
             }.buttonStyle(.plain)
         }
@@ -131,31 +145,46 @@ struct GoalsScreen: View {
 
     private func applyGoalsSheets<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(item: $selected) { goal in GoalDetailScreen(resource: goals, record: goal, onSend: send, onLibrary: { selected = nil; onLibrary() }) }
-            .sheet(item: $selectedJob) { job in
-                JobSheet(
-                    job: job.value,
-                    changed: { updated in jobs.payload = .object(["jobs": .array(updated)]) },
-                    editInChat: {
-                        let name = job["name"].stringValue
-                        selectedJob = nil
-                        store.composeDraft("修改定时任务「\(name)」：")
-                        onChat()
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $activeSheet) { sheet in
+                        goalsSheetContent(sheet)
                     }
-                )
-                .environmentObject(store)
             }
-            .sheet(isPresented: $creating) { NewGoalScreen(resource: goals, onSend: send) }
-            .sheet(isPresented: $proactive) { RoutineScreen(resource: routines) }
-            .sheet(item: $area) { choice in
-                NavigationStack {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text("定一个\(choice.name)目标").font(.title2.bold())
-                        Text("先在聊天里说清楚想要什么，定好后进度在这里看。").foregroundStyle(.secondary)
-                        Button("开始") { area = nil; send("我想定一个\(choice.name)方面的目标。一次问我一个简短的问题（具体想达成什么、为什么、什么时候之前、多久问我一次进展），问清楚后用目标工具建好，拆成具体的步骤。") }.buttonStyle(.borderedProminent).frame(minHeight: 44)
-                    }.padding(24).toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { area = nil } } }
-                }.presentationDetents([.medium])
-            }
+    }
+
+    @ViewBuilder
+    private func goalsSheetContent(_ sheet: GoalsSheet) -> some View {
+        switch sheet {
+        case .goal(let goal):
+            GoalDetailScreen(resource: goals, record: goal, onSend: send, onLibrary: { activeSheet = nil; onLibrary() })
+        case .job(let job):
+            JobSheet(
+                job: job.value,
+                changed: { updated in jobs.payload = .object(["jobs": .array(updated)]) },
+                editInChat: {
+                    let name = job["name"].stringValue
+                    activeSheet = nil
+                    store.composeDraft("修改定时任务「\(name)」：")
+                    onChat()
+                }
+            )
+            .environmentObject(store)
+        case .creating:
+            NewGoalScreen(resource: goals, onSend: send)
+        case .proactive:
+            RoutineScreen(resource: routines)
+        case .area(let choice):
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("定一个\(choice.name)目标").font(.title2.bold())
+                    Text("先在聊天里说清楚想要什么，定好后进度在这里看。").foregroundStyle(.secondary)
+                    Button("开始") { activeSheet = nil; send("我想定一个\(choice.name)方面的目标。一次问我一个简短的问题（具体想达成什么、为什么、什么时候之前、多久问我一次进展），问清楚后用目标工具建好，拆成具体的步骤。") }.buttonStyle(.borderedProminent).frame(minHeight: 44)
+                }.padding(24).toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
+            }.presentationDetents([.medium])
+        }
     }
 
     private func applyGoalsConfirmations<Content: View>(_ content: Content) -> some View {
@@ -218,7 +247,7 @@ struct GoalsScreen: View {
             Button { Task { await changeGoal(goal, changes: ["done": .bool(!isDone)]) } } label: {
                 Image(systemName: isDone ? "checkmark.square.fill" : "square").font(.title2).frame(width: 44, height: 44)
             }.accessibilityLabel(isDone ? "标为未完成" : "标为完成")
-            Button { selected = goal; Haptics.selection() } label: {
+            Button { activeSheet = .goal(goal); Haptics.selection() } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(goal.title)
@@ -280,7 +309,7 @@ struct GoalsScreen: View {
         let lastStatus = job["runs"].array.first?["status"].stringValue
         return HStack(spacing: 10) {
             Button {
-                selectedJob = job
+                activeSheet = .job(job)
                 Haptics.selection()
             } label: {
                 HStack(spacing: 10) {
@@ -326,7 +355,7 @@ struct GoalsScreen: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 4)
         .contextMenu {
-            Button("查看历史运行报告", systemImage: "doc.text.magnifyingglass") { selectedJob = job }
+            Button("查看历史运行报告", systemImage: "doc.text.magnifyingglass") { activeSheet = .job(job) }
             Button("现在运行", systemImage: "play") { Task { await jobs.change("automation.run", payload: ["id": .string(job.id)], store: store) } }
             Button("删除", systemImage: "trash", role: .destructive) { deletingJob = job }
         }

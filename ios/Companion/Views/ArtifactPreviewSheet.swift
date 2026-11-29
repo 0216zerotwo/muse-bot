@@ -253,26 +253,36 @@ struct ArtifactPreviewSheet: View {
 
     private func applyArtifactSheets<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(item: $sharedFile, onDismiss: { sharedFile = nil; cleanupShare() }) { file in
-                ShareSheet(items: [file.url])
-            }
-            .sheet(isPresented: $showingVersions) {
-                if let creationID = savedCreationID, !creationID.isEmpty {
-                    CreationVersionsSheet(
-                        creationID: creationID,
-                        title: item.title,
-                        isSVG: item.isSVG,
-                        isHTML: item.isHTML,
-                        isMarkdown: item.isMarkdown
-                    ) { restoredContent in
-                        debounceTask?.cancel()
-                        baselineCode = restoredContent
-                        editedCode = restoredContent
-                        renderedCode = restoredContent
-                        onContentUpdated?(restoredContent)
-                        showToast("已恢复至历史版本")
-                    }
-                    .environmentObject(store)
+            .background {
+                ZStack {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .sheet(item: $sharedFile, onDismiss: { sharedFile = nil; cleanupShare() }) { file in
+                            ShareSheet(items: [file.url])
+                        }
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .sheet(isPresented: $showingVersions) {
+                            if let creationID = savedCreationID, !creationID.isEmpty {
+                                CreationVersionsSheet(
+                                    creationID: creationID,
+                                    title: item.title,
+                                    isSVG: item.isSVG,
+                                    isHTML: item.isHTML,
+                                    isMarkdown: item.isMarkdown
+                                ) { restoredContent in
+                                    debounceTask?.cancel()
+                                    baselineCode = restoredContent
+                                    editedCode = restoredContent
+                                    renderedCode = restoredContent
+                                    onContentUpdated?(restoredContent)
+                                    showToast("已恢复至历史版本")
+                                }
+                                .environmentObject(store)
+                            }
+                        }
                 }
             }
     }

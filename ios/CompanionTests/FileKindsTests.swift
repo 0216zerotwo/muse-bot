@@ -1,3 +1,5 @@
+import PDFKit
+import UIKit
 import XCTest
 @testable import Companion
 
@@ -103,5 +105,20 @@ final class FileKindsTests: XCTestCase {
         XCTAssertFalse(refreshAndBase.localizedCaseInsensitiveContains("http-equiv=&quot;refresh&quot;"))
         XCTAssertFalse(refreshAndBase.localizedCaseInsensitiveContains("&lt;base"))
         XCTAssertTrue(refreshAndBase.contains("Content-Security-Policy"))
+    }
+
+    func testPDFRenderingCountsPagesAndDrawsFirstPage() throws {
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 200, height: 280))
+        let pdfData = renderer.pdfData { context in
+            context.beginPage()
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 20, y: 20, width: 160, height: 40))
+        }
+        XCTAssertNotNil(PDFDocument(data: pdfData))
+        let rendered = FilePages.pdf(pdfData, scale: 2, draw: true)
+        XCTAssertEqual(rendered.pages, 1)
+        let image = try XCTUnwrap(rendered.picture)
+        XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertGreaterThan(image.size.height, 0)
     }
 }

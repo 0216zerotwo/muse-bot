@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
-import PDFKit
+import CoreGraphics
 import QuickLookThumbnailing
 @preconcurrency import WebKit
 import MarkdownUI
@@ -36,15 +36,49 @@ enum FilePages {
     /// As wide as a card gets (points).
     static let width: CGFloat = 400
 
-    /// A PDF's page count, and its first page (when `draw`).
+    /// A PDF's page count, and its first page (when `draw`) rendered off-main-thread with CoreGraphics.
     static func pdf(_ data: Data, scale: CGFloat, draw: Bool) -> Made {
-        guard let document = PDFDocument(data: data) else { return Made(picture: nil) }
-        guard draw, let page = document.page(at: 0) else { return Made(picture: nil, pages: document.pageCount) }
-        let bounds = page.bounds(for: .mediaBox)
-        let turned = page.rotation % 180 != 0
-        let ratio = (turned ? bounds.width : bounds.height) / max(turned ? bounds.height : bounds.width, 1)
-        let picture = page.thumbnail(of: CGSize(width: width * scale, height: width * scale * ratio), for: .mediaBox)
-        return Made(picture: picture, pages: document.pageCount)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let document = CGPDFDocument(provider) else { return Made(picture: nil) }
+        let pageCount = document.numberOfPages
+        guard pageCount > 0 else { return Made(picture: nil, pages: 0) }
+        guard draw, let page = document.page(at: 1) else { return Made(picture: nil, pages: pageCount) }
+        let mediaBox = page.getBoxRect(.mediaBox)
+        let box = mediaBox.isEmpty ? page.getBoxRect(.cropBox) : mediaBox
+        guard !box.isEmpty else { return Made(picture: nil, pages: pageCount) }
+        let rotation = ((Int(page.rotationAngle) % 360) + 360) % 360
+        let turned = rotation == 90 || rotation == 270
+        let pageWidth = max(turned ? box.height : box.width, 1)
+        let pageHeight = max(turned ? box.width : box.height, 1)
+        let clampedScale = max(1, min(scale.isFinite ? scale : 2, 3))
+        let pixelWidth = max(1, Int((width * clampedScale).rounded()))
+        let pixelHeight = max(1, Int((width * clampedScale * (pageHeight / pageWidth)).rounded()))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return Made(picture: nil, pages: pageCount)
+        }
+        let targetRect = CGRect(x: 0, y: 0, width: CGFloat(pixelWidth), height: CGFloat(pixelHeight))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(targetRect)
+        context.saveGState()
+        context.concatenate(page.getDrawingTransform(.mediaBox, rect: targetRect, rotate: 0, preserveAspectRatio: true))
+        context.drawPDFPage(page)
+        context.restoreGState()
+        guard let cgImage = context.makeImage() else { return Made(picture: nil, pages: pageCount) }
+        return Made(picture: UIImage(cgImage: cgImage, scale: clampedScale, orientation: .up), pages: pageCount)
+    }
+
+    private struct QuickLookCancelBox: @unchecked Sendable {
+        let generator: QLThumbnailGenerator
+        let request: QLThumbnailGenerator.Request
     }
 
     /// Word, Excel, PowerPoint, Pages, Numbers, Keynote, RTF: the first page as Quick Look draws it.
@@ -57,7 +91,12 @@ enum FilePages {
         } catch { return Made(picture: nil) }
         defer { try? FileManager.default.removeItem(at: file) }
         let request = QLThumbnailGenerator.Request(fileAt: file, size: CGSize(width: width, height: width * 1.4), scale: scale, representationTypes: .thumbnail)
-        let made = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
+        let box = QuickLookCancelBox(generator: QLThumbnailGenerator.shared, request: request)
+        let made = try? await withTaskCancellationHandler {
+            try await box.generator.generateBestRepresentation(for: box.request)
+        } onCancel: {
+            box.generator.cancel(box.request)
+        }
         return Made(picture: made?.uiImage)
     }
 }
@@ -130,25 +169,34 @@ struct FileCard: View {
         .modifier(FileCardFill())
         .task(id: item.url) { await load() }
         .onDisappear { if sharing == nil { cleanupSharedFile() } }
-        .sheet(item: $sharing, onDismiss: { sharing = nil; cleanupSharedFile() }) { ShareSheet(items: [$0.url]) }
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(item: $sharing, onDismiss: { sharing = nil; cleanupSharedFile() }) { ShareSheet(items: [$0.url]) }
+        }
         .alert("文件", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("好", role: .cancel) { problem = nil }
         } message: { Text(problem ?? "") }
     }
 
     private func load() async {
-        let kind = self.kind, name = self.name, scale = displayScale
-        guard kind.isText || kind.isPage, let remote else { loaded = true; return }
+        let kind = self.kind, name = self.name, scale = displayScale, currentURL = item.url
+        let remoteURL = self.remote, cachedPictureFile = self.pictureFile
         if look == nil { loaded = false }  // back on screen after a cut-short look: the page's place again
+        defer { loaded = true }
+        guard kind.isText || kind.isPage, let remote = remoteURL else { return }
         if kind.isPage, look == nil {
-            if let kept = FilePreviewMemory.pictures.object(forKey: item.url as NSString) { look = .picture(kept) }
-            else if let kept = await LocalStore.picture(pictureFile, scale: scale) {
-                FilePreviewMemory.keep(kept, key: item.url)
+            if let kept = FilePreviewMemory.pictures.object(forKey: currentURL as NSString) { look = .picture(kept) }
+            else if let kept = await LocalStore.picture(cachedPictureFile, scale: scale) {
+                FilePreviewMemory.keep(kept, key: currentURL)
                 look = .picture(kept)
             }
         }
         // Kept on this iPhone after the first time (opening and sharing use the same copy).
-        guard let data = await LocalStore.download(remote, kind: "files"), !Task.isCancelled else { loaded = true; return }
+        guard let data = await Self.withTimeout(seconds: 4, operation: {
+            await LocalStore.download(remote, kind: "files")
+        }), !Task.isCancelled else { return }
         bytes = data.count
         let drawn = look != nil
         switch kind {
@@ -160,16 +208,38 @@ struct FileCard: View {
             let rows = await Task.detached(priority: .userInitiated) { FileKinds.rows(FileKinds.text(data, limit: 4_000), separator: separator) }.value
             look = rows.isEmpty ? nil : .table(rows)
         case .pdf:
-            let made = await Task.detached(priority: .userInitiated) { FilePages.pdf(data, scale: scale, draw: !drawn) }.value
-            pages = made.pages > 0 ? made.pages : nil
-            if let picture = made.picture { keep(picture) }
+            if let made = await Self.withTimeout(seconds: 4, operation: {
+                await Task.detached(priority: .userInitiated) { FilePages.pdf(data, scale: scale, draw: !drawn) }.value
+            }) {
+                pages = made.pages > 0 ? made.pages : nil
+                if let picture = made.picture { keep(picture) }
+            }
         case .web, .svg:
             if !drawn { look = .web(await Task.detached(priority: .userInitiated) { FileKinds.text(data, limit: 400_000) }.value) }
         case .word, .sheet, .slides:
-            if !drawn, let picture = await FilePages.quickLook(data, name: name, scale: scale).picture { keep(picture) }
+            if !drawn, let made = await Self.withTimeout(seconds: 4, operation: {
+                await FilePages.quickLook(data, name: name, scale: scale)
+            }), let picture = made.picture {
+                keep(picture)
+            }
         default: break
         }
-        loaded = true
+    }
+
+    nonisolated private static func withTimeout<T: Sendable>(
+        seconds: Double,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func keep(_ picture: UIImage) {
@@ -400,6 +470,8 @@ struct FileWebPage: UIViewRepresentable {
     }
     func updateUIView(_ uiView: WKWebView, context: Context) { context.coordinator.parent = self; context.coordinator.load() }
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.pictureTask?.cancel()
+        coordinator.pictureTask = nil
         uiView.stopLoading(); uiView.navigationDelegate = nil
         coordinator.webView = nil
     }

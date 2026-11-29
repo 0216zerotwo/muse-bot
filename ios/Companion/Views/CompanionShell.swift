@@ -84,8 +84,13 @@ struct CompanionRootView: View {
 
     private func applyRootSheets<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(item: $activeSheet, onDismiss: handleRootSheetDismiss) { sheet in
-                rootSheetContent(sheet)
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $activeSheet, onDismiss: handleRootSheetDismiss) { sheet in
+                        rootSheetContent(sheet)
+                    }
             }
     }
 

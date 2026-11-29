@@ -50,13 +50,13 @@ struct AvatarView: View {
                 MochiFace(variant: String(look.dropFirst(6)))
                     .frame(width: size, height: size)
             } else if !player.frames.isEmpty {
-                // A still (one frame) needs no clock ticking ~16 times a second.
-                TimelineView(.animation(minimumInterval: 0.06, paused: reducedMotion || scenePhase != .active || player.frames.count < 2)) { context in
-                    Image(uiImage: player.frame(at: context.date, reducedMotion: reducedMotion))
-                        .resizable()
-                        .interpolation(player.isSprite ? .none : .high)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: size, height: size * 208 / 192)
+                // Pause cleanly to frame 0 without keeping an active display-link timeline ticking.
+                if reducedMotion || scenePhase != .active || player.frames.count < 2 {
+                    avatarImage(player.frame(at: Date(), reducedMotion: true))
+                } else {
+                    TimelineView(.periodic(from: .now, by: 0.14)) { context in
+                        avatarImage(player.frame(at: context.date, reducedMotion: false))
+                    }
                 }
             } else if let look = lookValue,
                       !look.contains(":"), !isBuiltIn, look != "none" {
@@ -102,6 +102,14 @@ struct AvatarView: View {
                 player.clear()
             }
         }
+    }
+
+    private func avatarImage(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .interpolation(player.isSprite ? .none : .high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size * 208 / 192)
     }
 
     private func publishAccent(_ color: UIColor) {

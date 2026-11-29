@@ -199,12 +199,22 @@ struct ComputerView: View {
             guard !steps.isEmpty else { return }
             if fullScreen { pendingReview = true; fullScreen = false } else { reviewing = true }
         }
-        .fullScreenCover(isPresented: $fullScreen, onDismiss: {
-            if pendingReview { pendingReview = false; reviewing = true }
-        }) {
-            BrowserScreen(stream: stream) { fullScreen = false }
+        .background {
+            ZStack {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .fullScreenCover(isPresented: $fullScreen, onDismiss: {
+                        if pendingReview { pendingReview = false; reviewing = true }
+                    }) {
+                        BrowserScreen(stream: stream) { fullScreen = false }
+                    }
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(isPresented: $reviewing) { teachingReview }
+            }
         }
-        .sheet(isPresented: $reviewing) { teachingReview }
     }
 
     /// "1 个浏览器任务" with ＋, and the task: its page small, what state it is in, the site.

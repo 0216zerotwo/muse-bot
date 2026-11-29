@@ -53,12 +53,23 @@ enum LocalStore {
         try? FileManager.default.removeItem(at: url)
     }
 
+    private static let mediaSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 15
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        return URLSession(configuration: configuration)
+    }()
+
     /// A server file (picture, clip) from this iPhone when kept, otherwise downloaded and kept. Signed
     /// links name one file for good (a changed picture gets a new link), so the link is the key.
     static func download(_ url: URL, kind: String = "media") async -> Data? {
         let file = Self.url(kind, server: url.absoluteString, name: url.absoluteString)
         if let kept = await Task.detached(priority: .userInitiated, operation: { LocalStore.read(file) }).value { return kept }
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await mediaSession.data(for: request),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false else { return nil }
         Task.detached(priority: .utility) { LocalStore.write(data, to: file) }
         return data

@@ -50,75 +50,74 @@ struct IdeasScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await runInMainChat(prompt) }
-                    } label: {
-                        Text("去做")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(CompanionPalette.primaryText)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(CompanionPalette.primary, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(resource.busy || !store.connected)
+            FlowHStack(spacing: 8, lineSpacing: 8) {
+                Button {
+                    Task { await runInMainChat(prompt) }
+                } label: {
+                    Text("去做")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(CompanionPalette.primaryText)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(CompanionPalette.primary, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(resource.busy || !store.connected)
 
-                    Button {
-                        Task { await fillComposerDraft(prompt) }
-                    } label: {
-                        Label("填入微调", systemImage: "square.and.pencil")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
-                            .background(CompanionPalette.elevated, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(resource.busy)
-
-                    Button {
-                        Task { await runInSideChat(idea: idea, prompt: prompt) }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isStartingSide {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                            }
-                            Text(isStartingSide ? "开启中…" : "新开旁聊去做")
-                        }
+                Button {
+                    Task { await fillComposerDraft(prompt) }
+                } label: {
+                    Label("填入微调", systemImage: "square.and.pencil")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 36)
                         .background(CompanionPalette.elevated, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(resource.busy || isStartingSide || !store.connected)
-
-                    Button {
-                        Task { await createGoal(from: idea) }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isAddingGoal {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: isGoalAdded ? "checkmark.circle.fill" : "target")
-                            }
-                            Text(isGoalAdded ? "已定为目标" : "定为目标")
-                        }
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(isGoalAdded ? Color.green : Color.primary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
-                        .background(CompanionPalette.elevated, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(resource.busy || isAddingGoal || isGoalAdded || !store.connected)
                 }
+                .buttonStyle(.plain)
+                .disabled(resource.busy)
+
+                Button {
+                    Task { await runInSideChat(idea: idea, prompt: prompt) }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isStartingSide {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                        }
+                        Text(isStartingSide ? "开启中…" : "新开旁聊去做")
+                    }
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(CompanionPalette.elevated, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(resource.busy || isStartingSide || !store.connected)
+
+                Button {
+                    Task { await createGoal(from: idea) }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isAddingGoal {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: isGoalAdded ? "checkmark.circle.fill" : "target")
+                        }
+                        Text(isGoalAdded ? "已定为目标" : "定为目标")
+                    }
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(isGoalAdded ? Color.green : Color.primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(CompanionPalette.elevated, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(resource.busy || isAddingGoal || isGoalAdded || !store.connected)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)

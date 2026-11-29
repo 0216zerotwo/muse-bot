@@ -17,6 +17,35 @@ struct IdentityView: View {
         let value: JSONValue
     }
 
+    struct ShareBox: Identifiable {
+        let id = UUID()
+        let items: [Any]
+    }
+
+    private enum IdentitySheet: Identifiable {
+        case task(ActivityTask)
+        case record(Record)
+        case grant(Record)
+        case job(Record)
+        case document(CompanionDocumentSheet.Kind)
+        case rename
+        case looks
+        case share(ShareBox)
+
+        var id: String {
+            switch self {
+            case .task(let task): return "task-\(task.id)"
+            case .record(let record): return "record-\(record.id)"
+            case .grant(let grant): return "grant-\(grant.id)"
+            case .job(let job): return "job-\(job.id)"
+            case .document(let kind): return "doc-\(kind)"
+            case .rename: return "rename"
+            case .looks: return "looks"
+            case .share(let box): return "share-\(box.id.uuidString)"
+            }
+        }
+    }
+
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
     @State private var pane: Pane = .activity
@@ -30,14 +59,8 @@ struct IdentityView: View {
     @State private var pinningMemoryID: String?
     @State private var loaded = false
     @State private var error: String?
-    @State private var openTask: ActivityTask?
-    @State private var openRecord: Record?
-    @State private var openGrant: Record?
-    @State private var openJob: Record?
-    @State private var openDocument: CompanionDocumentSheet.Kind?
-    @State private var renaming = false
-    @State private var choosingLook = false
-    @State private var shareItems: [Any]?
+    @State private var activeSheet: IdentitySheet?
+    @State private var reloadMemoryOnSheetDismiss = false
 
     var body: some View {
         ScrollView {
@@ -64,29 +87,48 @@ struct IdentityView: View {
             pane = store.pendingApprovals.isEmpty ? .activity : .approvals
             await load()
         }
-        .sheet(item: $openTask) { task in TaskSheet(task: task) }
-        .sheet(item: $openRecord) { record in ApprovalSheet(approval: record.value) }
-        .sheet(item: $openGrant) { record in GrantSheet(grant: record.value) { grants = $0 } }
-        .sheet(item: $openJob) { record in
-            JobSheet(job: record.value, changed: { jobs = $0 }, editInChat: { editInChat(record.value) })
-        }
-        .sheet(item: $openDocument, onDismiss: {
-            Task { await loadMemoryEntries() }
-        }) { kind in
-            CompanionDocumentSheet(kind: kind) { date in if kind == .soul { soulDate = date } else { memoryDate = date } }
-        }
-        .sheet(isPresented: $renaming) { RenameSheet() }
-        .sheet(isPresented: $choosingLook) {
-            LookPicker {
-                // 描述一个新形象: to the main chat, where it draws one.
-                choosingLook = false
-                Task { await toMainChat("把虚拟形象改为") }
-            }
-        }
-        .sheet(isPresented: Binding(get: { shareItems != nil }, set: { if !$0 { shareItems = nil } })) {
-            ShareSheet(items: shareItems ?? []).presentationDetents([.medium, .large])
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(item: $activeSheet, onDismiss: {
+                    if reloadMemoryOnSheetDismiss {
+                        reloadMemoryOnSheetDismiss = false
+                        Task { await loadMemoryEntries() }
+                    }
+                }) { sheet in
+                    identitySheetContent(sheet)
+                }
         }
         .inAppLinks()
+    }
+
+    @ViewBuilder
+    private func identitySheetContent(_ sheet: IdentitySheet) -> some View {
+        switch sheet {
+        case .task(let task):
+            TaskSheet(task: task)
+        case .record(let record):
+            ApprovalSheet(approval: record.value)
+        case .grant(let record):
+            GrantSheet(grant: record.value) { grants = $0 }
+        case .job(let record):
+            JobSheet(job: record.value, changed: { jobs = $0 }, editInChat: { editInChat(record.value) })
+        case .document(let kind):
+            CompanionDocumentSheet(kind: kind) { date in
+                if kind == .soul { soulDate = date } else { memoryDate = date }
+            }
+        case .rename:
+            RenameSheet()
+        case .looks:
+            LookPicker {
+                // 描述一个新形象: to the main chat, where it draws one.
+                activeSheet = nil
+                Task { await toMainChat("把虚拟形象改为") }
+            }
+        case .share(let box):
+            ShareSheet(items: box.items).presentationDetents([.medium, .large])
+        }
     }
 
     // MARK: Header
@@ -100,8 +142,8 @@ struct IdentityView: View {
             }
             VStack(spacing: 4) {
                 Menu {
-                    Button("更换虚拟形象", systemImage: "person.crop.circle") { choosingLook = true }
-                    Button("编辑名称", systemImage: "pencil") { renaming = true }
+                    Button("更换虚拟形象", systemImage: "person.crop.circle") { activeSheet = .looks }
+                    Button("编辑名称", systemImage: "pencil") { activeSheet = .rename }
                 } label: {
                     AvatarView(value: store.companionState["avatar"].string, library: store.avatars,
                                animation: store.animation, size: 92, baseURL: store.baseURL)
@@ -190,7 +232,7 @@ struct IdentityView: View {
                 ForEach(Self.days(tasks), id: \.label) { day in
                     PaneHeading(text: day.label)
                     ForEach(day.tasks) { task in
-                        Button { openTask = task } label: { TaskRow(task: task) }.buttonStyle(.plain)
+                        Button { activeSheet = .task(task) } label: { TaskRow(task: task) }.buttonStyle(.plain)
                     }
                 }
             }
@@ -238,14 +280,14 @@ struct IdentityView: View {
             }
             ForEach(grants.map { Record(id: $0["key"].stringValue, value: $0) }) { record in
                 let grant = record.value
-                Button { openGrant = Record(id: grant["key"].stringValue, value: grant) } label: {
+                Button { activeSheet = .grant(Record(id: grant["key"].stringValue, value: grant)) } label: {
                     RecordRow(icon: "checkmark.seal", title: grant["label"].stringValue, detail: "",
                               status: (grant["scope"].stringValue == "24h" ? "24 小时内允许" : "始终允许") + " · " + SheetTime.monthDay(grant["created_at_ms"].doubleValue ?? 0))
                 }.buttonStyle(.plain)
             }
             ForEach(history.map { Record(id: $0["id"].stringValue, value: $0) }) { record in
                 let approval = record.value
-                Button { openRecord = Record(id: approval["id"].stringValue, value: approval) } label: {
+                Button { activeSheet = .record(Record(id: approval["id"].stringValue, value: approval)) } label: {
                     RecordRow(icon: ApprovalWords.icon(approval), title: ApprovalWords.title(approval), detail: ApprovalWords.subject(approval),
                               status: ApprovalWords.outcome(approval).label + " · "
                                 + SheetTime.monthDay(approval["decided_at_ms"].doubleValue ?? approval["created_at_ms"].doubleValue ?? 0))
@@ -282,7 +324,7 @@ struct IdentityView: View {
                     PaneHeading(text: name)
                     ForEach(members.map { Record(id: $0["id"].stringValue, value: $0) }) { record in
                         let job = record.value
-                        Button { openJob = Record(id: job["id"].stringValue, value: job) } label: { JobRow(job: job) }.buttonStyle(.plain)
+                        Button { activeSheet = .job(Record(id: job["id"].stringValue, value: job)) } label: { JobRow(job: job) }.buttonStyle(.plain)
                     }
                 }
             }
@@ -314,21 +356,30 @@ struct IdentityView: View {
     private var identityPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(store.companionName).font(.system(size: 20, weight: .semibold))
-            Button { renaming = true } label: {
+            Button { activeSheet = .rename } label: {
                 Label("编辑", systemImage: "pencil").font(.system(size: 15, weight: .medium))
                     .frame(maxWidth: .infinity, minHeight: 38).background(CompanionPalette.elevated, in: Capsule())
                     .foregroundStyle(.primary)
             }.buttonStyle(.plain).accessibilityLabel("编辑名称")
             HStack(spacing: 12) {
-                DocumentCard(kind: .soul, date: soulDate) { openDocument = .soul }
-                DocumentCard(kind: .memory, date: memoryDate) { openDocument = .memory }
+                DocumentCard(kind: .soul, date: soulDate) {
+                    reloadMemoryOnSheetDismiss = true
+                    activeSheet = .document(.soul)
+                }
+                DocumentCard(kind: .memory, date: memoryDate) {
+                    reloadMemoryOnSheetDismiss = true
+                    activeSheet = .document(.memory)
+                }
             }
             if !memorySections.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("记住的事").font(.system(size: 16, weight: .semibold))
                         Spacer()
-                        Button("管理全部") { openDocument = .memory }
+                        Button("管理全部") {
+                            reloadMemoryOnSheetDismiss = true
+                            activeSheet = .document(.memory)
+                        }
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(CompanionPalette.primary)
                     }
@@ -473,7 +524,7 @@ struct IdentityView: View {
 
     /// 在聊天中编辑: the main chat, with the request started.
     private func editInChat(_ job: JSONValue) {
-        openJob = nil
+        activeSheet = nil
         Task { await toMainChat("修改定时任务「\(job["name"].stringValue)」：") }
     }
 
@@ -492,7 +543,7 @@ struct IdentityView: View {
            let url = resolvedURL(path, baseURL: store.baseURL), let data = await LocalStore.download(url), let picture = UIImage(data: data) {
             items.insert(picture, at: 0)
         }
-        shareItems = items
+        activeSheet = .share(ShareBox(items: items))
     }
 }
 

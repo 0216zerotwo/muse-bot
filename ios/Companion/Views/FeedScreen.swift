@@ -94,8 +94,18 @@ struct FeedScreen: View {
                 await load()
             }
         }
-        .sheet(isPresented: $settings) { settingsSheet }
-        .sheet(item: $info) { post in infoSheet(post) }
+        .background {
+            ZStack {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(isPresented: $settings) { settingsSheet }
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $info) { post in infoSheet(post) }
+            }
+        }
     }
 
     private var feedBodyContent: some View {

@@ -188,3 +188,65 @@ extension SearchHighlight {
         return result
     }
 }
+
+/// Horizontal wrapping layout that moves overflowing pills onto subsequent lines.
+struct FlowHStack: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    private struct Row {
+        var items: [(subview: LayoutSubviews.Element, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = computeRows(maxWidth: proposal.width ?? .infinity, subviews: subviews)
+        let widest = rows.map(\.width).max() ?? 0
+        let totalHeight = rows.enumerated().reduce(CGFloat(0)) { partial, entry in
+            partial + entry.element.height + (entry.offset > 0 ? lineSpacing : 0)
+        }
+        let resolvedWidth = proposal.width.map { min(widest, $0) } ?? widest
+        return CGSize(width: resolvedWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.minX
+            for item in row.items {
+                item.subview.place(
+                    at: CGPoint(x: x, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: item.size.width, height: item.size.height)
+                )
+                x += item.size.width + spacing
+            }
+            y += row.height + lineSpacing
+        }
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        let limit = maxWidth.isFinite ? max(1, maxWidth) : CGFloat.infinity
+        var rows: [Row] = []
+        var current = Row()
+        for subview in subviews {
+            let unconstrained = subview.sizeThatFits(.unspecified)
+            let size = unconstrained.width > limit
+                ? subview.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+                : unconstrained
+            let nextWidth = current.items.isEmpty ? size.width : current.width + spacing + size.width
+            if !current.items.isEmpty && nextWidth > limit + 0.5 {
+                rows.append(current)
+                current = Row(items: [(subview, size)], width: size.width, height: size.height)
+            } else {
+                current.items.append((subview, size))
+                current.width = nextWidth
+                current.height = max(current.height, size.height)
+            }
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return rows
+    }
+}

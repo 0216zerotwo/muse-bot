@@ -24,22 +24,67 @@ struct ChatView: View {
     var chatID: String? = nil
     /// A helper's or a group's chat: shown chat-app style (faces beside messages).
     var messenger: MessengerStyle? = nil
+    private enum PhotoPickerMode {
+        case media
+        case videos
+
+        var filter: PHPickerFilter {
+            switch self {
+            case .media: return .any(of: [.images, .videos])
+            case .videos: return .videos
+            }
+        }
+    }
+
+    private enum ChatSheet: Identifiable {
+        case attach
+        case modelSetup
+        case task(ActivityTask)
+        case selecting(SelectableText)
+        case editing(ChatMessage)
+        case citation(CitationSheetContext)
+
+        var id: String {
+            switch self {
+            case .attach: return "attach"
+            case .modelSetup: return "modelSetup"
+            case .task(let task): return "task-\(task.id)"
+            case .selecting(let item): return "selecting-\(item.id.uuidString)"
+            case .editing(let message): return "editing-\(message.id)"
+            case .citation(let context): return "citation-\(context.id.uuidString)"
+            }
+        }
+    }
+
+    private enum ChatCover: Identifiable {
+        case camera
+        case media(MediaDestination)
+
+        var id: String {
+            switch self {
+            case .camera: return "camera"
+            case .media(let destination): return "media-\(destination.id.uuidString)"
+            }
+        }
+    }
+
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var text = ""
     @State private var quote: String?
     @State private var drafts: [DraftUpload] = []
-    @State private var photoPicker = false
-    @State private var videoPicker = false
-    @State private var camera = false
-    @State private var attach = false
+    @State private var photoPickerPresented = false
+    @State private var photoPickerMode: PhotoPickerMode = .media
+    @State private var activeSheet: ChatSheet?
+    @State private var activeCover: ChatCover?
+    @State private var refreshModelsOnSheetDismiss = false
     @State private var attachChoice: AttachSheet.Choice?
     @State private var filePicker = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var encoding = false
     @State private var composerError: String?
-    @State private var media: MediaDestination?
+    @State private var composerErrorTask: Task<Void, Never>?
     @State private var followingBottom = true
     @State private var positioned = false
     /// Prevents async media/file card expansion during initial open from clearing `followingBottom`.
@@ -54,24 +99,16 @@ struct ChatView: View {
     @State private var unreadTracker = ChatUnreadTracker()
     /// The steps under 正在… are shown (kept from one task to the next).
     @State private var stepsOpen = false
-    @State private var openTask: ActivityTask?
-    /// 选择文字: a message's text in a sheet where any part of it can be selected.
-    @State private var selecting: SelectableText?
-    /// 编辑并重发: user message being edited in a lightweight sheet.
-    @State private var editingMessage: ChatMessage?
-    /// 来源详情: citation drawer / knowledge snippet details sheet.
-    @State private var citationSheet: CitationSheetContext?
     /// Contextual follow-up prompt chips shown after the latest completed reply.
     @State private var followupSuggestions: [String] = []
     /// Search-jump target message ID briefly highlighted with a soft pulse.
     @State private var highlightedMessageID: String?
     @State private var highlightTask: Task<Void, Never>?
-    /// Learned skills refreshed whenever `/` autocomplete opens.
+    /// Learned skills and prompt snippets refreshed when `/` autocomplete opens.
     @State private var learnedSkills: [JSONValue] = []
     @State private var skillsLoadedOnce = false
+    @State private var snippetsLoadedOnce = false
     @State private var loadingSkills = false
-    /// Empty-chat model onboarding sheet when no chat model is configured yet.
-    @State private var modelSetup = false
     /// The words in the box came from voice input; the answer to them is read out (设置 can turn it off).
     @State private var dictated = false
     @State private var readReply = false
@@ -167,13 +204,13 @@ struct ChatView: View {
     }
 
     var body: some View {
-        applySheetsAndLifecycle(
-            applyMediaPickers(
-                ScrollViewReader { proxy in
-                    applyScrollObservers(threadScrollView(proxy: proxy), proxy: proxy)
-                }
-            )
+        applyLifecycleAndObservers(
+            ScrollViewReader { proxy in
+                applyScrollObservers(threadScrollView(proxy: proxy), proxy: proxy)
+            }
         )
+        .inAppLinks()
+        .background { presentationAnchors }
     }
 
     @ViewBuilder
@@ -305,9 +342,9 @@ struct ChatView: View {
                        chatID: targetChat,
                        chatKey: "\(store.serverAddress).\(targetChat)",
                        onQuote: { quote = quoteText(message); focused = true; Haptics.selection() },
-                       onMedia: { media = MediaDestination(item: $0, baseURL: store.baseURL) },
-                       onSelect: { selecting = SelectableText(text: $0) },
-                       onEdit: { editingMessage = message; Haptics.selection() },
+                       onMedia: { activeCover = .media(MediaDestination(item: $0, baseURL: store.baseURL)) },
+                       onSelect: { activeSheet = .selecting(SelectableText(text: $0)) },
+                       onEdit: { activeSheet = .editing(message); Haptics.selection() },
                        onFork: {
                            Haptics.selection()
                            Task { await store.forkChat(chatId: targetChat, turnId: message.turnId) }
@@ -317,7 +354,7 @@ struct ChatView: View {
                            Task { _ = await store.toggleBookmark(chatID: targetChat, message: message, speaker: speakerName) }
                        },
                        onOpenCitations: { sources, focusID in
-                           citationSheet = CitationSheetContext(sources: sources, focusedID: focusID)
+                           activeSheet = .citation(CitationSheetContext(sources: sources, focusedID: focusID))
                        })
                 .equatable()
             if !entry.remembered.isEmpty {
@@ -333,7 +370,8 @@ struct ChatView: View {
                     if let task = entry.task {
                         TaskChip(task: task) {
                             // The full task (what was asked, the answer) only when it is opened.
-                            openTask = ActivityLog.tasks(messages: currentMessages, running: chatRunning, jobs: []).first { $0.id == task.id } ?? task
+                            let resolved = ActivityLog.tasks(messages: currentMessages, running: chatRunning, jobs: []).first { $0.id == task.id } ?? task
+                            activeSheet = .task(resolved)
                         }
                     }
                     if latest {
@@ -390,6 +428,7 @@ struct ChatView: View {
                 highlightTask?.cancel()
                 settleTask?.cancel()
                 revealTask?.cancel()
+                clearComposerError()
                 highlightedMessageID = nil
                 followupSuggestions = []
                 drafts.forEach { $0.removeStagedBlob() }
@@ -414,7 +453,7 @@ struct ChatView: View {
         content
             .onChange(of: text) { oldValue, newValue in
                 if !draftKey.isEmpty { ChatDraftPersistence.saveText(newValue, server: store.serverAddress, chatID: activeChatID) }
-                if composerError != nil && !newValue.isEmpty { composerError = nil }
+                if composerError != nil && !newValue.isEmpty { clearComposerError() }
                 if newValue.isEmpty { dictated = false }
                 loadAutocompleteContextIfNeeded(from: oldValue, to: newValue)
             }
@@ -447,66 +486,108 @@ struct ChatView: View {
             .task(id: followupTriggerKey) { await loadFollowups() }
     }
 
-    private func applyMediaPickers<Content: View>(_ content: Content) -> some View {
-        content
-            .sheet(isPresented: $attach, onDismiss: openChosenPicker) {
-                AttachSheet(onChoice: { attachChoice = $0; attach = false },
-                            onAsset: { asset in attach = false; Task { await importAsset(asset) } })
-                    .presentationDetents([.height(330)]).presentationCornerRadius(36)
-                    .presentationBackground(.regularMaterial).presentationDragIndicator(.visible)
-                    .tint(CompanionPalette.primary)
-            }
-            .sheet(isPresented: $modelSetup, onDismiss: { Task { await store.refreshModelStatus() } }) {
-                NavigationStack { ModelsSettingsPage() }
-                    .environment(\.settingsClose, { modelSetup = false })
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .tint(CompanionPalette.primary)
-            }
-            .fullScreenCover(isPresented: $camera) {
-                CameraPicker { shot in Task { await importShot(shot) } }.ignoresSafeArea()
-            }
-            .photosPicker(isPresented: $photoPicker, selection: $photos, maxSelectionCount: max(1, Self.maxAttachments - drafts.count), matching: .any(of: [.images, .videos]))
-            .photosPicker(isPresented: $videoPicker, selection: $photos, maxSelectionCount: max(1, Self.maxAttachments - drafts.count), matching: .videos)
-            .onChange(of: photos) { _, selection in Task { await importPhotos(selection) } }
-            .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                Task { await importFiles(result) }
-            }
+    private var presentationAnchors: some View {
+        ZStack {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+                    chatSheetContent(sheet)
+                }
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .fullScreenCover(item: $activeCover) { cover in
+                    chatCoverContent(cover)
+                }
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .photosPicker(
+                    isPresented: $photoPickerPresented,
+                    selection: $photos,
+                    maxSelectionCount: max(1, Self.maxAttachments - drafts.count),
+                    matching: photoPickerMode.filter
+                )
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                    Task { await importFiles(result) }
+                }
+        }
     }
 
-    private func applySheetsAndLifecycle<Content: View>(_ content: Content) -> some View {
+    @ViewBuilder
+    private func chatSheetContent(_ sheet: ChatSheet) -> some View {
+        switch sheet {
+        case .attach:
+            AttachSheet(onChoice: { attachChoice = $0; activeSheet = nil },
+                        onAsset: { asset in activeSheet = nil; Task { await importAsset(asset) } })
+                .presentationDetents([.height(330)]).presentationCornerRadius(36)
+                .presentationBackground(.regularMaterial).presentationDragIndicator(.visible)
+                .tint(CompanionPalette.primary)
+        case .modelSetup:
+            NavigationStack { ModelsSettingsPage() }
+                .environment(\.settingsClose, { activeSheet = nil })
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .tint(CompanionPalette.primary)
+        case .task(let task):
+            TaskSheet(task: task)
+        case .selecting(let item):
+            SelectTextSheet(text: item.text) { quoted in
+                quote = quoted
+                focused = true
+                Haptics.selection()
+            }
+        case .editing(let target):
+            let targetChat = activeChatID
+            EditMessageSheet(message: target) { updatedText in
+                guard let turnID = target.turnId else { return false }
+                followupSuggestions = []
+                let ok = await store.editAndResend(chatId: targetChat, turnId: turnID, content: updatedText)
+                if ok { Haptics.send() }
+                return ok
+            }
+        case .citation(let context):
+            CitationSourcesSheet(context: context)
+        }
+    }
+
+    @ViewBuilder
+    private func chatCoverContent(_ cover: ChatCover) -> some View {
+        switch cover {
+        case .camera:
+            CameraPicker { shot in Task { await importShot(shot) } }.ignoresSafeArea()
+        case .media(let destination):
+            MediaViewer(destination: destination)
+        }
+    }
+
+    private func handleSheetDismiss() {
+        if attachChoice != nil {
+            openChosenPicker()
+        }
+        if refreshModelsOnSheetDismiss {
+            refreshModelsOnSheetDismiss = false
+            Task { await store.refreshModelStatus() }
+        }
+    }
+
+    private func applyLifecycleAndObservers<Content: View>(_ content: Content) -> some View {
         content
             .onDisappear {
                 voice.cancel()
                 highlightTask?.cancel()
                 settleTask?.cancel()
                 revealTask?.cancel()
+                composerErrorTask?.cancel()
+                composerErrorTask = nil
                 settlingBottom = false
             }
             .onChange(of: scenePhase) { _, phase in if phase == .background { voice.cancel() } }
-            .inAppLinks()
-            .fullScreenCover(item: $media) { MediaViewer(destination: $0) }
-            .sheet(item: $openTask) { TaskSheet(task: $0) }
-            .sheet(item: $selecting) { item in
-                SelectTextSheet(text: item.text) { quoted in
-                    quote = quoted
-                    focused = true
-                    Haptics.selection()
-                }
-            }
-            .sheet(item: $editingMessage) { target in
-                let targetChat = activeChatID
-                EditMessageSheet(message: target) { updatedText in
-                    guard let turnID = target.turnId else { return false }
-                    followupSuggestions = []
-                    let ok = await store.editAndResend(chatId: targetChat, turnId: turnID, content: updatedText)
-                    if ok { Haptics.send() }
-                    return ok
-                }
-            }
-            .sheet(item: $citationSheet) { context in
-                CitationSourcesSheet(context: context)
-            }
+            .onChange(of: photos) { _, selection in Task { await importPhotos(selection) } }
             .onChange(of: chatRunning) { was, now in
                 // The answer to a question asked by voice, read out when it is done.
                 guard was, !now, readReply else { return }
@@ -550,7 +631,9 @@ struct ChatView: View {
             }.frame(maxWidth: .infinity).padding(.horizontal, 32).padding(.top, 80).padding(.bottom, 64)
         } else {
             VStack(spacing: 16) {
-                AvatarView(value: store.companionState["avatar"].string, library: store.avatars, size: 168, baseURL: store.baseURL)
+                if topInset <= 0 {
+                    AvatarView(value: store.companionState["avatar"].string, library: store.avatars, size: 168, baseURL: store.baseURL)
+                }
                 Text(greeting).font(.title2.weight(.semibold))
                 if store.connected && store.modelsChecked && !store.hasConfiguredChatModel {
                     VStack(spacing: 10) {
@@ -561,7 +644,8 @@ struct ChatView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button {
-                            modelSetup = true
+                            refreshModelsOnSheetDismiss = true
+                            activeSheet = .modelSetup
                         } label: {
                             Text("去设置对话模型")
                                 .font(.system(size: 15, weight: .semibold))
@@ -598,7 +682,7 @@ struct ChatView: View {
                     .padding(.top, 6)
                     .accessibilityLabel("可以这样问")
                 }
-            }.frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 64)
+            }.frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.top, topInset > 0 ? 16 : 24).padding(.bottom, 64)
         }
     }
     private var greeting: String {
@@ -631,7 +715,7 @@ struct ChatView: View {
     private func loadAutocompleteContextIfNeeded(from oldText: String, to currentText: String) {
         let wasSlashOpen = ComposerAutocomplete.slashQuery(in: oldText) != nil
         let isSlashOpen = ComposerAutocomplete.slashQuery(in: currentText) != nil
-        if isSlashOpen, (!wasSlashOpen || !skillsLoadedOnce || store.promptSnippets.isEmpty), store.connected {
+        if isSlashOpen, (!wasSlashOpen || !skillsLoadedOnce || (!snippetsLoadedOnce && store.promptSnippets.isEmpty)), store.connected {
             if !loadingSkills {
                 loadingSkills = true
                 Task {
@@ -645,7 +729,10 @@ struct ChatView: View {
                     }
                 }
             }
-            Task { await store.refreshSnippets() }
+            Task {
+                await store.refreshSnippets()
+                snippetsLoadedOnce = true
+            }
         }
         let wasMentionOpen = ComposerAutocomplete.mentionQuery(in: oldText) != nil
         let isMentionOpen = ComposerAutocomplete.mentionQuery(in: currentText) != nil
@@ -814,10 +901,28 @@ struct ChatView: View {
                 }
             }
             if let composerError {
-                Label(composerError, systemImage: "exclamationmark.circle.fill").font(.footnote)
-                    .foregroundStyle(.red).padding(.horizontal, 12).padding(.vertical, 7)
-                    .modifier(FloatingPanel(radius: 16))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Label(composerError, systemImage: "exclamationmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        clearComposerError()
+                        Haptics.selection()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭错误提示")
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 6)
+                .modifier(FloatingPanel(radius: 16))
             }
             if let error = voice.error { Text(error).font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading) }
             if voice.recording {
@@ -831,7 +936,7 @@ struct ChatView: View {
                 Text("\(store.queuedCount) 条消息等待发送").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                Button { focused = false; attach = true; Haptics.selection() } label: {
+                Button { focused = false; activeSheet = .attach; Haptics.selection() } label: {
                     Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityLabel("添加附件").disabled(encoding || voice.recording || voice.requestingPermission)
@@ -862,7 +967,7 @@ struct ChatView: View {
                     }.disabled(!store.connected).accessibilityLabel(voice.recording ? "结束录音并识别" : "语音输入")
                 } else {
                     Button {
-                        composerError = "服务器还没有开启语音识别，先打字跟我说吧"
+                        setComposerError("服务器还没有开启语音识别，先打字跟我说吧")
                         Haptics.selection()
                     } label: {
                         Image(systemName: "mic.slash").font(.system(size: 20)).frame(width: 44, height: 44)
@@ -913,7 +1018,7 @@ struct ChatView: View {
         dictated = false
         ReadAloud.shared.stop()
         ChatDraftPersistence.clear(server: store.serverAddress, chatID: targetChat)
-        text = ""; drafts = []; quote = nil; composerError = nil; followingBottom = true
+        text = ""; drafts = []; quote = nil; clearComposerError(); followingBottom = true
         unreadTracker.reset(for: chatMessages)
         Haptics.send()
     }
@@ -1087,14 +1192,33 @@ struct ChatView: View {
         return Self.dayTimeFormatter.string(from: date)
     }
 
+    private func setComposerError(_ message: String) {
+        composerErrorTask?.cancel()
+        composerError = message
+        composerErrorTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            if composerError == message {
+                composerError = nil
+                composerErrorTask = nil
+            }
+        }
+    }
+
+    private func clearComposerError() {
+        composerErrorTask?.cancel()
+        composerErrorTask = nil
+        composerError = nil
+    }
+
     private func importPhotos(_ selection: [PhotosPickerItem]) async {
         guard !selection.isEmpty else { return }
         let chat = activeChatID
-        encoding = true; composerError = nil
+        encoding = true; clearComposerError()
         defer { encoding = false; photos = [] }
         for item in selection {
             guard drafts.count < Self.maxAttachments else {
-                composerError = "一次最多添加 \(Self.maxAttachments) 个附件。"
+                setComposerError("一次最多添加 \(Self.maxAttachments) 个附件。")
                 break
             }
             do {
@@ -1103,28 +1227,32 @@ struct ChatView: View {
                 let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) }) ?? .data
                 let mime = type.preferredMIMEType ?? "application/octet-stream"
                 guard data.count <= 20 * 1024 * 1024 || mime.hasPrefix("image/") else {
-                    composerError = "单个附件不能超过 20 MB。"
+                    setComposerError("单个附件不能超过 20 MB。")
                     continue
                 }
                 let name = "附件-\(drafts.count + 1).\(type.preferredFilenameExtension ?? "bin")"
                 let staged = try await AttachmentEncoder.stagedDraft(data: data, name: name, mimeType: mime)
                 guard chat == activeChatID else { staged.removeStagedBlob(); return }
                 drafts.append(staged)
-            } catch { composerError = "这个附件暂时无法读取，请尝试从「选择文件」添加。" }
+            } catch { setComposerError("这个附件暂时无法读取，请尝试从「选择文件」添加。") }
         }
     }
     /// After the ＋ panel has gone: the picker it asked for (a sheet can't open over another).
     private func openChosenPicker() {
         let choice = attachChoice; attachChoice = nil
         guard choice == nil || drafts.count < Self.maxAttachments else {
-            composerError = "一次最多添加 \(Self.maxAttachments) 个附件。"
+            setComposerError("一次最多添加 \(Self.maxAttachments) 个附件。")
             return
         }
         switch choice {
         case .camera:
-            if CameraPicker.isAvailable { camera = true } else { composerError = "这台设备没有可用的相机。" }
-        case .allPhotos: photoPicker = true
-        case .videos: videoPicker = true
+            if CameraPicker.isAvailable { activeCover = .camera } else { setComposerError("这台设备没有可用的相机。") }
+        case .allPhotos:
+            photoPickerMode = .media
+            photoPickerPresented = true
+        case .videos:
+            photoPickerMode = .videos
+            photoPickerPresented = true
         case .files: filePicker = true
         case nil: break
         }
@@ -1132,37 +1260,37 @@ struct ChatView: View {
     /// A photo or video tapped in the ＋ panel's strip.
     private func importAsset(_ asset: PHAsset) async {
         guard drafts.count < Self.maxAttachments else {
-            composerError = "一次最多添加 \(Self.maxAttachments) 个附件。"
+            setComposerError("一次最多添加 \(Self.maxAttachments) 个附件。")
             return
         }
         let chat = activeChatID
-        encoding = true; composerError = nil
+        encoding = true; clearComposerError()
         defer { encoding = false }
         guard let file = await RecentPhotos.file(for: asset), chat == activeChatID else {
-            composerError = "这张没能读取（可能还在 iCloud 里），请从「查看全部」选择。"; return
+            setComposerError("这张没能读取（可能还在 iCloud 里），请从「查看全部」选择。"); return
         }
         guard file.data.count <= 20 * 1024 * 1024 || file.mimeType.hasPrefix("image/") else {
-            composerError = "视频太大了（超过 20 MB），请选短一点的。"; return
+            setComposerError("视频太大了（超过 20 MB），请选短一点的。"); return
         }
         do {
             let name = file.name.replacingOccurrences(of: ".", with: "-\(drafts.count + 1).", options: [], range: file.name.range(of: "."))
             let staged = try await AttachmentEncoder.stagedDraft(data: file.data, name: name, mimeType: file.mimeType)
             guard chat == activeChatID else { staged.removeStagedBlob(); return }
             drafts.append(staged)
-        } catch { composerError = "这个附件暂时无法读取，请尝试从「添加文件」添加。" }
+        } catch { setComposerError("这个附件暂时无法读取，请尝试从「添加文件」添加。") }
     }
     private func importShot(_ shot: CameraPicker.Shot) async {
         if case .video(let cleanupURL) = shot, drafts.count >= Self.maxAttachments {
             try? FileManager.default.removeItem(at: cleanupURL)
-            composerError = "一次最多添加 \(Self.maxAttachments) 个附件。"
+            setComposerError("一次最多添加 \(Self.maxAttachments) 个附件。")
             return
         }
         guard drafts.count < Self.maxAttachments else {
-            composerError = "一次最多添加 \(Self.maxAttachments) 个附件。"
+            setComposerError("一次最多添加 \(Self.maxAttachments) 个附件。")
             return
         }
         let chat = activeChatID
-        encoding = true; composerError = nil
+        encoding = true; clearComposerError()
         defer { encoding = false }
         do {
             switch shot {
@@ -1174,21 +1302,21 @@ struct ChatView: View {
             case .video(let url):
                 defer { try? FileManager.default.removeItem(at: url) }
                 let data = try Data(contentsOf: url)
-                guard data.count <= 20 * 1024 * 1024 else { composerError = "视频太大了（超过 20 MB），录短一点再试。"; return }
+                guard data.count <= 20 * 1024 * 1024 else { setComposerError("视频太大了（超过 20 MB），录短一点再试。"); return }
                 let staged = try await AttachmentEncoder.stagedDraft(data: data, name: "视频-\(drafts.count + 1).mov", mimeType: "video/quicktime")
                 guard chat == activeChatID else { staged.removeStagedBlob(); return }
                 drafts.append(staged)
             }
-        } catch { composerError = "刚拍的内容没能读取，请再拍一次。" }
+        } catch { setComposerError("刚拍的内容没能读取，请再拍一次。") }
     }
     private func importFiles(_ result: Result<[URL], Error>) async {
         let chat = activeChatID
-        encoding = true; composerError = nil
+        encoding = true; clearComposerError()
         defer { encoding = false }
         do {
             for url in try result.get() {
                 guard drafts.count < Self.maxAttachments else {
-                    composerError = "一次最多添加 \(Self.maxAttachments) 个附件。"
+                    setComposerError("一次最多添加 \(Self.maxAttachments) 个附件。")
                     break
                 }
                 let access = url.startAccessingSecurityScopedResource()
@@ -1197,14 +1325,14 @@ struct ChatView: View {
                 let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension) ?? .data
                 let mime = type.preferredMIMEType ?? "application/octet-stream"
                 guard bytes.count <= 20 * 1024 * 1024 || mime.hasPrefix("image/") else {
-                    composerError = "单个附件不能超过 20 MB。"
+                    setComposerError("单个附件不能超过 20 MB。")
                     continue
                 }
                 let staged = try await AttachmentEncoder.stagedDraft(data: bytes, name: url.lastPathComponent, mimeType: mime)
                 guard chat == activeChatID else { staged.removeStagedBlob(); return }
                 drafts.append(staged)
             }
-        } catch { composerError = "没有读到文件，请重新选择。" }
+        } catch { setComposerError("没有读到文件，请重新选择。") }
     }
 }
 
@@ -1641,9 +1769,14 @@ private struct ChatCodeBlock: View {
         }
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
         .markdownMargin(top: 4, bottom: 8)
-        .sheet(item: $previewItem) { item in
-            ArtifactPreviewSheet(item: item)
-                .environmentObject(store)
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(item: $previewItem) { item in
+                    ArtifactPreviewSheet(item: item)
+                        .environmentObject(store)
+                }
         }
     }
 }
