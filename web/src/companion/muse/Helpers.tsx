@@ -4,8 +4,8 @@
  * names one in a message (@记账 …). This page lists them with what they are doing, opens one to see
  * what it did and the notes it keeps, and makes new ones from scratch or from a template.
  */
-import { Check, ChevronDown, Copy, Download, ImagePlus, Loader2, MessageCircle, Plus, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Copy, CopyPlus, Download, FileDown, ImagePlus, Loader2, MessageCircle, Plus, Search, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { fetchAutomations, runAutomationAction } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -29,6 +29,7 @@ import {
   type HelpersPayload,
 } from "../companion-api";
 import { MarkdownText } from "@/components/MarkdownText";
+import { downloadTextFile } from "../fileKinds";
 import { Switch } from "../Menu";
 import { dayLabel } from "../presentation";
 import { describeSchedule, PageTitle } from "../TabViews";
@@ -266,12 +267,20 @@ function HelperEditor({
         <Field label="用哪个模型" hint="难的活可以给它配更强的模型，简单的用便宜快的。模型在「设置 → 模型」里添加。">
           <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="用哪个模型" className={`${field} min-h-11 appearance-none`}>
             <option value="">跟主助理一样</option>
+            {model && !models.includes(model) && (
+              <option value={model}>{model}（已移除，建议重选）</option>
+            )}
             {models.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
             ))}
           </select>
+          {model && !models.includes(model) && (
+            <span className="c-danger text-[12px]" role="status">
+              原配置模型「{model}」已不存在，建议改选其他模型或切回「跟主助理一样」。
+            </span>
+          )}
         </Field>
 
         {error && <p className="c-danger text-[14px]">{error}</p>}
@@ -321,17 +330,27 @@ function WorkRow({ work }: { work: Helper["work"][number] }) {
 function HelperRoutines({ helper }: { helper: Helper }) {
   const { client, token } = useClient();
   const [jobs, setJobs] = useState<SessionAutomationJob[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const mine = (all: SessionAutomationJob[]) => all.filter((job) => job.owner?.id === helper.id);
   useEffect(() => {
     fetchAutomations(token).then((p) => setJobs(mine(p.jobs))).catch(() => setJobs([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, helper.id]);
-  const act = (action: "enable" | "disable" | "delete", job: SessionAutomationJob) =>
-    runAutomationAction(client, action, job.id).then((p) => setJobs(mine(p.jobs))).catch(() => undefined);
+  const act = (action: "enable" | "disable" | "delete", job: SessionAutomationJob) => {
+    setError(null);
+    return runAutomationAction(client, action, job.id)
+      .then((p) => setJobs(mine(p.jobs)))
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : "例行任务操作失败，请稍后再试"));
+  };
 
   return (
     <>
       <h4 className="c-muted mt-5 text-[13px] font-medium">例行</h4>
+      {error && (
+        <p className="c-danger py-1 text-[13px]" role="alert">
+          {error}
+        </p>
+      )}
       {jobs && jobs.length === 0 ? (
         <p className="c-muted py-2 text-[13.5px] leading-snug">没有。在它的聊天里说一声（比如“每晚九点提醒我记账”），它就会自己定好。</p>
       ) : (
@@ -357,17 +376,32 @@ function HelperRoutines({ helper }: { helper: Helper }) {
   );
 }
 
-/** 分享设定: its settings copied as text, for someone to paste into 新建帮手 → 导入. */
+/** 分享设定: its settings copied as text or exported as JSON, for someone to paste into 新建帮手 → 导入. */
 function ShareButton({ helper }: { helper: Helper }) {
   const [copied, setCopied] = useState<boolean | null>(null);
+  const timerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
   const text = helperShareText(helper);
   const copy = async () => {
     if (await copyTextToClipboard(text)) {
       setCopied(true);
-      setTimeout(() => setCopied(null), 2000);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(null);
+        timerRef.current = null;
+      }, 2000);
     } else {
       setCopied(false); // no clipboard here: show the text to copy by hand
     }
+  };
+  const exportJson = () => {
+    const safeName = (helper.name || "helper").replace(/[\\/:*?"<>|\r\n\t]+/g, "_");
+    downloadTextFile(`${text}\n`, `${safeName}-helper.json`, "application/json;charset=utf-8");
   };
   return (
     <>
@@ -375,8 +409,17 @@ function ShareButton({ helper }: { helper: Helper }) {
         {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />} {copied ? "已复制" : "分享设定"}
       </button>
       <MuseSheet open={copied === false} onClose={() => setCopied(null)} title="分享设定">
-        <p className="c-muted pb-2 text-[13px]">长按全选复制，发给别人；对方在「新建帮手 → 导入」里粘贴。</p>
+        <p className="c-muted pb-2 text-[13px]">长按全选复制，发给别人；对方在「新建帮手 → 导入」里粘贴，或直接导出 JSON 文件。</p>
         <textarea readOnly value={text} rows={8} aria-label="帮手设定" className={`${field} resize-none py-3 font-mono text-[13px]`} onFocus={(e) => e.target.select()} />
+        <button
+          type="button"
+          onClick={exportJson}
+          className="c-pressable mt-3 inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-full text-[14px] font-medium"
+          style={{ background: "var(--c-fill)" }}
+        >
+          <FileDown className="h-4 w-4" aria-hidden="true" />
+          导出 JSON 文件
+        </button>
       </MuseSheet>
     </>
   );
@@ -389,13 +432,15 @@ function HelperHabits({ helper, onChanged }: { helper: Helper; onChanged: (paylo
   const { client } = useClient();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const change = async (what: { text: string } | { habit: string }) => {
     setBusy(true);
+    setError(null);
     try {
       onChanged(await changeHabit(client, helper.id, what));
       if ("text" in what) setText("");
-    } catch {
-      // Stays as it was; the next try shows the real state.
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存习惯失败，请稍后再试");
     } finally {
       setBusy(false);
     }
@@ -403,6 +448,11 @@ function HelperHabits({ helper, onChanged }: { helper: Helper; onChanged: (paylo
   return (
     <>
       <h4 className="c-muted mt-5 text-[13px] font-medium">它摸清的你的习惯</h4>
+      {error && (
+        <p className="c-danger py-1 text-[13px]" role="alert">
+          {error}
+        </p>
+      )}
       {helper.habits.length === 0 ? (
         <p className="c-muted py-2 text-[13.5px] leading-snug">还没有。你在聊天里表达过的偏好（比如“别把时间排太紧”），它会慢慢记住，以后默认照着来。</p>
       ) : (
@@ -455,19 +505,35 @@ function HelperDetail({
   helper,
   onClose,
   onEdit,
+  onDuplicate,
   onChanged,
 }: {
   helper: Helper | null;
   onClose: () => void;
   onEdit: (helper: Helper) => void;
+  onDuplicate?: (helper: Helper) => void;
   onChanged: (payload: HelpersPayload) => void;
 }) {
   const { client } = useClient();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  useEffect(() => setConfirmDelete(false), [helper]);
+  const [deleting, setDeleting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  useEffect(() => {
+    setConfirmDelete(false);
+    setDeleting(false);
+    setActionError(null);
+  }, [helper]);
   if (!helper) return <MuseSheet open={false} onClose={onClose}>{null}</MuseSheet>;
-  const dropNote = (note: string) =>
-    changeHelper(client, "update", { id: helper.id, notes: helper.notes.filter((n) => n !== note) }).then(onChanged).catch(() => undefined);
+  const dropNote = (index: number) => {
+    setActionError(null);
+    return changeHelper(client, "update", { id: helper.id, notes: helper.notes.filter((_, i) => i !== index) })
+      .then(onChanged)
+      .catch((e: unknown) => setActionError(e instanceof Error ? e.message : "删除笔记失败，请稍后再试"));
+  };
+  const exportHelperFile = () => {
+    const safeName = (helper.name || "helper").replace(/[\\/:*?"<>|\r\n\t]+/g, "_");
+    downloadTextFile(`${helperShareText(helper)}\n`, `${safeName}-helper.json`, "application/json;charset=utf-8");
+  };
 
   return (
     <MuseSheet open onClose={onClose}>
@@ -482,6 +548,28 @@ function HelperDetail({
             编辑资料
           </button>
           <ShareButton helper={helper} />
+        </div>
+        <div className="mt-2 flex gap-2">
+          {onDuplicate && (
+            <button
+              type="button"
+              onClick={() => onDuplicate(helper)}
+              className="c-pressable flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full text-[13.5px]"
+              style={{ background: "var(--c-fill)" }}
+            >
+              <CopyPlus className="h-4 w-4" aria-hidden="true" />
+              复制为新帮手
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={exportHelperFile}
+            className="c-pressable flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full text-[13.5px]"
+            style={{ background: "var(--c-fill)" }}
+          >
+            <FileDown className="h-4 w-4" aria-hidden="true" />
+            导出 JSON
+          </button>
         </div>
 
         {helper.instructions && <p className="c-muted mt-4 whitespace-pre-wrap text-[14px] leading-relaxed">{helper.instructions}</p>}
@@ -503,10 +591,10 @@ function HelperDetail({
           <>
             <h4 className="c-muted mt-4 text-[13px] font-medium">工作笔记</h4>
             <ul className="c-divider divide-y">
-              {helper.notes.map((note) => (
-                <li key={note} className="flex items-start gap-2 py-2 text-[14px] leading-snug">
+              {helper.notes.map((note, index) => (
+                <li key={`${index}-${note}`} className="flex items-start gap-2 py-2 text-[14px] leading-snug">
                   <span className="min-w-0 flex-1 pt-1">{note}</span>
-                  <button type="button" aria-label="删掉这条笔记" onClick={() => void dropNote(note)} className="c-muted grid h-8 w-8 shrink-0 place-items-center">
+                  <button type="button" aria-label="删掉这条笔记" onClick={() => void dropNote(index)} className="c-muted grid h-8 w-8 shrink-0 place-items-center">
                     <X className="h-4 w-4" />
                   </button>
                 </li>
@@ -515,21 +603,43 @@ function HelperDetail({
           </>
         )}
 
+        {actionError && (
+          <p className="c-danger mt-3 text-[13.5px]" role="alert">
+            {actionError}
+          </p>
+        )}
+
         {confirmDelete ? (
           <div className="mt-5 flex gap-2">
-            <button type="button" onClick={() => setConfirmDelete(false)} className="c-pressable min-h-11 flex-1 rounded-full text-[15px]" style={{ background: "var(--c-fill)" }}>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmDelete(false)}
+              className="c-pressable min-h-11 flex-1 rounded-full text-[15px] disabled:opacity-50"
+              style={{ background: "var(--c-fill)" }}
+            >
               取消
             </button>
             <button
               type="button"
-              onClick={() => {
-                onClose();
-                void changeHelper(client, "delete", { id: helper.id }).then(onChanged).catch(() => undefined);
+              disabled={deleting}
+              onClick={async () => {
+                setDeleting(true);
+                setActionError(null);
+                try {
+                  const next = await changeHelper(client, "delete", { id: helper.id });
+                  onChanged(next);
+                  onClose();
+                } catch (e) {
+                  setActionError(e instanceof Error ? e.message : "删除帮手失败，请稍后再试");
+                } finally {
+                  setDeleting(false);
+                }
               }}
-              className="min-h-11 flex-1 rounded-full text-[15px] font-semibold text-white"
+              className="min-h-11 flex-1 rounded-full text-[15px] font-semibold text-white disabled:opacity-50"
               style={{ background: "var(--c-danger-fill)" }}
             >
-              删除
+              {deleting ? "删除中…" : "删除"}
             </button>
           </div>
         ) : (
@@ -574,8 +684,13 @@ export function HelperProfileSheet({
   const { client } = useClient();
   const { data, setData, models } = useHelpersData(chatId !== null);
   const [editing, setEditing] = useState(false);
-  useEffect(() => setEditing(false), [chatId]);
+  const [duplicating, setDuplicating] = useState<HelperFields | null>(null);
+  useEffect(() => {
+    setEditing(false);
+    setDuplicating(null);
+  }, [chatId]);
   const helper = data?.helpers.find((h) => h.chat_id === chatId) ?? null;
+  const full = data ? data.helpers.length >= data.max : false;
   const changed = (next: HelpersPayload) => {
     setData(next);
     onChanged();
@@ -583,9 +698,22 @@ export function HelperProfileSheet({
   return (
     <>
       <HelperDetail
-        helper={chatId && !editing ? helper : null}
+        helper={chatId && !editing && !duplicating ? helper : null}
         onClose={onClose}
         onEdit={() => setEditing(true)}
+        onDuplicate={
+          !full
+            ? (src) =>
+                setDuplicating({
+                  emoji: src.emoji,
+                  avatar: src.avatar,
+                  name: `${src.name}副本`.slice(0, 12),
+                  title: src.title,
+                  instructions: src.instructions,
+                  model: src.model,
+                })
+            : undefined
+        }
         onChanged={(next) => {
           changed(next);
           if (!next.helpers.some((h) => h.chat_id === chatId)) onDeleted();
@@ -604,6 +732,18 @@ export function HelperProfileSheet({
         onClose={() => setEditing(false)}
         onSave={async (fields) => {
           if (helper) changed(await changeHelper(client, "update", { id: helper.id, ...fields }));
+        }}
+      />
+      <HelperEditor
+        open={duplicating !== null}
+        start={duplicating}
+        title="复制为新帮手"
+        models={models}
+        canReset={false}
+        onReset={async () => undefined}
+        onClose={() => setDuplicating(null)}
+        onSave={async (fields) => {
+          changed(await changeHelper(client, "create", fields));
         }}
       />
     </>
@@ -650,7 +790,7 @@ export function GroupSheet({
         <Field label="群名" hint="不填就用成员的名字。">
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={20} placeholder="比如：买房小组" aria-label="群名" className={`${field} min-h-11`} />
         </Field>
-        <Field label={`成员 · ${members.length}/${max}`} hint="选 2~6 个帮手。在群里 @ 谁就交给谁，不 @ 由主助理来派。">
+        <Field label={`成员 · ${members.length}/${max}`} hint={`选 2~${max} 个帮手。在群里 @ 谁就交给谁，不 @ 由主助理来派。`}>
           <ul className="c-card divide-y overflow-hidden rounded-2xl" style={{ borderColor: "var(--c-border)" }}>
             {(data?.helpers ?? []).map((h) => {
               const on = members.includes(h.id);
@@ -763,6 +903,7 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
   const [profile, setProfile] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<HelperGroup | null>(null);
   const [menu, setMenu] = useState(false);
+  const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -807,11 +948,33 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
   };
 
   // One list of conversations, as a chat app's: helpers and groups together, the latest on top.
-  const conversations = [
-    ...helpers.map((h) => ({ kind: "helper" as const, id: h.id, chat: h.chat_id, at: h.last?.at || h.created_at || 0, helper: h })),
-    ...(data?.groups ?? []).map((g) => ({ kind: "group" as const, id: g.id, chat: g.chat_id, at: g.last?.at || g.created_at || 0, group: g })),
-  ].sort((a, b) => b.at - a.at);
-  const memberList = (g: HelperGroup) => g.members.map((id) => helpers.find((h) => h.id === id)).filter((h): h is Helper => h !== undefined);
+  const conversations = useMemo(
+    () =>
+      [
+        ...helpers.map((h) => ({ kind: "helper" as const, id: h.id, chat: h.chat_id, at: h.last?.at || h.created_at || 0, helper: h })),
+        ...(data?.groups ?? []).map((g) => ({ kind: "group" as const, id: g.id, chat: g.chat_id, at: g.last?.at || g.created_at || 0, group: g })),
+      ].sort((a, b) => b.at - a.at),
+    [data?.groups, helpers],
+  );
+  const memberList = useCallback(
+    (g: HelperGroup) => g.members.map((id) => helpers.find((h) => h.id === id)).filter((h): h is Helper => h !== undefined),
+    [helpers],
+  );
+  const filteredConversations = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter((row) => {
+      if (row.kind === "helper") {
+        return (
+          row.helper.name.toLowerCase().includes(q) ||
+          row.helper.title.toLowerCase().includes(q) ||
+          row.helper.instructions.toLowerCase().includes(q)
+        );
+      }
+      const names = memberList(row.group).map((m) => m.name).join(" ");
+      return row.group.name.toLowerCase().includes(q) || names.toLowerCase().includes(q);
+    });
+  }, [conversations, memberList, query]);
 
   return (
     <div className="pb-4">
@@ -897,6 +1060,32 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
         </div>
       )}
 
+      {conversations.length > 0 && (
+        <div className="px-4 pb-2">
+          <div className="relative flex items-center">
+            <Search className="c-muted pointer-events-none absolute left-3.5 h-4 w-4" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="搜索帮手或群聊"
+              placeholder="搜索帮手名称、职责或群聊…"
+              className="c-card min-h-10 w-full rounded-full pl-9 pr-9 text-[14px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="清空帮手搜索"
+                className="c-muted absolute right-1.5 grid h-7 w-7 place-items-center rounded-full"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {data && conversations.length === 0 && (
         <div className="c-card mx-5 mt-3 flex flex-col items-center rounded-3xl px-6 py-7 text-center">
           <span className="text-[36px] leading-none" aria-hidden="true">🧑‍💼</span>
@@ -913,8 +1102,13 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
           </button>
         </div>
       )}
+      {conversations.length > 0 && filteredConversations.length === 0 && (
+        <div className="px-6 py-8 text-center">
+          <p className="c-muted text-[14px]">没有找到匹配「{query.trim()}」的帮手或群聊。</p>
+        </div>
+      )}
       <ul className="c-divider divide-y">
-        {conversations.map((row) => {
+        {filteredConversations.map((row) => {
           const last = row.kind === "helper" ? row.helper.last : row.group.last;
           const unread = !!last && last.who !== "我" && last.at > seenAt(row.chat);
           const working = row.kind === "helper" && row.helper.working;

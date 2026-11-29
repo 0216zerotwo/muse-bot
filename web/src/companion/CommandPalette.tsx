@@ -1,7 +1,9 @@
 import {
+  Archive,
   BarChart3,
   BookOpen,
   Bot,
+  Clock,
   CornerDownLeft,
   Download,
   MessageCircle,
@@ -14,6 +16,7 @@ import {
   Sparkles,
   Star,
   Sun,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -22,7 +25,15 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import type { ChatSummary } from "@/lib/types";
 
 import { setThemeMode, themeMode } from "./appearance";
-import { searchChats, type ChatSearchHit, type Helper, type SearchScope } from "./companion-api";
+import {
+  expandSnippetTemplate,
+  fetchSnippets,
+  searchChats,
+  type ChatSearchHit,
+  type Helper,
+  type PromptSnippet,
+  type SearchScope,
+} from "./companion-api";
 import { TABS, type MuseTab } from "./muse/Shell";
 import { useBackKey, useDialogFocus } from "./Screen";
 import type { SettingsPage } from "./Settings";
@@ -33,6 +44,7 @@ export interface CommandPaletteProps {
   activeChatTitle: string;
   sideChats: ChatSummary[];
   helpers: Helper[];
+  snippets?: PromptSnippet[];
   canExport?: boolean;
   onClose: () => void;
   onSelectTab: (tab: MuseTab) => void;
@@ -47,6 +59,7 @@ export interface CommandPaletteProps {
   emptySideChatCount?: number;
   onOpenMemory: () => void;
   onExportChat: () => void;
+  onUsePrompt?: (text: string) => void;
   onToggleTheme?: () => void;
   onJumpToHit: (hit: ChatSearchHit) => void;
 }
@@ -168,6 +181,7 @@ export function CommandPalette({
   activeChatTitle,
   sideChats,
   helpers,
+  snippets: providedSnippets,
   canExport = true,
   onClose,
   onSelectTab,
@@ -182,6 +196,7 @@ export function CommandPalette({
   emptySideChatCount = 0,
   onOpenMemory,
   onExportChat,
+  onUsePrompt,
   onToggleTheme,
   onJumpToHit,
 }: CommandPaletteProps) {
@@ -190,6 +205,8 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SearchScope>("all");
   const [hits, setHits] = useState<ChatSearchHit[]>([]);
+  const [loadedSnippets, setLoadedSnippets] = useState<PromptSnippet[]>([]);
+  const snippets = providedSnippets ?? loadedSnippets;
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -201,6 +218,23 @@ export function CommandPalette({
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (providedSnippets !== undefined || !onUsePrompt || !token) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetchSnippets(token, controller.signal)
+      .then((payload) => {
+        if (!cancelled) setLoadedSnippets(payload.snippets);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedSnippets([]);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [onUsePrompt, providedSnippets, token]);
 
   const trimmed = query.trim();
 
@@ -388,6 +422,28 @@ export function CommandPalette({
         },
       },
       {
+        id: "setting:prompts",
+        label: "快捷提示词",
+        detail: "管理 /指令 模板与 {{input}} 占位符",
+        keywords: "快捷提示词 提示词 模板 prompts snippets slash / settings 设置",
+        icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
+        run: () => {
+          onOpenSettings("prompts");
+          onClose();
+        },
+      },
+      {
+        id: "setting:proactive",
+        label: "主动关心与早报",
+        detail: "每日早报、关心频率与免打扰时段",
+        keywords: "主动关心 早报 免打扰 proactive routines quiet settings 设置",
+        icon: <Clock className="h-4 w-4" aria-hidden="true" />,
+        run: () => {
+          onOpenSettings("proactive");
+          onClose();
+        },
+      },
+      {
         id: "setting:connections",
         label: "连接设置",
         detail: "MCP 与外部工具连接",
@@ -407,6 +463,17 @@ export function CommandPalette({
           onClose();
         },
       },
+      {
+        id: "setting:backup",
+        label: "备份与迁移",
+        detail: "零密钥脱敏个人档案导出与恢复",
+        keywords: "备份 迁移 导出 恢复 档案 backup export import profile settings 设置",
+        icon: <Archive className="h-4 w-4" aria-hidden="true" />,
+        run: () => {
+          onOpenSettings("backup");
+          onClose();
+        },
+      },
     ];
     for (const entry of settingShortcuts) {
       items.push({
@@ -417,6 +484,25 @@ export function CommandPalette({
         keywords: entry.keywords,
         icon: entry.icon ?? <Settings className="h-4 w-4" aria-hidden="true" />,
         run: entry.run,
+      });
+    }
+
+    for (const snippet of snippets) {
+      items.push({
+        id: `snippet:${snippet.id}`,
+        section: "快捷提示词",
+        label: `/${snippet.command} · ${snippet.title}`,
+        detail: snippet.category || (snippet.pinned ? "已置顶" : "插入模板"),
+        keywords: `/${snippet.command} ${snippet.command} ${snippet.title} ${snippet.category} ${snippet.body} prompt snippet 提示词`,
+        icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
+        run: () => {
+          if (onUsePrompt) {
+            onUsePrompt(expandSnippetTemplate(snippet.body).text);
+          } else {
+            onOpenSettings("prompts");
+          }
+          onClose();
+        },
       });
     }
 
@@ -497,7 +583,9 @@ export function CommandPalette({
     onSelectSideChat,
     onSelectTab,
     onToggleTheme,
+    onUsePrompt,
     sideChats,
+    snippets,
   ]);
 
   const visibleItems = useMemo<PaletteItem[]>(() => {

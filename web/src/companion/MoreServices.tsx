@@ -61,6 +61,7 @@ export function MoreServicesSheet({
       {adding ? (
         <CustomServiceForm
           onBack={() => setAdding(false)}
+          onSynced={onChanged}
           onAdded={(payload) => {
             onChanged(payload);
             setAdding(false);
@@ -110,7 +111,15 @@ export function MoreServicesSheet({
   );
 }
 
-function CustomServiceForm({ onBack, onAdded }: { onBack: () => void; onAdded: (payload: McpPresetsPayload) => void }) {
+function CustomServiceForm({
+  onBack,
+  onSynced,
+  onAdded,
+}: {
+  onBack: () => void;
+  onSynced: (payload: McpPresetsPayload) => void;
+  onAdded: (payload: McpPresetsPayload) => void;
+}) {
   const { client } = useClient();
   const [kind, setKind] = useState<NewService["kind"]>("url");
   const [name, setName] = useState("");
@@ -131,8 +140,12 @@ function CustomServiceForm({ onBack, onAdded }: { onBack: () => void; onAdded: (
       const values: NewService =
         kind === "url" ? { kind, name, url, token } : { kind, name, command, env };
       const payload = await addService(client, values);
-      if (payload.hot_reload?.ok === false) setError(`已添加，但${payload.hot_reload.message}`);
-      else onAdded(payload);
+      if (payload.hot_reload?.ok === false) {
+        onSynced(payload);
+        setError(`已添加，但${payload.hot_reload.message}`);
+      } else {
+        onAdded(payload);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

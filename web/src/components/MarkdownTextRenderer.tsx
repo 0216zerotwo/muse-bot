@@ -3,6 +3,7 @@ import {
   isValidElement,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentPropsWithoutRef,
   type ReactNode,
@@ -486,6 +487,13 @@ function MarkdownTableCard({
   tableProps: ComponentPropsWithoutRef<"table">;
 }) {
   const [copiedKind, setCopiedKind] = useState<"tsv" | "md" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
   const matrix = useMemo(() => extractTableMatrix(tableChildren), [tableChildren]);
   const colCount = Math.max(matrix.headers.length, ...matrix.rows.map((r) => r.length), 0);
   const rowCount = matrix.rows.length > 0 ? matrix.rows.length : matrix.headers.length > 0 ? 1 : 0;
@@ -498,7 +506,11 @@ function MarkdownTableCard({
     void copyTextToClipboard(text).then((ok) => {
       if (!ok) return;
       setCopiedKind(kind);
-      window.setTimeout(() => setCopiedKind((curr) => (curr === kind ? null : curr)), 1_500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedKind((curr) => (curr === kind ? null : curr));
+        copyTimerRef.current = null;
+      }, 1_500);
     });
   };
 
@@ -811,7 +823,7 @@ export default function MarkdownTextRenderer({
     () => ({
       code({ className: cls, children: kids, node: _node, ...props }) {
         void _node;
-        const match = /language-(\w+)/.exec(cls || "");
+        const match = /language-([^\s]+)/.exec(cls || "");
         if (match) {
           const code = String(kids).replace(/\n$/, "");
           return (

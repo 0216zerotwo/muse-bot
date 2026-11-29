@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useOpenViewer, type ViewerItem } from "@/companion/Viewer";
 import { cn } from "@/lib/utils";
 import type { UIMediaAttachment } from "@/lib/types";
 import { ImageThumbnail } from "@/components/ImageGallery";
 import { ImageLightbox } from "@/components/ImageLightbox";
-import { useRegisterInlineImage } from "@/components/InlineImageContext";
+import { useInlineImages, useRegisterInlineImage } from "@/components/InlineImageContext";
 import { FileReferenceIcon, fileKindForPath } from "@/components/FileReferenceChip";
 
 interface AttachmentTileProps {
@@ -17,6 +18,8 @@ interface AttachmentTileProps {
 
 export function AttachmentTile({ attachment, className, inline = false, variant = "default" }: AttachmentTileProps) {
   const { t } = useTranslation();
+  const openViewer = useOpenViewer();
+  const inlineImages = useInlineImages();
   const [failedUrl, setFailedUrl] = useState<string | undefined>(undefined);
   const failed = !!attachment.url && failedUrl === attachment.url;
   const [imageOpen, setImageOpen] = useState(false);
@@ -25,13 +28,32 @@ export function AttachmentTile({ attachment, className, inline = false, variant 
   useRegisterInlineImage(inline && attachment.kind === "image" && hasUrl && !failed ? attachment.url : undefined);
 
   if (attachment.kind === "image" && hasUrl && !failed) {
+    const handleOpenImage = () => {
+      if (openViewer && attachment.url) {
+        const registered = Array.from(inlineImages.keys());
+        const urls = registered.includes(attachment.url) ? registered : [attachment.url];
+        const items: ViewerItem[] = urls.map((url, idx) => ({
+          key: `inline:${idx}:${url}`,
+          kind: "image",
+          url,
+          name: url === attachment.url ? (attachment.name || label) : `图片 ${idx + 1}`,
+          title: url === attachment.url ? (attachment.name || label) : `图片 ${idx + 1}`,
+        }));
+        const startIndex = Math.max(0, urls.indexOf(attachment.url));
+        openViewer(items, startIndex);
+        return;
+      }
+      setImageOpen(true);
+    };
     return (
       <span className={cn("not-prose my-3 block max-w-full", className)}>
         <ImageThumbnail key={attachment.url} image={attachment}
           size={variant === "compact" ? "compact" : "large"}
-          onOpen={() => setImageOpen(true)} onError={() => setFailedUrl(attachment.url)} />
-        <ImageLightbox images={[attachment]} index={imageOpen ? 0 : null}
-          onIndexChange={() => {}} onOpenChange={setImageOpen} />
+          onOpen={handleOpenImage} onError={() => setFailedUrl(attachment.url)} />
+        {!openViewer && (
+          <ImageLightbox images={[attachment]} index={imageOpen ? 0 : null}
+            onIndexChange={() => {}} onOpenChange={setImageOpen} />
+        )}
       </span>
     );
   }

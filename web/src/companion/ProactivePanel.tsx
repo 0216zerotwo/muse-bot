@@ -14,8 +14,15 @@ import { Switch } from "./Menu";
 import { SkeletonCard } from "./Skeleton";
 
 export const DEFAULT_BRIEF_TIME = "08:00";
+export const CHECKIN_INTERVAL_OPTIONS = [2, 3, 4, 6] as const;
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
 
-/** Daily brief and check-ins; shared by the menu sheet and first-run setup. */
+function formatHourLabel(hour: number): string {
+  const normalized = ((Math.trunc(hour) % 24) + 24) % 24;
+  return `${String(normalized).padStart(2, "0")}:00`;
+}
+
+/** Daily brief and check-ins; shared by the menu sheet, settings page, and first-run setup. */
 export function RoutineFields({
   value,
   onChange,
@@ -26,6 +33,10 @@ export function RoutineFields({
   disabled?: boolean;
 }) {
   const briefOn = value.brief_time !== null;
+  const quietStart = value.quiet_start ?? 22;
+  const quietEnd = value.quiet_end ?? 9;
+  const intervalH = value.checkin_interval_h ?? 3;
+
   return (
     <div className="flex flex-col gap-3">
       <div className="c-card rounded-[22px] p-4">
@@ -55,33 +66,101 @@ export function RoutineFields({
           </label>
         )}
       </div>
-      <div className="c-card flex items-center gap-3 rounded-[22px] p-4">
-        <div className="min-w-0 flex-1">
-          <p className="text-[16px] font-semibold">主动关心</p>
-          <p className="c-muted mt-0.5 text-[13px] leading-snug">
-            白天大约每 3 小时看看它记得的事和最近的聊天，有值得说的（生日、约好的事、该跟进的事）才找你；晚上 10 点到早上 9 点不打扰。每次会用一点模型额度。
-          </p>
+      <div className="c-card rounded-[22px] p-4">
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-[16px] font-semibold">主动关心</p>
+            <p className="c-muted mt-0.5 text-[13px] leading-snug">
+              白天大约每 {intervalH} 小时看看它记得的事和最近的聊天，有值得说的（生日、约好的事、该跟进的事）才找你；{formatHourLabel(quietStart)} 到 {formatHourLabel(quietEnd)} 不打扰。每次会用一点模型额度。
+            </p>
+          </div>
+          <Switch
+            checked={value.checkins}
+            disabled={disabled}
+            label="主动关心"
+            onChange={(on) => onChange({ checkins: on })}
+          />
         </div>
-        <Switch
-          checked={value.checkins}
-          disabled={disabled}
-          label="主动关心"
-          onChange={(on) => onChange({ checkins: on })}
-        />
+        {value.checkins && (
+          <div className="mt-3 flex flex-col gap-3 border-t pt-3 c-divider">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[14.5px]">关心频率</span>
+              <div className="flex items-center gap-1.5" role="group" aria-label="关心频率">
+                {CHECKIN_INTERVAL_OPTIONS.map((hours) => {
+                  const active = intervalH === hours;
+                  return (
+                    <button
+                      key={hours}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={active}
+                      onClick={() => onChange({ checkin_interval_h: hours })}
+                      className={`min-h-8 rounded-full px-3 text-[13px] font-medium transition-colors disabled:opacity-50 ${
+                        active ? "c-primary" : "c-pressable c-muted"
+                      }`}
+                      style={active ? undefined : { background: "var(--c-fill)" }}
+                    >
+                      {hours} 小时
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[14.5px]">免打扰时段</span>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="免打扰开始时间"
+                  disabled={disabled}
+                  value={quietStart}
+                  onChange={(e) => onChange({ quiet_start: Number(e.target.value) })}
+                  className="c-bubble-agent c-focus-ring min-h-9 rounded-xl px-2.5 text-[14px]"
+                >
+                  {HOURS.map((h) => (
+                    <option key={h} value={h}>
+                      {formatHourLabel(h)}
+                    </option>
+                  ))}
+                </select>
+                <span className="c-muted text-[13px]">至</span>
+                <select
+                  aria-label="免打扰结束时间"
+                  disabled={disabled}
+                  value={quietEnd}
+                  onChange={(e) => onChange({ quiet_end: Number(e.target.value) })}
+                  className="c-bubble-agent c-focus-ring min-h-9 rounded-xl px-2.5 text-[14px]"
+                >
+                  {HOURS.map((h) => (
+                    <option key={h} value={h}>
+                      {formatHourLabel(h)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
 /**
- * Saves routines; a brief time is stored with this phone's timezone first, so
- * "8 点" means the user's 8 点 even when the bot runs on a server elsewhere.
+ * Saves routines; any time-of-day or quiet-hours setting is stored with this phone's timezone
+ * first, so local hours match the user's clock even when the server runs in another region.
  */
 export function useSaveRoutines() {
   const { client } = useClient();
   return async (changes: Partial<Routines>): Promise<Routines> => {
     const timezone = deviceTimezone();
-    if (changes.brief_time && timezone) await updateCompanionState(client, { timezone });
+    const needsTimezone = Boolean(
+      changes.brief_time ||
+        changes.checkins ||
+        changes.quiet_start !== undefined ||
+        changes.quiet_end !== undefined ||
+        changes.checkin_interval_h !== undefined,
+    );
+    if (needsTimezone && timezone) await updateCompanionState(client, { timezone });
     return updateRoutines(client, changes);
   };
 }
@@ -135,7 +214,7 @@ export function ProactivePanel() {
   return (
     <div>
       <p className="c-muted mb-3 px-1 text-[13px] leading-snug">
-        它会自己留意，在合适的时候找你。消息出现在「动态」里，开了通知还会推送到手机。
+        它会自己留意，在合适的时候找你。消息会直接发在「主要聊天」里，开了通知还会推送到手机。
       </p>
       {routines ? (
         <RoutineFields value={routines} onChange={change} disabled={busy} />

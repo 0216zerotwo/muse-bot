@@ -4,8 +4,8 @@
  * short read with its sources linked, maybe a picture, and ❤ · 讨论 · time · ⓘ. Ported in shape
  * from nanoMuse (vendor/nanomuse-web/web/src/screens/FeedScreen.tsx, GPL-3.0-or-later).
  */
-import { AlertCircle, Heart, Info, Loader2, MessageCircle, PenLine } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertCircle, Heart, Info, Loader2, MessageCircle, MessageSquarePlus, PenLine, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { MarkdownText } from "@/components/MarkdownText";
 import { useClient } from "@/providers/ClientProvider";
@@ -14,6 +14,7 @@ import { changeFeed, type FeedPayload, type FeedPost } from "../companion-api";
 import { Switch } from "../Menu";
 import { MuseSheet } from "./Sheet";
 import { EmojiIcon } from "../EmojiIcon";
+import { useOpenViewer } from "../Viewer";
 
 const AREA_EMOJI: Record<string, string> = {
   tech: "💻", ai: "🤖", finance: "📈", news: "📰", health: "🌿", food: "🍳", travel: "✈️", learning: "📚",
@@ -32,20 +33,47 @@ function ago(at: number): string {
   return `${Math.round(minutes / 1440)}天`;
 }
 
+/** Local calendar day key & readable label for feed grouping ("今天", "昨天", "M月D日"). */
+export function feedDayGroup(ts: number, now = new Date()): { key: string; label: string } {
+  const d = new Date(ts);
+  const startOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOf(now) - startOf(d)) / 86_400_000);
+  const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  if (diffDays === 0) return { key, label: "今天" };
+  if (diffDays === 1) return { key, label: "昨天" };
+  if (d.getFullYear() === now.getFullYear()) return { key, label: `${d.getMonth() + 1}月${d.getDate()}日` };
+  return { key, label: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日` };
+}
+
+/** Build a concise plain-text quote summary for discussing a feed post in chat or side chat. */
+export function feedPostQuote(post: FeedPost): string {
+  const plain = post.body
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[#*_`>~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const excerpt = plain.length > 180 ? `${plain.slice(0, 180)}…` : plain;
+  return excerpt ? `动态「${post.title}」：${excerpt}` : `动态「${post.title}」`;
+}
 
 function PostCard({
   post,
   liked,
   onLike,
   onDiscuss,
+  onDiscussInSideChat,
   onInfo,
 }: {
   post: FeedPost;
   liked: boolean;
   onLike: () => void;
   onDiscuss: () => void;
+  onDiscussInSideChat?: () => void;
   onInfo: () => void;
 }) {
+  const openViewer = useOpenViewer();
+  const [imageHidden, setImageHidden] = useState(false);
+
   return (
     <article className="flex gap-3.5 px-4 pb-2 pt-5">
       <span className="w-10 shrink-0 self-start pt-0.5" aria-hidden="true">
@@ -56,24 +84,57 @@ function PostCard({
         <div className="feed-body mt-1 text-[16px] leading-relaxed">
           <MarkdownText>{post.body}</MarkdownText>
         </div>
-        {post.image && (
-          <img
-            src={post.image}
-            alt=""
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={(event) => (event.currentTarget.style.display = "none")}
-            className="mt-3 aspect-[16/9] w-full rounded-2xl object-cover"
-            style={{ background: "var(--c-fill)" }}
-          />
+        {post.image && !imageHidden && (
+          <button
+            type="button"
+            aria-label={`查看大图：${post.title}`}
+            onClick={() => {
+              if (!openViewer || !post.image) return;
+              openViewer(
+                [
+                  {
+                    key: `feed:${post.id}`,
+                    kind: "image",
+                    url: post.image,
+                    name: `${post.title.slice(0, 32) || post.id}.jpg`,
+                    title: post.title,
+                    caption: AREA_LABEL[post.area] ?? "动态",
+                  },
+                ],
+                0,
+              );
+            }}
+            className="mt-3 block w-full overflow-hidden rounded-2xl text-left focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+          >
+            <img
+              src={post.image}
+              alt={post.title}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImageHidden(true)}
+              className="aspect-[16/9] w-full object-cover"
+              style={{ background: "var(--c-fill)" }}
+            />
+          </button>
         )}
-        <div className="-ml-2 mt-2 flex items-center">
+        <div className="-ml-2 mt-2 flex items-center gap-0.5">
           <button type="button" onClick={onLike} aria-pressed={liked} aria-label={liked ? "取消喜欢" : "喜欢"} className="c-pressable grid h-10 w-10 place-items-center rounded-full">
             <Heart className="h-[22px] w-[22px]" strokeWidth={1.8} fill={liked ? "var(--c-primary)" : "none"} style={liked ? { color: "var(--c-primary)" } : undefined} />
           </button>
           <button type="button" onClick={onDiscuss} className="c-pressable flex min-h-10 items-center gap-1.5 rounded-full px-2 text-[15px]">
             <MessageCircle className="h-[22px] w-[22px]" strokeWidth={1.8} aria-hidden="true" /> 讨论
           </button>
+          {onDiscussInSideChat && (
+            <button
+              type="button"
+              onClick={onDiscussInSideChat}
+              aria-label={`新开旁聊深聊：${post.title}`}
+              className="c-pressable c-muted flex min-h-10 items-center gap-1 rounded-full px-2 text-[13.5px]"
+            >
+              <MessageSquarePlus className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+              旁聊深聊
+            </button>
+          )}
           <span className="c-muted ml-auto text-[15px]">{ago(post.ts)}</span>
           <button type="button" onClick={onInfo} aria-label="关于这条动态" className="c-pressable grid h-10 w-10 place-items-center rounded-full">
             <Info className="h-[22px] w-[22px]" strokeWidth={1.8} />
@@ -194,48 +255,65 @@ export function FeedSettingsSheet({
   );
 }
 
-/** The 动态 tab: the steering sentence, then the posts by day. */
+/** The 动态 tab: the steering sentence, search/filter pills, then posts grouped by day. */
 export function FeedScreen({
   data,
   writing,
+  loadError,
+  onRetryLoad,
   onEditInstructions,
   onWriteNow,
   onDiscuss,
+  onDiscussInSideChat,
   onChange,
 }: {
   data: FeedPayload | null;
   /** A run was asked for and has not delivered yet. */
   writing: boolean;
+  /** Set when initial feed fetch failed so user sees a retryable error instead of a blank screen. */
+  loadError?: string | null;
+  onRetryLoad?: () => void;
   onEditInstructions: () => void;
   onWriteNow: () => void;
   onDiscuss: (post: FeedPost) => void;
+  onDiscussInSideChat?: (post: FeedPost) => void;
   onChange: (data: FeedPayload) => void;
 }) {
   const { client } = useClient();
   const [info, setInfo] = useState<FeedPost | null>(null);
   const [actionError, setActionError] = useState<{ message: string; retry: () => void } | null>(null);
-  // ❤ is kept on the server: the next run writes more of what was liked.
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<string>("all");
+  // Per-post sequence counters prevent stale in-flight like responses from clobbering newer toggles.
+  const likeSeqRef = useRef<Record<string, number>>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const liked = (id: string) => pending[id] ?? (data?.liked ?? []).includes(id);
   const toggleLike = (id: string, desired?: boolean) => {
     const on = desired ?? !liked(id);
+    const seq = (likeSeqRef.current[id] ?? 0) + 1;
+    likeSeqRef.current[id] = seq;
     setActionError(null);
     setPending((current) => ({ ...current, [id]: on }));
     changeFeed(client, "like", { id, on })
-      .then(onChange)
-      .catch((e: unknown) =>
+      .then((next) => {
+        if (likeSeqRef.current[id] !== seq) return;
+        onChange(next);
+      })
+      .catch((e: unknown) => {
+        if (likeSeqRef.current[id] !== seq) return;
         setActionError({
           message: e instanceof Error ? e.message : "操作没保存成功，请稍后再试",
           retry: () => toggleLike(id, on),
-        }),
-      )
-      .finally(() =>
+        });
+      })
+      .finally(() => {
+        if (likeSeqRef.current[id] !== seq) return;
         setPending((current) => {
           const rest = { ...current };
           delete rest[id];
           return rest;
-        }),
-      );
+        });
+      });
   };
   const removePost = (id: string) => {
     setActionError(null);
@@ -249,6 +327,54 @@ export function FeedScreen({
       );
   };
 
+  const posts = useMemo(() => data?.posts ?? [], [data?.posts]);
+  const areas = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of posts) {
+      if (p.area && !seen.has(p.area)) {
+        seen.add(p.area);
+        out.push(p.area);
+      }
+    }
+    return out;
+  }, [posts]);
+
+  const likedCount = useMemo(
+    () => posts.filter((p) => (pending[p.id] ?? (data?.liked ?? []).includes(p.id))).length,
+    [data?.liked, pending, posts],
+  );
+
+  const filteredPosts = useMemo(() => {
+    const lowered = query.trim().toLowerCase();
+    return posts.filter((post) => {
+      const isLiked = pending[post.id] ?? (data?.liked ?? []).includes(post.id);
+      if (filter === "liked" && !isLiked) return false;
+      if (filter !== "all" && filter !== "liked" && post.area !== filter) return false;
+      if (!lowered) return true;
+      return (
+        post.title.toLowerCase().includes(lowered) ||
+        post.body.toLowerCase().includes(lowered) ||
+        (AREA_LABEL[post.area] ?? post.area).toLowerCase().includes(lowered)
+      );
+    });
+  }, [data?.liked, filter, pending, posts, query]);
+
+  const groupedByDay = useMemo(() => {
+    const now = new Date();
+    const groups: Array<{ key: string; label: string; items: FeedPost[] }> = [];
+    for (const post of filteredPosts) {
+      const group = feedDayGroup(post.ts, now);
+      const last = groups[groups.length - 1];
+      if (last && last.key === group.key) {
+        last.items.push(post);
+      } else {
+        groups.push({ key: group.key, label: group.label, items: [post] });
+      }
+    }
+    return groups;
+  }, [filteredPosts]);
+
   return (
     <div className="pb-4">
       <div className="px-5 pb-2">
@@ -261,6 +387,85 @@ export function FeedScreen({
           {data?.instructions ?? "…"}
         </button>
       </div>
+
+      {posts.length > 0 && (
+        <div className="flex flex-col gap-2 px-5 pb-2 pt-1">
+          <div className="relative flex items-center">
+            <Search className="c-muted pointer-events-none absolute left-3.5 h-4 w-4" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="搜索动态"
+              placeholder="搜索动态标题、正文或话题…"
+              className="c-card min-h-10 w-full rounded-full pl-9 pr-9 text-[14px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="清空动态搜索"
+                className="c-muted absolute right-1.5 grid h-7 w-7 place-items-center rounded-full"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="筛选动态">
+            <button
+              type="button"
+              aria-pressed={filter === "all"}
+              onClick={() => setFilter("all")}
+              className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors ${filter === "all" ? "c-primary" : "c-pressable c-muted"}`}
+              style={filter === "all" ? undefined : { background: "var(--c-fill)" }}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              aria-pressed={filter === "liked"}
+              onClick={() => setFilter("liked")}
+              className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors ${filter === "liked" ? "c-primary" : "c-pressable c-muted"}`}
+              style={filter === "liked" ? undefined : { background: "var(--c-fill)" }}
+            >
+              已喜欢{likedCount > 0 ? ` (${likedCount})` : ""}
+            </button>
+            {areas.map((area) => {
+              const active = filter === area;
+              return (
+                <button
+                  key={area}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter(area)}
+                  className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors ${active ? "c-primary" : "c-pressable c-muted"}`}
+                  style={active ? undefined : { background: "var(--c-fill)" }}
+                >
+                  {AREA_EMOJI[area] ?? "📝"} {AREA_LABEL[area] ?? area}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {loadError && !data && (
+        <div className="c-card mx-5 mt-3 flex flex-col items-center rounded-3xl px-6 py-7 text-center" role="alert">
+          <AlertCircle className="c-danger h-7 w-7" aria-hidden="true" />
+          <p className="mt-2.5 text-[15.5px] font-semibold">动态没加载出来</p>
+          <p className="c-muted mt-1 max-w-xs text-[13.5px] leading-relaxed">{loadError}</p>
+          {onRetryLoad && (
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="c-primary mt-4 min-h-10 rounded-full px-5 text-[14px] font-semibold"
+            >
+              重试
+            </button>
+          )}
+        </div>
+      )}
 
       {actionError && (
         <div className="c-card mx-4 my-2 flex items-center gap-3 rounded-2xl px-4 py-3" role="alert">
@@ -300,20 +505,49 @@ export function FeedScreen({
             现在就写一期
           </button>
         </div>
+      ) : posts.length > 0 && filteredPosts.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 px-8 pt-10 text-center">
+          <p className="text-[15.5px] font-semibold">没有符合条件的动态</p>
+          <p className="c-muted text-[13.5px]">试试清空搜索关键词或切回「全部」</p>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+              setFilter("all");
+            }}
+            className="c-pressable mt-2 min-h-9 rounded-full px-4 text-[13.5px] font-medium"
+            style={{ background: "var(--c-fill)" }}
+          >
+            重置筛选
+          </button>
+        </div>
       ) : (
-        <ul className="c-divider divide-y">
-          {(data?.posts ?? []).map((post) => (
-            <li key={post.id}>
-              <PostCard
-                post={post}
-                liked={liked(post.id)}
-                onLike={() => toggleLike(post.id)}
-                onDiscuss={() => onDiscuss(post)}
-                onInfo={() => setInfo(post)}
-              />
-            </li>
+        <div className="flex flex-col">
+          {groupedByDay.map((group) => (
+            <section key={group.key}>
+              <h3
+                data-testid="feed-day-heading"
+                className="c-muted px-5 pb-1 pt-3 text-[12.5px] font-semibold tracking-wide"
+              >
+                {group.label}
+              </h3>
+              <ul className="c-divider divide-y">
+                {group.items.map((post) => (
+                  <li key={post.id}>
+                    <PostCard
+                      post={post}
+                      liked={liked(post.id)}
+                      onLike={() => toggleLike(post.id)}
+                      onDiscuss={() => onDiscuss(post)}
+                      onDiscussInSideChat={onDiscussInSideChat ? () => onDiscussInSideChat(post) : undefined}
+                      onInfo={() => setInfo(post)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
           ))}
-        </ul>
+        </div>
       )}
 
       <MuseSheet open={info !== null} onClose={() => setInfo(null)} title={info?.title}>
