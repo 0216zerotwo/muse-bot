@@ -17,6 +17,8 @@ import {
   updateCompanionState,
   type CompanionChanges,
   type CompanionState,
+  type FeedPost,
+  type Helper,
 } from "./companion-api";
 import { CompanionScreen } from "./CompanionScreen";
 import { CompanionTheme } from "./CompanionTheme";
@@ -72,8 +74,8 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
   const [helpersData, setHelpersData] = useState<HelpersPayload | null>(null);
   const [editingHelper, setEditingHelper] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState(false);
-  // From settings: a message to start in the main chat, and 教它做 (the browser, recording).
-  const [draftRequest, setDraftRequest] = useState<{ text: string; at: number } | null>(null);
+  // From settings / feed / palette: a message to start in the target chat, and 教它做 (the browser, recording).
+  const [draftRequest, setDraftRequest] = useState<{ text: string; quote?: string | null; chatId?: string | null; at: number } | null>(null);
   const [jumpRequest, setJumpRequest] = useState<{ chatId: string; turnId: string; at: number } | null>(null);
   const [teachRequest, setTeachRequest] = useState(0);
   const [order, setOrder] = useTabOrder();
@@ -204,9 +206,16 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
   useEffect(loadHelpers, [loadHelpers, sessions]);
   const openHelper = helpersData?.helpers.find((h) => h.chat_id === sideChatId) ?? null;
   const openGroup = helpersData?.groups.find((g) => g.chat_id === sideChatId) ?? null;
-  const groupNames = openGroup
-    ? openGroup.members.map((id) => helpersData?.helpers.find((h) => h.id === id)?.name).filter(Boolean).join("、")
-    : "";
+  const openGroupMembers = useMemo(
+    () =>
+      openGroup
+        ? openGroup.members
+            .map((id) => helpersData?.helpers.find((h) => h.id === id))
+            .filter((h): h is Helper => h !== undefined)
+        : undefined,
+    [helpersData?.helpers, openGroup],
+  );
+  const groupNames = openGroupMembers ? openGroupMembers.map((h) => h.name).join("、") : "";
   // A helper's or a group's chat reads as a conversation in a chat app; ‹ goes back to the 帮手 list.
   const chatApp = useMemo((): ChatApp | undefined => {
     if (!sideChatId || (!openHelper && !openGroup) || !companion) return undefined;
@@ -263,6 +272,20 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [createChat]);
+
+  const handleDiscussFeedInSideChat = useCallback(
+    async (_post: FeedPost, draftText: string, summaryQuote: string) => {
+      try {
+        const newId = await createChat();
+        setSideChatId(newId);
+        setTab("chat");
+        setDraftRequest({ text: draftText, quote: summaryQuote, chatId: newId, at: Date.now() });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [createChat],
+  );
 
   const handleForkChat = useCallback(
     async (message: UIMessage) => {
@@ -390,6 +413,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
           }
           sideName={openHelper?.name ?? openGroup?.name}
           chatApp={chatApp}
+          groupMembers={openGroupMembers}
           sideFace={
             openHelper ? <Avatar emoji={openHelper.emoji} avatar={openHelper.avatar} size={64} /> : undefined
           }
@@ -399,7 +423,12 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
             setSideChatId(id);
             loadHelpers();
           }}
-          draftRequest={sideChatId ? null : draftRequest}
+          onDiscussInSideChat={handleDiscussFeedInSideChat}
+          draftRequest={
+            draftRequest && (!draftRequest.chatId ? !sideChatId : draftRequest.chatId === session.chatId)
+              ? draftRequest
+              : null
+          }
           composerFocusRequest={composerFocusRequest}
           memoryOpenRequest={memoryOpenRequest}
           onMemoryRequestHandled={() => setMemoryOpenRequest(0)}
@@ -543,6 +572,12 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
               openTab("chat");
               setAppearance(true);
             }}
+            onRestored={() => {
+              reloadLook();
+              loadHelpers();
+              void refresh();
+              setBookmarksVersion((n) => n + 1);
+            }}
           />
         </LazyBoundary>
       )}
@@ -592,6 +627,10 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
               setMemoryOpenRequest((n) => n + 1);
             }}
             onExportChat={() => void handleExportChat(shownId ?? chatId, session?.title || companion.name)}
+            onUsePrompt={(text) => {
+              setTab("chat");
+              setDraftRequest({ text, chatId: shownId ?? chatId, at: Date.now() });
+            }}
             onToggleTheme={() => {
               const mode = themeMode();
               const currentlyDark =

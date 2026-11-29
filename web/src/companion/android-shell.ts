@@ -32,6 +32,10 @@ interface AndroidShell {
   shareText?(text: string, title?: string): void;
   /** Trigger lightweight native haptic feedback ("light" | "medium" | "heavy"). */
   haptic?(kind?: "light" | "medium" | "heavy"): void;
+  /** Sync Android status/navigation bar colors and icon polarity with Web theme. */
+  setSystemBarTheme?(mode: "dark" | "light" | "system"): void;
+  /** Write UTF-8 text/JSON to FilesProvider.SHARED and open the Android system share/save sheet. */
+  saveTextFile?(content: string, filename: string, mimeType?: string): void;
 }
 
 /** What the app's ＋ sheet picked: the page fetches each from the app (never the server). */

@@ -261,11 +261,23 @@ export const CodeBlock = memo(function CodeBlock({
   }, [code, deferHighlight]);
   const copyLabel = copied ? t("code.copied") : t("code.copyAria");
 
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
   const onCopy = useCallback(() => {
     void copyTextToClipboard(plainCode).then((ok) => {
       if (!ok) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1_500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1_500);
     });
   }, [plainCode]);
 

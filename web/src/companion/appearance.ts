@@ -6,6 +6,8 @@
  */
 import { useSyncExternalStore } from "react";
 
+import { androidShell } from "./android-shell";
+
 export type ThemeMode = "system" | "light" | "dark";
 export type PetSize = "small" | "medium" | "large";
 
@@ -43,6 +45,7 @@ function apply(dark: boolean): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   const color = dark ? meta?.dataset.themeColorDark : meta?.dataset.themeColorLight;
   if (meta && color) meta.content = color;
+  androidShell()?.setSystemBarTheme?.(dark ? "dark" : "light");
 }
 
 export function themeMode(): ThemeMode {

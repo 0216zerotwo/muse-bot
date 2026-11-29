@@ -1,5 +1,22 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { BarChart3, Bell, Cpu, Globe, GraduationCap, KeyRound, Mic, Palette, PlugZap, Server, ShieldCheck, Smartphone, Volume2 } from "lucide-react";
+import {
+  Archive,
+  BarChart3,
+  Bell,
+  Clock,
+  Cpu,
+  Globe,
+  GraduationCap,
+  KeyRound,
+  Mic,
+  Palette,
+  PlugZap,
+  Server,
+  ShieldCheck,
+  Smartphone,
+  Terminal,
+  Volume2,
+} from "lucide-react";
 
 import { fetchMcpPresets } from "@/lib/api";
 import { useClient } from "@/providers/ClientProvider";
@@ -8,7 +25,9 @@ import { androidShell } from "./android-shell";
 import {
   fetchCompanionState,
   fetchModels,
+  fetchRoutines,
   fetchSkills,
+  fetchSnippets,
   fetchUsage,
   type CompanionState,
   type ModelsPayload,
@@ -28,11 +47,26 @@ import { formatCost, formatTokens, UsagePanel } from "./UsagePanel";
 const ModelPanel = lazyScreen(() => import("./ModelPanel").then((m) => ({ default: m.ModelPanel })));
 const ModelDetail = lazyScreen(() => import("./ModelPanel").then((m) => ({ default: m.ModelDetail })));
 const SkillsPanel = lazyScreen(() => import("./SkillsPanel").then((m) => ({ default: m.SkillsPanel })));
+const PromptsPanel = lazyScreen(() => import("./PromptsPanel").then((m) => ({ default: m.PromptsPanel })));
+const ProactivePanel = lazyScreen(() => import("./ProactivePanel").then((m) => ({ default: m.ProactivePanel })));
+const BackupPanel = lazyScreen(() => import("./BackupPanel").then((m) => ({ default: m.BackupPanel })));
 const PermissionLevels = lazyScreen(() => import("./PermissionLevels").then((m) => ({ default: m.PermissionLevels })));
 const VaultPanel = lazyScreen(() => import("./VaultPanel").then((m) => ({ default: m.VaultPanel })));
 const DevicesPanel = lazyScreen(() => import("./DevicesPanel").then((m) => ({ default: m.DevicesPanel })));
 
-export type SettingsPage = "root" | "models" | "model" | "usage" | "skills" | "connections" | "permissions" | "vault" | "devices";
+export type SettingsPage =
+  | "root"
+  | "models"
+  | "model"
+  | "usage"
+  | "skills"
+  | "prompts"
+  | "proactive"
+  | "connections"
+  | "permissions"
+  | "vault"
+  | "devices"
+  | "backup";
 
 const TITLES: Record<SettingsPage, string> = {
   root: "设置",
@@ -40,10 +74,13 @@ const TITLES: Record<SettingsPage, string> = {
   model: "模型",
   usage: "用量",
   skills: "技能",
+  prompts: "快捷提示词",
+  proactive: "主动关心与早报",
   connections: "连接",
   permissions: "权限",
   vault: "安全凭证",
   devices: "设备",
+  backup: "备份与迁移",
 };
 
 /** "早报 08:00 · 关心", "关闭"; nothing while loading. */
@@ -251,8 +288,10 @@ function SettingsRoot({ onOpen, onAppearance }: { onOpen: (page: SettingsPage) =
   const [companion, setCompanion] = useState<CompanionState | null>(null);
   const [models, setModels] = useState<ModelsPayload | null>(null);
   const [usage, setUsage] = useState<UsagePayload | null>(null);
+  const [routines, setRoutines] = useState<Routines | null>(null);
   const [connected, setConnected] = useState<number | null>(null);
   const [skills, setSkills] = useState<number | null>(null);
+  const [snippetsCount, setSnippetsCount] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -265,9 +304,15 @@ function SettingsRoot({ onOpen, onAppearance }: { onOpen: (page: SettingsPage) =
     fetchUsage(token)
       .then((payload) => !cancelled && setUsage(payload))
       .catch(() => !cancelled && setUsage(null));
+    fetchRoutines(token)
+      .then((payload) => !cancelled && setRoutines(payload))
+      .catch(() => !cancelled && setRoutines(null));
     fetchSkills(token)
       .then((s) => !cancelled && setSkills(s.learned.length))
       .catch(() => !cancelled && setSkills(null));
+    fetchSnippets(token)
+      .then((payload) => !cancelled && setSnippetsCount(payload.snippets.length))
+      .catch(() => !cancelled && setSnippetsCount(null));
     fetchMcpPresets(token)
       .then((payload) => !cancelled && setConnected(payload.presets.filter(isConnected).length))
       .catch(() => !cancelled && setConnected(null));
@@ -293,6 +338,12 @@ function SettingsRoot({ onOpen, onAppearance }: { onOpen: (page: SettingsPage) =
             label="外观"
             value={`${MODE_LABEL[mode]} · 形象${SIZE_LABEL[size]}`}
             onSelect={onAppearance}
+          />
+          <MenuRow
+            icon={<Clock className="h-4 w-4" />}
+            label="主动关心与早报"
+            value={routinesShort(routines)}
+            onSelect={() => onOpen("proactive")}
           />
           {android?.speak && (
             <MenuRow
@@ -329,6 +380,12 @@ function SettingsRoot({ onOpen, onAppearance }: { onOpen: (page: SettingsPage) =
             label="技能"
             value={skills === null ? undefined : skills ? `学会了 ${skills} 个` : "还没有"}
             onSelect={() => onOpen("skills")}
+          />
+          <MenuRow
+            icon={<Terminal className="h-4 w-4" />}
+            label="快捷提示词"
+            value={snippetsCount === null ? undefined : `${snippetsCount} 条`}
+            onSelect={() => onOpen("prompts")}
           />
         </MenuGroup>
       </section>
@@ -379,6 +436,12 @@ function SettingsRoot({ onOpen, onAppearance }: { onOpen: (page: SettingsPage) =
           />
           <MenuRow icon={<KeyRound className="h-4 w-4" />} label="安全凭证" onSelect={() => onOpen("vault")} />
           <MenuRow icon={<Smartphone className="h-4 w-4" />} label="设备" onSelect={() => onOpen("devices")} />
+          <MenuRow
+            icon={<Archive className="h-4 w-4" />}
+            label="备份与迁移"
+            value="零密钥"
+            onSelect={() => onOpen("backup")}
+          />
         </MenuGroup>
       </section>
 
@@ -406,6 +469,7 @@ export function SettingsScreen({
   onDraft,
   onTeach,
   onAppearance,
+  onRestored,
 }: {
   /** The page to open on; deeper pages keep 设置 underneath, so back leads there. */
   start: SettingsPage;
@@ -417,6 +481,8 @@ export function SettingsScreen({
   onTeach: () => void;
   /** 外观: chosen on the main chat itself (see AppearanceDock). */
   onAppearance: () => void;
+  /** Called after a profile backup restore finishes so the parent shell refreshes state. */
+  onRestored?: () => void;
 }) {
   const [stack, setStack] = useState<SettingsPage[]>(start === "root" ? ["root"] : ["root", start]);
   const page = stack[stack.length - 1];
@@ -453,10 +519,13 @@ export function SettingsScreen({
           {page === "model" && modelName && <ModelDetail name={modelName} />}
           {page === "usage" && <UsagePanel active />}
           {page === "skills" && <SkillsPanel onDraft={onDraft} onTeach={onTeach} />}
+          {page === "prompts" && <PromptsPanel onDraft={onDraft} />}
+          {page === "proactive" && <ProactivePanel />}
           {page === "connections" && <ConnectionsView active />}
           {page === "permissions" && <PermissionLevels />}
           {page === "vault" && <VaultPanel />}
           {page === "devices" && <DevicesPanel onDisconnect={onLogout} />}
+          {page === "backup" && <BackupPanel onRestored={onRestored} />}
         </LazyBoundary>
       )}
     </PageSheet>

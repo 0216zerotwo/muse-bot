@@ -4,6 +4,7 @@
  * about the user on the way (已记住). Pure, so the thread and the tests share it.
  */
 import type { ToolProgressEvent, UIMessage } from "@/lib/types";
+import { androidShell } from "./android-shell";
 import type { ArtifactSaveFormat } from "./companion-api";
 
 export type FileKind =
@@ -224,8 +225,13 @@ export function downloadFilenameForCode(language?: string | null, title?: string
   return stem.toLowerCase().endsWith(`.${ext}`) ? stem : `${stem}.${ext}`;
 }
 
-/** Trigger a client-side file download from a UTF-8 text string. */
+/** Trigger a client-side file download from a UTF-8 text string (or native Android share/save sheet). */
 export function downloadTextFile(content: string, filename: string, mime = "text/plain;charset=utf-8"): boolean {
+  const android = typeof window !== "undefined" ? androidShell() : null;
+  if (android?.saveTextFile) {
+    android.saveTextFile(content, filename, mime.split(";")[0] || "text/plain");
+    return true;
+  }
   if (typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
     return false;
   }

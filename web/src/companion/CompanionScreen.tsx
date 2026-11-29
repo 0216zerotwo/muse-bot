@@ -32,6 +32,7 @@ import {
   type ComputerStatus,
   type FeedPayload,
   type FeedPost,
+  type Helper,
   type ModelsPayload,
   type TaughtStep,
   type RoutingDecision,
@@ -48,6 +49,7 @@ import { fileDraft } from "./fileKinds";
 import { textWithoutCards } from "./replyCards";
 import { GOAL_COMMAND, GoalBanner } from "./GoalBanner";
 import { BrowserFullscreen } from "./muse/BrowserPane";
+import { Avatar } from "./muse/helperPrimitives";
 import { NameLookRow } from "./muse/Identity";
 import { MessengerBar, MessengerEmpty, type ChatApp } from "./muse/Messenger";
 import { MuseHeader, MuseRoundButton } from "./muse/MuseHeader";
@@ -117,6 +119,16 @@ function streamErrorText(error: StreamError): string {
   }
 }
 
+function buildFeedQuote(post: FeedPost): string {
+  const plain = post.body
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[#*_`>~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const excerpt = plain.length > 180 ? `${plain.slice(0, 180)}…` : plain;
+  return excerpt ? `动态「${post.title}」：${excerpt}` : `动态「${post.title}」`;
+}
+
 /** Loads the thread history, then mounts the live screen on top of it. */
 export function CompanionScreen({
   session,
@@ -129,7 +141,9 @@ export function CompanionScreen({
   sideName,
   sideFace,
   chatApp,
+  groupMembers,
   onOpenChat,
+  onDiscussInSideChat,
   draftRequest,
   composerFocusRequest,
   memoryOpenRequest,
@@ -160,10 +174,14 @@ export function CompanionScreen({
   sideName?: string;
   sideFace?: ReactNode;
   chatApp?: ChatApp;
+  /** Active group's helper members, for the quick @ mention bar and scoped @ autocomplete. */
+  groupMembers?: Helper[];
   /** Open a helper's or a group's chat (from the 帮手 page). */
   onOpenChat: (chatId: string) => void;
-  /** A message to start in the box (a skill's 用一次 / 定时做 from settings). */
-  draftRequest: { text: string; at: number } | null;
+  /** Start a fresh side chat pre-filled with a feed post's quote and follow-up prompt. */
+  onDiscussInSideChat?: (post: FeedPost, draft: string, quote: string) => Promise<void> | void;
+  /** A message to start in the box (a skill's 用一次 / 定时做 from settings, or feed side chat). */
+  draftRequest: { text: string; quote?: string | null; at: number } | null;
   /** Monotonic trigger from global "/" shortcut to focus composer without overwriting draft. */
   composerFocusRequest?: number;
   /** Monotonic trigger from CommandPalette to open StatusSheet on 身份与记忆. */
@@ -197,7 +215,9 @@ export function CompanionScreen({
   const [quote, setQuote] = useState<string | null>(() => loadDraft(session.chatId)?.quote ?? null);
   const [localFocusAt, setLocalFocusAt] = useState<number | undefined>(undefined);
   useEffect(() => {
-    if (draftRequest) setDraft(draftRequest.text);
+    if (!draftRequest) return;
+    setDraft(draftRequest.text);
+    if (draftRequest.quote !== undefined) setQuote(draftRequest.quote);
   }, [draftRequest]);
   useEffect(() => {
     saveDraft(session.chatId, draft, quote);
@@ -256,7 +276,9 @@ export function CompanionScreen({
       sideName={sideName}
       sideFace={sideFace}
       chatApp={chatApp}
+      groupMembers={groupMembers}
       onOpenChat={onOpenChat}
+      onDiscussInSideChat={onDiscussInSideChat}
       teachRequest={teachRequest}
       jumpRequest={jumpRequest}
       draft={draft}
@@ -299,7 +321,9 @@ export function LiveScreen({
   sideName,
   sideFace,
   chatApp,
+  groupMembers,
   onOpenChat,
+  onDiscussInSideChat,
   teachRequest,
   jumpRequest,
   draft,
@@ -340,7 +364,9 @@ export function LiveScreen({
   sideFace?: ReactNode;
   /** A helper's or a group's chat: shown as a conversation in a chat app. */
   chatApp?: ChatApp;
+  groupMembers?: Helper[];
   onOpenChat: (chatId: string) => void;
+  onDiscussInSideChat?: (post: FeedPost, draft: string, quote: string) => Promise<void> | void;
   teachRequest: number;
   jumpRequest?: { turnId: string; at: number } | null;
   draft: string;
@@ -853,10 +879,19 @@ export function LiveScreen({
 
   /* 动态: the posts it writes; after 现在就写一期, look again until the new ones arrive. */
   const [feedData, setFeedData] = useState<FeedPayload | null>(null);
+  const [feedError, setFeedError] = useState<string | null>(null);
   const [feedSettings, setFeedSettings] = useState(false);
   const [writingSince, setWritingSince] = useState<number | null>(null);
   const loadFeed = useCallback(() => {
-    fetchFeed(token).then(setFeedData).catch(() => undefined);
+    setFeedError(null);
+    fetchFeed(token)
+      .then((next) => {
+        setFeedData(next);
+        setFeedError(null);
+      })
+      .catch((e: unknown) => {
+        setFeedError(e instanceof Error ? e.message : "加载动态失败，请稍后重试");
+      });
   }, [token]);
   useEffect(() => {
     if (ready) loadFeed();
@@ -887,12 +922,26 @@ export function LiveScreen({
 
   const discuss = useCallback(
     (post: FeedPost) => {
-      onDraft(post.prompt || `关于「${post.title}」，`);
+      const prompt = post.prompt || `关于「${post.title}」，`;
+      const summaryQuote = buildFeedQuote(post);
+      setQuote(summaryQuote);
+      onDraft(prompt);
+      setLocalFocusRequest((n) => n + 1);
       onTab("chat");
       // Asking about it says the topic is wanted: the next run leans that way.
       changeFeed(client, "discussed", { id: post.id }).then(setFeedData).catch(() => undefined);
     },
-    [client, onDraft, onTab],
+    [client, onDraft, onTab, setQuote],
+  );
+  const discussInSideChat = useCallback(
+    (post: FeedPost) => {
+      if (!onDiscussInSideChat) return;
+      const prompt = post.prompt || `关于「${post.title}」，我们深入聊聊`;
+      const summaryQuote = buildFeedQuote(post);
+      void onDiscussInSideChat(post, prompt, summaryQuote);
+      changeFeed(client, "discussed", { id: post.id }).then(setFeedData).catch(() => undefined);
+    },
+    [client, onDiscussInSideChat],
   );
 
   /* A count on 动态 of the posts since it was last opened. */
@@ -1105,9 +1154,12 @@ export function LiveScreen({
                   <FeedScreen
                     data={feedData}
                     writing={writingSince !== null}
+                    loadError={feedError}
+                    onRetryLoad={loadFeed}
                     onEditInstructions={() => setFeedSettings(true)}
                     onWriteNow={writeNow}
                     onDiscuss={discuss}
+                    onDiscussInSideChat={onDiscussInSideChat ? discussInSideChat : undefined}
                     onChange={setFeedData}
                   />
                 )}
@@ -1118,6 +1170,7 @@ export function LiveScreen({
                       onTab("chat");
                       submit(prompt);
                     }}
+                    onDraft={(prompt) => refineDraft(prompt)}
                   />
                 )}
                 {key === "goals" && (
@@ -1294,6 +1347,8 @@ export function LiveScreen({
               focusRequest={effectiveFocusRequest}
               droppedFiles={droppedFiles}
               sentHistory={sentHistory}
+              mentionScope={groupMembers}
+              isHelperChat={Boolean(chatApp)}
               toolbar={
                 !chatApp ? (
                   <ChatModelBar
@@ -1310,6 +1365,32 @@ export function LiveScreen({
                     }}
                     onCompact={() => submit("/compact")}
                   />
+                ) : groupMembers && groupMembers.length > 0 ? (
+                  <div
+                    data-testid="group-mention-bar"
+                    aria-label="快捷点名群成员"
+                    className="flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5"
+                  >
+                    {groupMembers.map((member) => (
+                      <button
+                        key={member.id}
+                        type="button"
+                        onPointerDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          const tokenText = `@${member.name} `;
+                          const next = draft.endsWith(tokenText)
+                            ? draft
+                            : `${draft}${draft && !/\s$/.test(draft) ? " " : ""}${tokenText}`;
+                          onDraft(next);
+                          setLocalFocusRequest((n) => n + 1);
+                        }}
+                        className="c-float c-pressable inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full py-1 pl-1.5 pr-2.5 text-[12.5px] font-medium"
+                      >
+                        <Avatar emoji={member.emoji} avatar={member.avatar} size={20} />
+                        <span>@{member.name}</span>
+                      </button>
+                    ))}
+                  </div>
                 ) : undefined
               }
             />

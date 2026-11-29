@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   CalendarClock,
+  Check,
   FileText,
   Globe,
   History,
   ImageIcon,
   Loader2,
   Mail,
+  PenLine,
   PlugZap,
   RefreshCw,
   Search,
   Send,
   Sparkles,
   SquareTerminal,
+  Target,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -22,7 +25,7 @@ import { fetchMcpPresets } from "@/lib/api";
 import type { McpPresetInfo, SessionAutomationJob } from "@/lib/types";
 import { useClient } from "@/providers/ClientProvider";
 
-import { fetchIdeas, refreshIdeas, type IdeasPayload } from "./companion-api";
+import { addGoal, fetchIdeas, refreshIdeas, type Idea, type IdeasPayload } from "./companion-api";
 
 import { ConnectSheet, connectTitle, isConnected, RECOMMENDED_GROUPS, recommendedPresets, ServiceLogo } from "./ConnectSheet";
 import { MenuGroup, MenuRow } from "./Menu";
@@ -189,16 +192,49 @@ export function ConnectionsView({ active }: { active: boolean }) {
     [presets],
   );
 
-  // A freshly enabled server finishes starting in the background; check back until it settles.
+  // A freshly enabled server finishes starting in the background; check back up to a bounded cap.
+  const MAX_SETTLE_POLLS = 10;
+  const pollCountRef = useRef(0);
+  const [pollExhausted, setPollExhausted] = useState(false);
   const settling = connected.some((preset) => preset.runtime_status === "connecting");
   useEffect(() => {
-    if (!active || !settling) return;
-    const timer = window.setTimeout(() => setReloadAt(Date.now()), 3000);
+    if (!settling) {
+      pollCountRef.current = 0;
+      setPollExhausted(false);
+    }
+  }, [settling]);
+  useEffect(() => {
+    if (!active || !settling || pollExhausted) return;
+    if (pollCountRef.current >= MAX_SETTLE_POLLS) {
+      setPollExhausted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pollCountRef.current += 1;
+      setReloadAt(Date.now());
+    }, 3000);
     return () => window.clearTimeout(timer);
-  }, [active, settling, presets]);
+  }, [active, settling, presets, pollExhausted]);
 
   return (
     <div className="flex flex-col gap-6 px-4">
+      {pollExhausted && settling && (
+        <div className="c-card flex items-center gap-3 rounded-2xl px-4 py-3" role="status">
+          <span className="c-muted min-w-0 flex-1 text-[13px]">部分服务仍在连接中，可手动刷新状态。</span>
+          <button
+            type="button"
+            onClick={() => {
+              pollCountRef.current = 0;
+              setPollExhausted(false);
+              setReloadAt(Date.now());
+            }}
+            className="c-pressable shrink-0 rounded-full px-3.5 py-1.5 text-[13px] font-semibold"
+            style={{ background: "var(--c-fill)" }}
+          >
+            刷新状态
+          </button>
+        </div>
+      )}
       {error && (
         <div className="c-card flex items-center gap-3 rounded-2xl px-4 py-3" role="alert">
           <AlertCircle className="c-danger h-5 w-5 shrink-0" aria-hidden="true" />
@@ -322,11 +358,28 @@ export function ConnectionsView({ active }: { active: boolean }) {
 
 /* ---------- 点子 ---------- */
 
-export function IdeasView({ active, onDo }: { active: boolean; onDo: (prompt: string) => void }) {
+function formatIdeasUpdated(generatedAt: number | undefined): string | undefined {
+  if (!generatedAt || !Number.isFinite(generatedAt)) return undefined;
+  const ms = generatedAt > 1e12 ? generatedAt : generatedAt * 1000;
+  return `更新于 ${dayLabel(ms)}`;
+}
+
+export function IdeasView({
+  active,
+  onDo,
+  onDraft,
+}: {
+  active: boolean;
+  onDo: (prompt: string) => void;
+  onDraft?: (prompt: string) => void;
+}) {
   const { client, token } = useClient();
   const [payload, setPayload] = useState<IdeasPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [goalBusyKey, setGoalBusyKey] = useState<string | null>(null);
+  const [goalSavedKeys, setGoalSavedKeys] = useState<ReadonlySet<string>>(new Set());
+  const [goalError, setGoalError] = useState<string | null>(null);
 
   const run = useCallback(
     async (refresh: boolean) => {
@@ -347,10 +400,30 @@ export function IdeasView({ active, onDo }: { active: boolean; onDo: (prompt: st
     if (active && payload === null && !loading && !error) void run(false);
   }, [active, error, loading, payload, run]);
 
+  const promoteToGoal = async (idea: Idea, key: string) => {
+    setGoalBusyKey(key);
+    setGoalError(null);
+    try {
+      await addGoal(client, {
+        title: idea.title.slice(0, 60),
+        steps: [idea.prompt.slice(0, 120) || idea.reason.slice(0, 120) || idea.title],
+        checkin: null,
+        due: null,
+        category: null,
+      });
+      setGoalSavedKeys((prev) => new Set(prev).add(key));
+    } catch (e) {
+      setGoalError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGoalBusyKey(null);
+    }
+  };
+
   return (
     <div>
       <PageTitle
         title="点子"
+        subtitle={payload?.ideas.length ? formatIdeasUpdated(payload.generated_at) : undefined}
         trailing={
           <button
             type="button"
@@ -364,6 +437,20 @@ export function IdeasView({ active, onDo }: { active: boolean; onDo: (prompt: st
           </button>
         }
       />
+      {goalError && (
+        <div className="c-card mx-4 mb-3 flex items-center gap-3 rounded-2xl px-4 py-3" role="alert">
+          <AlertCircle className="c-danger h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="c-danger min-w-0 flex-1 truncate text-[13.5px]">{goalError}</span>
+          <button
+            type="button"
+            onClick={() => setGoalError(null)}
+            className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px]"
+            style={{ background: "var(--c-fill)" }}
+          >
+            关闭
+          </button>
+        </div>
+      )}
       {error && payload && (
         <div className="c-card mx-4 mb-3 flex items-center gap-3 rounded-2xl px-4 py-3" role="alert">
           <AlertCircle className="c-danger h-4 w-4 shrink-0" aria-hidden="true" />
@@ -427,23 +514,57 @@ export function IdeasView({ active, onDo }: { active: boolean; onDo: (prompt: st
           </button>
         </div>
       ) : (
-        // A plain list, one idea per row: tap it and it starts.
         <ul className="c-divider divide-y">
-          {payload?.ideas.map((idea) => (
-            <li key={idea.title}>
-              <button
-                type="button"
-                onClick={() => onDo(idea.prompt)}
-                className="c-pressable flex w-full items-center gap-3 px-5 py-4 text-left"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[17px] font-semibold leading-snug">{idea.title}</span>
-                  {idea.reason && <span className="c-muted mt-1 block text-[15px] leading-snug">{idea.reason}</span>}
-                </span>
-                <span className="shrink-0 rounded-full px-3.5 py-1.5 text-[14px] font-semibold" style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}>去做</span>
-              </button>
-            </li>
-          ))}
+          {payload.ideas.map((idea, index) => {
+            const itemKey = `${index}-${idea.title}`;
+            const savedAsGoal = goalSavedKeys.has(itemKey);
+            const goalBusy = goalBusyKey === itemKey;
+            return (
+              <li key={itemKey} className="px-5 py-4">
+                <div className="min-w-0">
+                  <p className="text-[17px] font-semibold leading-snug">{idea.title}</p>
+                  {idea.reason && <p className="c-muted mt-1 text-[14.5px] leading-snug">{idea.reason}</p>}
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onDo(idea.prompt)}
+                    className="c-primary inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-semibold"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    立即去做
+                  </button>
+                  {onDraft && (
+                    <button
+                      type="button"
+                      onClick={() => onDraft(idea.prompt)}
+                      className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium"
+                      style={{ background: "var(--c-fill)" }}
+                    >
+                      <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
+                      填入输入框
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={goalBusy || savedAsGoal}
+                    onClick={() => void promoteToGoal(idea, itemKey)}
+                    className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium disabled:opacity-65"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    {goalBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : savedAsGoal ? (
+                      <Check className="h-3.5 w-3.5" style={{ color: "var(--c-online)" }} aria-hidden="true" />
+                    ) : (
+                      <Target className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {savedAsGoal ? "已定为目标" : "定为目标"}
+                  </button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

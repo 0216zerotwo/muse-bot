@@ -24,6 +24,30 @@
   font-size: 1.1em;
 }
 
+.math-copy-btn {
+  position: absolute;
+  top: 0.15rem;
+  right: 0.15rem;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: 9999px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--c-text-muted, inherit);
+  background: var(--c-fill, rgba(128, 128, 128, 0.14));
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.math-fit:hover .math-copy-btn,
+.math-fit:focus-within .math-copy-btn,
+.math-copy-btn:focus-visible {
+  opacity: 1;
+}
+
 /* KaTeX tags are out of flow; reserve equal space to keep the formula centered. */
 .math-fit .katex-html:has(> .tag) {
   padding-inline: calc(var(--math-tag-width) + 1em);

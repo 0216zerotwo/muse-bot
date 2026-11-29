@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowUp, FileText, Loader2, Mic, Plus, Quote, Square, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, FileText, Loader2, Mic, Pin, Plus, Quote, Square, X } from "lucide-react";
 
 import type { SendAttachment } from "@/hooks/useNanobotStream";
 import { useVoiceRecorder, type VoiceRecorderErrorKey } from "@/hooks/useVoiceRecorder";
@@ -8,7 +8,16 @@ import { encodeImage } from "@/lib/imageEncode";
 import { useClient } from "@/providers/ClientProvider";
 
 import { androidShell, type PickedFile } from "./android-shell";
-import { fetchHelpers, fetchSkills, type Helper, type SkillInfo } from "./companion-api";
+import {
+  expandSnippetTemplate,
+  fetchHelpers,
+  fetchSkills,
+  fetchSnippets,
+  SNIPPETS_CHANGED_EVENT,
+  type Helper,
+  type PromptSnippet,
+  type SkillInfo,
+} from "./companion-api";
 import { GOAL_COMMAND } from "./GoalBanner";
 
 /**
@@ -60,6 +69,19 @@ function tapHaptic(ms = 8): void {
   }
 }
 
+const MAIN_ONLY_PRESET_KEYS = new Set(["goal", "compact"]);
+
+interface SlashOption {
+  id: string;
+  kind: "snippet" | "preset" | "skill";
+  key: string;
+  label: string;
+  detail: string;
+  text: string;
+  category?: string;
+  pinned?: boolean;
+}
+
 export function Composer({
   value,
   onChange,
@@ -76,6 +98,8 @@ export function Composer({
   droppedFiles = null,
   sentHistory,
   toolbar,
+  mentionScope,
+  isHelperChat = false,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -99,8 +123,14 @@ export function Composer({
   sentHistory?: string[];
   /** Optional compact bar rendered directly above the composer pill (e.g. model/context picker). */
   toolbar?: ReactNode;
+  /** When inside a group chat, restrict @ mentions strictly to this member list without truncating. */
+  mentionScope?: Helper[];
+  /** Inside helper or group chats, hide main-thread-only control commands while keeping prompt snippets & skills. */
+  isHelperChat?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const slashListRef = useRef<HTMLUListElement>(null);
+  const mentionListRef = useRef<HTMLUListElement>(null);
   useEffect(() => {
     const box = textareaRef.current;
     if (!focusRequest || !box) return;
@@ -120,14 +150,20 @@ export function Composer({
   const activeValueDismissed = dismissedValue === value;
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
   const stashedDraftRef = useRef("");
+  const [caretPos, setCaretPos] = useState<number | null>(null);
+
+  const effectiveCaret = caretPos !== null && caretPos <= value.length ? caretPos : value.length;
+  const beforeCaret = value.slice(0, effectiveCaret);
+  const afterCaret = value.slice(effectiveCaret);
 
   /* @名字: name a helper to hand this to. Typing "@" lists them; picking one fills its name in. */
   const { token } = useClient();
   const [helpers, setHelpers] = useState<Helper[] | null>(null);
-  const mention = /(?:^|\s)@([^\s@]{0,12})$/.exec(value)?.[1];
+  const mentionMatch = /(?:^|\s)@([^\s@]{0,20})$/.exec(beforeCaret);
+  const mention = mentionMatch?.[1];
   const mentionOpen = mention !== undefined;
   useEffect(() => {
-    if (!mentionOpen) return;
+    if (!mentionOpen || mentionScope) return;
     let cancelled = false;
     fetchHelpers(token)
       .then((payload) => {
@@ -139,19 +175,48 @@ export function Composer({
     return () => {
       cancelled = true;
     };
-  }, [mentionOpen, token]);
-  const mentionable = activeValueDismissed || mention === undefined ? [] : (helpers ?? []).filter((h) => h.name.includes(mention)).slice(0, 5);
+  }, [mentionOpen, mentionScope, token]);
+
+  const mentionSource = mentionScope ?? helpers ?? [];
+  const mentionable = useMemo(() => {
+    if (activeValueDismissed || mention === undefined) return [];
+    const lowered = mention.toLowerCase();
+    const matched = mentionSource.filter(
+      (h) => !lowered || h.name.toLowerCase().includes(lowered) || h.title.toLowerCase().includes(lowered),
+    );
+    return mentionScope ? matched : matched.slice(0, 12);
+  }, [activeValueDismissed, mention, mentionScope, mentionSource]);
+
   const pickHelper = (helper: Helper) => {
     setMentionIndex(0);
     setDismissedValue(null);
-    onChange(value.replace(/@[^\s@]{0,12}$/, `@${helper.name} `));
-    textareaRef.current?.focus();
+    const replacedBefore = beforeCaret.replace(/@[^\s@]{0,20}$/, `@${helper.name} `);
+    const nextValue = `${replacedBefore}${afterCaret}`;
+    const nextCaret = replacedBefore.length;
+    setCaretPos(nextCaret);
+    onChange(nextValue);
+    window.requestAnimationFrame(() => {
+      const box = textareaRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(nextCaret, nextCaret);
+    });
   };
 
-  /* "/" at the start: built-in presets plus skills the companion has learned. */
+  /* "/" menu: custom prompt snippets + built-in presets + learned skills (works in helper/group chats too). */
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
-  const slash = /^\/(\S{0,20})$/.exec(value)?.[1];
+  const [snippets, setSnippets] = useState<PromptSnippet[] | null>(null);
+  const [snippetsTick, setSnippetsTick] = useState(0);
+  const slashMatch = /(?:^|\s)\/([^\s/]{0,32})$/.exec(beforeCaret);
+  const slash = slashMatch?.[1];
   const slashOpen = slash !== undefined;
+
+  useEffect(() => {
+    const onSnippetsChanged = () => setSnippetsTick((n) => n + 1);
+    window.addEventListener(SNIPPETS_CHANGED_EVENT, onSnippetsChanged);
+    return () => window.removeEventListener(SNIPPETS_CHANGED_EVENT, onSnippetsChanged);
+  }, []);
+
   useEffect(() => {
     if (!slashOpen) return;
     let cancelled = false;
@@ -162,32 +227,106 @@ export function Composer({
       .catch(() => {
         if (!cancelled) setSkills((prev) => prev ?? []);
       });
+    fetchSnippets(token)
+      .then((payload) => {
+        if (!cancelled) setSnippets(payload.snippets);
+      })
+      .catch(() => {
+        if (!cancelled) setSnippets((prev) => prev ?? []);
+      });
     return () => {
       cancelled = true;
     };
-  }, [slashOpen, token]);
-  const slashItems = [
-    ...SLASH_PRESETS,
-    ...(skills ?? [])
-      .filter((s) => !SLASH_PRESETS.some((p) => p.key === s.name))
+  }, [slashOpen, snippetsTick, token]);
+
+  const slashItems = useMemo<SlashOption[]>(() => {
+    const snippetItems: SlashOption[] = (snippets ?? []).map((s) => ({
+      id: `snippet:${s.id}`,
+      kind: "snippet",
+      key: s.command,
+      label: s.title,
+      detail: s.body.replace(/\s+/g, " ").trim(),
+      text: s.body,
+      category: s.category,
+      pinned: s.pinned,
+    }));
+    const snippetKeys = new Set(snippetItems.map((item) => item.key.toLowerCase()));
+    const presetItems: SlashOption[] = SLASH_PRESETS
+      .filter((p) => !isHelperChat || !MAIN_ONLY_PRESET_KEYS.has(p.key))
+      .map((p) => ({
+        id: `preset:${p.key}`,
+        kind: "preset",
+        key: p.key,
+        label: p.label,
+        detail: p.detail,
+        text: p.text,
+      }));
+    const presetKeys = new Set(presetItems.map((item) => item.key.toLowerCase()));
+    const skillItems: SlashOption[] = (skills ?? [])
+      .filter((s) => !presetKeys.has(s.name.toLowerCase()) && !snippetKeys.has(s.name.toLowerCase()))
       .map((s) => ({
+        id: `skill:${s.name}`,
+        kind: "skill",
         key: s.name,
         label: s.name,
         detail: s.description || "学会的技能",
         text: `用「${s.name}」技能帮我：`,
-      })),
-  ];
-  const pickable =
-    activeValueDismissed || slash === undefined
-      ? []
-      : slashItems.filter(
-          (p) => !slash || p.key.toLowerCase().includes(slash.toLowerCase()) || p.label.toLowerCase().includes(slash.toLowerCase()),
-        );
-  const pickPreset = (preset: (typeof SLASH_PRESETS)[number]) => {
+      }));
+    return [...snippetItems, ...presetItems, ...skillItems];
+  }, [isHelperChat, skills, snippets]);
+
+  const pickable = useMemo(() => {
+    if (activeValueDismissed || slash === undefined) return [];
+    const lowered = slash.toLowerCase();
+    if (!lowered) return slashItems;
+    return slashItems.filter(
+      (p) =>
+        p.key.toLowerCase().includes(lowered) ||
+        p.label.toLowerCase().includes(lowered) ||
+        (p.category ?? "").toLowerCase().includes(lowered) ||
+        p.detail.toLowerCase().includes(lowered),
+    );
+  }, [activeValueDismissed, slash, slashItems]);
+
+  const pickPreset = (preset: SlashOption) => {
     setSlashIndex(0);
     setDismissedValue(null);
-    onChange(preset.text);
-    textareaRef.current?.focus();
+    const prefixWithoutToken = beforeCaret.replace(/(?:^|\s)\/[^\s/]{0,32}$/, "").trim();
+    const suffixText = afterCaret.trim();
+    const draftRemainder = [prefixWithoutToken, suffixText].filter(Boolean).join("\n");
+    const hasPlaceholder = /\{\{\s*input\s*\}\}/i.test(preset.text);
+    const usedQuote = !draftRemainder && hasPlaceholder && Boolean(quote?.trim());
+    const inputToFill = draftRemainder || (usedQuote ? (quote ?? "").trim() : "");
+
+    let nextText: string;
+    let cursorStart: number;
+    let cursorEnd: number;
+
+    if (preset.kind === "snippet" || hasPlaceholder) {
+      const expanded = expandSnippetTemplate(preset.text, inputToFill);
+      nextText = expanded.text;
+      cursorStart = expanded.cursorStart;
+      cursorEnd = expanded.cursorEnd;
+      if (usedQuote) onClearQuote?.();
+    } else if (draftRemainder) {
+      nextText = `${preset.text}${preset.text.endsWith("：") || preset.text.endsWith(" ") ? "" : " "}${draftRemainder}`;
+      cursorStart = nextText.length;
+      cursorEnd = nextText.length;
+    } else {
+      nextText = preset.text;
+      cursorStart = nextText.length;
+      cursorEnd = nextText.length;
+    }
+
+    setCaretPos(cursorStart);
+    onChange(nextText);
+    const applyFocusAndSelection = () => {
+      const box = textareaRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(cursorStart, cursorEnd);
+    };
+    window.requestAnimationFrame(applyFocusAndSelection);
   };
 
   useEffect(() => {
@@ -203,6 +342,16 @@ export function Composer({
   useEffect(() => {
     setMentionIndex(0);
   }, [mention, mentionable.length]);
+
+  useEffect(() => {
+    if (pickable.length === 0) return;
+    slashListRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [slashIndex, pickable.length]);
+
+  useEffect(() => {
+    if (mentionable.length === 0) return;
+    mentionListRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [mentionIndex, mentionable.length]);
 
   useEffect(() => () => {
     if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
@@ -265,7 +414,7 @@ export function Composer({
           setDismissedValue(value);
           return;
         }
-        if (event.key === "Enter" && !event.shiftKey) {
+        if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
           event.preventDefault();
           const chosen = pickable[slashIndex] ?? pickable[0];
           if (chosen) pickPreset(chosen);
@@ -287,7 +436,7 @@ export function Composer({
           setDismissedValue(value);
           return;
         }
-        if (event.key === "Enter" && !event.shiftKey) {
+        if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
           event.preventDefault();
           const chosen = mentionable[mentionIndex] ?? mentionable[0];
           if (chosen) pickHelper(chosen);
@@ -490,11 +639,11 @@ export function Composer({
         </p>
       )}
       {pickable.length > 0 && (
-        <ul className="c-float max-h-[40vh] overflow-y-auto rounded-[22px] py-1" aria-label="快捷指令">
+        <ul ref={slashListRef} className="c-float max-h-[40vh] overflow-y-auto rounded-[22px] py-1" aria-label="快捷指令">
           {pickable.map((preset, index) => {
             const active = index === slashIndex;
             return (
-              <li key={preset.key}>
+              <li key={preset.id}>
                 <button
                   type="button"
                   data-active={active ? "true" : undefined}
@@ -505,7 +654,10 @@ export function Composer({
                   className="c-pressable flex w-full items-baseline gap-2 px-4 py-2 text-left"
                   style={active ? { background: "color-mix(in srgb, var(--c-primary) 13%, transparent)" } : undefined}
                 >
-                  <span className="text-[15px] font-medium">{preset.label}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[15px] font-medium">
+                    {preset.pinned && <Pin className="h-3 w-3" style={{ color: "var(--c-primary)" }} aria-hidden="true" />}
+                    {preset.label}
+                  </span>
                   <span className="c-muted min-w-0 flex-1 truncate text-[12.5px]">{preset.detail}</span>
                   <span className="c-muted shrink-0 font-mono text-[12px]">/{preset.key}</span>
                 </button>
@@ -515,7 +667,7 @@ export function Composer({
         </ul>
       )}
       {mentionable.length > 0 && (
-        <ul className="c-float overflow-hidden rounded-[22px] py-1" aria-label="叫哪个帮手">
+        <ul ref={mentionListRef} className="c-float max-h-[40vh] overflow-y-auto rounded-[22px] py-1" aria-label="叫哪个帮手">
           {mentionable.map((helper, index) => {
             const active = index === mentionIndex;
             return (
@@ -615,8 +767,12 @@ export function Composer({
               value={value}
               onChange={(event) => {
                 if (historyIndex !== null) setHistoryIndex(null);
+                setCaretPos(event.target.selectionStart);
                 onChange(event.target.value);
               }}
+              onSelect={(event) => setCaretPos(event.currentTarget.selectionStart)}
+              onClick={(event) => setCaretPos(event.currentTarget.selectionStart)}
+              onKeyUp={(event) => setCaretPos(event.currentTarget.selectionStart)}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
               onFocus={() => {

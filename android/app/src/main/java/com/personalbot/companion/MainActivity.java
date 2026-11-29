@@ -13,7 +13,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +27,7 @@ import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
@@ -49,9 +52,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -137,6 +142,13 @@ public class MainActivity extends Activity {
                     + "try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{"
                     + "writeText:function(t){b.copy(String(t));return Promise.resolve();},"
                     + "readText:function(){return Promise.reject(new Error('unsupported'));}}});}catch(e){}}"
+                    + "if(!window.__pbThemeHooked&&b&&b.setSystemBarTheme){window.__pbThemeHooked=true;"
+                    + "var lastBarTheme='';var syncBar=function(){try{var el=document.documentElement;"
+                    + "var dark=el.classList.contains('dark')||el.getAttribute('data-theme')==='dark'"
+                    + "||(el.style&&el.style.colorScheme==='dark');"
+                    + "var m=dark?'dark':'light';if(m!==lastBarTheme){lastBarTheme=m;b.setSystemBarTheme(m);}}catch(e){}};"
+                    + "syncBar();try{new MutationObserver(syncBar).observe(document.documentElement,"
+                    + "{attributes:true,attributeFilter:['class','data-theme','style']});}catch(e){}}"
                     + "})()";
 
     private static final Pattern HTTP_URL_IN_TEXT = Pattern.compile("(?i)https?://[^\\s\"'<>]+");
@@ -256,7 +268,7 @@ public class MainActivity extends Activity {
         if (!single && !multiple) return new ShareOutcome(false, false);
 
         boolean hasText = false;
-        if (single) {
+        if (single || multiple) {
             CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
             if (text != null && !text.toString().trim().isEmpty()) {
                 String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
@@ -1081,6 +1093,98 @@ public class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void applySystemBarTheme(String mode) {
+        if (!isAlive()) return;
+        boolean dark;
+        if ("dark".equalsIgnoreCase(mode)) {
+            dark = true;
+        } else if ("light".equalsIgnoreCase(mode)) {
+            dark = false;
+        } else {
+            int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            dark = nightMask == Configuration.UI_MODE_NIGHT_YES;
+        }
+        int bg = dark ? Color.parseColor("#0F0F12") : Color.parseColor("#F6F6F8");
+        Window window = getWindow();
+        if (window == null) return;
+        window.setStatusBarColor(bg);
+        window.setNavigationBarColor(bg);
+        if (root != null) root.setBackgroundColor(bg);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        } else {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (dark) {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            } else {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    private static final int MAX_SAVE_TEXT_BYTES = 20 * 1024 * 1024;
+
+    private void saveTextFileNative(String content, String filename, String mimeType) {
+        if (!isAlive() || content == null) return;
+        final byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_SAVE_TEXT_BYTES) {
+            runOnUiThread(() -> {
+                if (isAlive()) Toast.makeText(this, "导出文件过大，无法保存", Toast.LENGTH_LONG).show();
+            });
+            return;
+        }
+        final String cleanMime = FilesProvider.cleanMime(mimeType) != null
+                ? FilesProvider.cleanMime(mimeType)
+                : "text/plain";
+        final String rawName = (filename == null || filename.trim().isEmpty()) ? "export.txt" : filename.trim();
+        final String safeName = FilesProvider.ensureExtension(rawName, cleanMime);
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                File file = FilesProvider.newFile(app, FilesProvider.SHARED, safeName);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                }
+                final Uri uri = FilesProvider.uriFor(FilesProvider.SHARED, file);
+                final String detected = FilesProvider.typeOf(file.getName());
+                final String shareMime = "application/octet-stream".equals(detected) ? cleanMime : detected;
+                runOnUiThread(() -> {
+                    if (!isAlive()) return;
+                    Intent send = new Intent(Intent.ACTION_SEND)
+                            .setType(shareMime)
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .putExtra(Intent.EXTRA_SUBJECT, file.getName())
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    send.setClipData(ClipData.newRawUri(file.getName(), uri));
+                    try {
+                        startActivity(Intent.createChooser(send, "保存或分享「" + file.getName() + "」"));
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(MainActivity.this, "没有可保存或分享的应用", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "saveTextFile failed: " + e.getMessage());
+                runOnUiThread(() -> {
+                    if (isAlive()) Toast.makeText(MainActivity.this, "保存文件失败，稍后再试", Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "save-text-file").start();
+    }
+
     /** Called from JavaScript as {@code window.PersonalBotAndroid}. */
     private final class Bridge {
         @JavascriptInterface
@@ -1332,6 +1436,19 @@ public class MainActivity extends Activity {
                 if (!isAlive() || web == null) return;
                 web.performHapticFeedback(constant);
             });
+        }
+
+        @JavascriptInterface
+        public void setSystemBarTheme(String mode) {
+            if (!isCompanionOrigin() && !isSetupOrigin()) return;
+            final String normalized = mode == null ? "system" : mode.trim();
+            runOnUiThread(() -> MainActivity.this.applySystemBarTheme(normalized));
+        }
+
+        @JavascriptInterface
+        public void saveTextFile(String content, String filename, String mimeType) {
+            if (!isCompanionOrigin() || content == null) return;
+            MainActivity.this.saveTextFileNative(content, filename, mimeType);
         }
     }
 

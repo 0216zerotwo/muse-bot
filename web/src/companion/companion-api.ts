@@ -50,6 +50,12 @@ export interface Routines {
   brief_time: string | null;
   /** A look every few hours during the day; writes only when it is worth it. */
   checkins: boolean;
+  /** Quiet hours start hour (0..23, default 22). */
+  quiet_start?: number;
+  /** Quiet hours end hour (0..23, default 9). */
+  quiet_end?: number;
+  /** Check-in interval in hours (2 | 3 | 4 | 6, default 3). */
+  checkin_interval_h?: number;
 }
 
 export async function fetchRoutines(token: string): Promise<Routines> {
@@ -1022,6 +1028,8 @@ export interface FeedPost {
   image: string | null;
   /** A follow-up the user might ask, or "". */
   prompt: string;
+  /** Canonical source link when captured by the server. */
+  link?: string | null;
 }
 
 export interface FeedPayload {
@@ -1901,4 +1909,214 @@ export function removeBookmark(
     action: "remove",
     ...target,
   });
+}
+
+/* ---------- 快捷提示词模板库: user & default slash prompt snippets ---------- */
+
+export interface PromptSnippet {
+  id: string;
+  title: string;
+  command: string;
+  body: string;
+  category: string;
+  pinned: boolean;
+  builtin: boolean;
+  updated_at_ms: number;
+}
+
+export interface SnippetsPayload {
+  snippets: PromptSnippet[];
+  reserved_commands: string[];
+  item?: PromptSnippet;
+}
+
+export const SNIPPETS_CHANGED_EVENT = "companion:snippets-changed";
+
+export const SNIPPET_COMMAND_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/** Normalize a slash command string (lowercase, strip leading slashes and surrounding spaces). */
+export function normalizeSnippetCommand(raw: string): string {
+  return raw.trim().replace(/^\/+/, "").toLowerCase();
+}
+
+/** Expand a prompt snippet template, substituting {{input}} and returning the target caret position. */
+export function expandSnippetTemplate(
+  template: string,
+  existingInput = "",
+): { text: string; cursorStart: number; cursorEnd: number } {
+  const placeholder = /\{\{\s*input\s*\}\}/i;
+  const trimmedInput = existingInput.trim();
+  const match = placeholder.exec(template);
+  if (match && match.index !== undefined) {
+    const start = match.index;
+    const before = template.slice(0, start);
+    const after = template.slice(start + match[0].length).replace(/\{\{\s*input\s*\}\}/gi, trimmedInput);
+    const text = `${before}${trimmedInput}${after}`;
+    const caret = start + trimmedInput.length;
+    return { text, cursorStart: caret, cursorEnd: caret };
+  }
+  if (trimmedInput) {
+    const sep = template.includes("\n") ? "\n" : template.endsWith("：") || template.endsWith(":") || template.endsWith(" ") ? "" : " ";
+    const text = `${template}${sep}${trimmedInput}`;
+    return { text, cursorStart: text.length, cursorEnd: text.length };
+  }
+  return { text: template, cursorStart: template.length, cursorEnd: template.length };
+}
+
+export async function fetchSnippets(token: string, signal?: AbortSignal): Promise<SnippetsPayload> {
+  const res = await fetchWithTimeout(
+    "/api/webui/companion/snippets",
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: "same-origin",
+      signal,
+    },
+    20_000,
+  );
+  if (!res.ok) throw new Error(await readApiError(res, "snippets failed"));
+  const payload = (await res.json()) as Partial<SnippetsPayload>;
+  return {
+    snippets: Array.isArray(payload.snippets) ? payload.snippets : [],
+    reserved_commands: Array.isArray(payload.reserved_commands) ? payload.reserved_commands : [],
+  };
+}
+
+export function createSnippet(
+  client: NanobotClient,
+  input: { title: string; command: string; body: string; category?: string; pinned?: boolean },
+): Promise<SnippetsPayload> {
+  return client.requestMutation<SnippetsPayload>("companion.snippets.change", {
+    action: "create",
+    title: input.title,
+    command: input.command,
+    body: input.body,
+    ...(input.category !== undefined ? { category: input.category } : {}),
+    ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+  });
+}
+
+export function updateSnippet(
+  client: NanobotClient,
+  id: string,
+  changes: { title?: string; command?: string; body?: string; category?: string; pinned?: boolean },
+): Promise<SnippetsPayload> {
+  return client.requestMutation<SnippetsPayload>("companion.snippets.change", {
+    action: "update",
+    id,
+    ...(changes.title !== undefined ? { title: changes.title } : {}),
+    ...(changes.command !== undefined ? { command: changes.command } : {}),
+    ...(changes.body !== undefined ? { body: changes.body } : {}),
+    ...(changes.category !== undefined ? { category: changes.category } : {}),
+    ...(changes.pinned !== undefined ? { pinned: changes.pinned } : {}),
+  });
+}
+
+export function deleteSnippet(client: NanobotClient, id: string): Promise<SnippetsPayload> {
+  return client.requestMutation<SnippetsPayload>("companion.snippets.change", {
+    action: "delete",
+    id,
+  });
+}
+
+export function resetDefaultSnippets(client: NanobotClient): Promise<SnippetsPayload> {
+  return client.requestMutation<SnippetsPayload>("companion.snippets.change", {
+    action: "reset_defaults",
+  });
+}
+
+/* ---------- 零密钥脱敏个人档案备份与恢复: zero-secret profile backup & restore ---------- */
+
+export const PROFILE_BACKUP_SECTIONS = [
+  "companion",
+  "memory",
+  "skills",
+  "helpers",
+  "snippets",
+  "goals",
+  "bookmarks",
+  "routines",
+] as const;
+
+export type ProfileBackupSection = (typeof PROFILE_BACKUP_SECTIONS)[number];
+
+export interface ProfileBackupSecurity {
+  zero_secrets_verified: boolean;
+  scrubbed_count: number;
+  excluded_stores: string[];
+}
+
+export interface ProfileBackupDocument {
+  schema: "musebot.profile.v1";
+  exported_at: string;
+  sections: Record<string, unknown>;
+  counts: Record<string, number>;
+  security: ProfileBackupSecurity;
+}
+
+export interface ProfileImportPreviewResult {
+  ok: boolean;
+  mode: "merge" | "replace";
+  available_sections: ProfileBackupSection[];
+  counts: Record<string, number>;
+  warnings: string[];
+}
+
+export interface ProfileImportApplyResult {
+  ok: boolean;
+  mode: "merge" | "replace";
+  imported: Record<string, number>;
+  warnings: string[];
+}
+
+export async function exportProfileBackup(
+  token: string,
+  sections?: ProfileBackupSection[],
+  signal?: AbortSignal,
+): Promise<ProfileBackupDocument> {
+  const qs = sections && sections.length > 0 ? `?sections=${encodeURIComponent(sections.join(","))}` : "";
+  const res = await fetchWithTimeout(
+    `/api/webui/companion/profile/export${qs}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      credentials: "same-origin",
+      signal,
+    },
+    30_000,
+  );
+  if (!res.ok) throw new Error(await readApiError(res, "profile export failed"));
+  return (await res.json()) as ProfileBackupDocument;
+}
+
+export function previewProfileImport(
+  client: NanobotClient,
+  data: Record<string, unknown>,
+  options: { mode?: "merge" | "replace"; sections?: ProfileBackupSection[] } = {},
+): Promise<ProfileImportPreviewResult> {
+  return client.requestMutation<ProfileImportPreviewResult>(
+    "companion.profile.import",
+    {
+      action: "preview",
+      mode: options.mode ?? "merge",
+      data,
+      ...(options.sections && options.sections.length > 0 ? { sections: options.sections } : {}),
+    },
+    30_000,
+  );
+}
+
+export function applyProfileImport(
+  client: NanobotClient,
+  data: Record<string, unknown>,
+  options: { mode?: "merge" | "replace"; sections?: ProfileBackupSection[] } = {},
+): Promise<ProfileImportApplyResult> {
+  return client.requestMutation<ProfileImportApplyResult>(
+    "companion.profile.import",
+    {
+      action: "apply",
+      mode: options.mode ?? "merge",
+      data,
+      ...(options.sections && options.sections.length > 0 ? { sections: options.sections } : {}),
+    },
+    60_000,
+  );
 }

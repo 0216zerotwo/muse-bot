@@ -91,6 +91,11 @@ export async function exportThread(
     return { markdown, filename, method: "clipboard" };
   }
 
+  if (android?.saveTextFile) {
+    android.saveTextFile(markdown, filename, "text/markdown");
+    return { markdown, filename, method: "android" };
+  }
+
   if (mode === "auto" && android?.shareText) {
     android.shareText(markdown, shareTitle);
     return { markdown, filename, method: "android" };
