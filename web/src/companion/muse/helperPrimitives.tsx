@@ -1,14 +1,36 @@
+import { useEffect, useState } from "react";
+
 import type { Helper } from "../companion-api";
 import { EmojiIcon } from "../EmojiIcon";
 
 export function Avatar({ emoji, avatar, size = 44 }: { emoji: string; avatar?: string; size?: number }) {
+  const avatarUrl = avatar?.trim() || "";
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [avatarUrl]);
   return (
     <span
       className="grid shrink-0 place-items-center overflow-hidden rounded-full"
       style={{ width: size, height: size, fontSize: size * 0.5, background: "var(--c-fill)" }}
       aria-hidden="true"
     >
-      {avatar ? <img src={avatar} alt="" className="h-full w-full object-cover" /> : <EmojiIcon emoji={emoji || "🤖"} size={Math.round(size * 0.72)} />}
+      {avatarUrl && !failed ? (
+        <img
+          src={avatarUrl}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(event) => {
+            event.currentTarget.style.display = "none";
+            setFailed(true);
+          }}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <EmojiIcon emoji={emoji || "🤖"} size={Math.round(size * 0.72)} />
+      )}
     </span>
   );
 }
