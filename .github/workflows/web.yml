@@ -31,7 +31,7 @@ defaults:
 jobs:
   check:
     name: Lint, test and build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -63,6 +63,6 @@ jobs:
       - name: Prepare native Python 3.14 environment
         run: uv sync --frozen --no-dev --python 3.14
       - name: Install Playwright Chromium
-        run: uv run --with playwright==1.52.0 playwright install --with-deps chromium
+        run: uv run --with playwright==1.65.2 playwright install --with-deps chromium
       - name: Run real-browser full-stack E2E suite
-        run: uv run --with playwright==1.52.0 python ../web/e2e/live_browser_e2e.py
+        run: uv run --with playwright==1.65.2 python ../web/e2e/live_browser_e2e.py
