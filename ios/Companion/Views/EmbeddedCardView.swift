@@ -359,8 +359,7 @@ private struct EmbeddedWebSurface: UIViewRepresentable {
     }
     func updateUIView(_ uiView: WKWebView, context: Context) { context.coordinator.parent = self; context.coordinator.load() }
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        coordinator.snapshotTask?.cancel()
-        coordinator.snapshotTask = nil
+        coordinator.cancelTasks()
         uiView.stopLoading(); uiView.navigationDelegate = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "companionCard")
         coordinator.webView = nil
@@ -374,6 +373,10 @@ private struct EmbeddedWebSurface: UIViewRepresentable {
         private var submitted = false
         private var snapshotTask: Task<Void, Never>?
         init(_ parent: EmbeddedWebSurface) { self.parent = parent }
+        func cancelTasks() {
+            snapshotTask?.cancel()
+            snapshotTask = nil
+        }
         /// Its picture, taken once it has been still for a moment (a later change takes it again).
         func scheduleSnapshot() {
             guard !parent.interactiveFullScreen else { return }

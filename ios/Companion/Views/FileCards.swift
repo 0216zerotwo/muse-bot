@@ -470,8 +470,7 @@ struct FileWebPage: UIViewRepresentable {
     }
     func updateUIView(_ uiView: WKWebView, context: Context) { context.coordinator.parent = self; context.coordinator.load() }
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        coordinator.pictureTask?.cancel()
-        coordinator.pictureTask = nil
+        coordinator.cancelTasks()
         uiView.stopLoading(); uiView.navigationDelegate = nil
         coordinator.webView = nil
     }
@@ -484,6 +483,10 @@ struct FileWebPage: UIViewRepresentable {
         private var loaded = ""
         private var pictureTask: Task<Void, Never>?
         init(_ parent: FileWebPage) { self.parent = parent }
+        func cancelTasks() {
+            pictureTask?.cancel()
+            pictureTask = nil
+        }
 
         func prepare() {
             WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "CompanionCardPolicyV2", encodedContentRuleList: EmbeddedCardDocument.networkRules) { [weak self] list, _ in
