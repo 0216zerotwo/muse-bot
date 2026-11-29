@@ -154,6 +154,23 @@ class AdbDriver:
     def shell(self, cmd: str, *, timeout: float = 60.0, check: bool = True) -> str:
         return self.text(["shell", cmd], timeout=timeout, check=check)
 
+    def check_emulator_alive(
+        self,
+        emulator_pid: int | None = None,
+        emulator_log: Path | None = None,
+    ) -> None:
+        if emulator_pid is not None and emulator_pid > 0:
+            try:
+                os.kill(emulator_pid, 0)
+            except OSError:
+                log_tail = ""
+                if emulator_log is not None and emulator_log.is_file():
+                    lines = emulator_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                    log_tail = "\n" + "\n".join(lines[-40:])
+                raise RuntimeError(
+                    f"Emulator process (PID {emulator_pid}) exited unexpectedly!{log_tail}"
+                )
+
     def wait_for_boot(
         self,
         timeout_sec: int = 300,
@@ -165,17 +182,7 @@ class AdbDriver:
         boot_ok = False
         pm_ok = False
         while time.monotonic() < deadline:
-            if emulator_pid is not None and emulator_pid > 0:
-                try:
-                    os.kill(emulator_pid, 0)
-                except OSError:
-                    log_tail = ""
-                    if emulator_log is not None and emulator_log.is_file():
-                        lines = emulator_log.read_text(encoding="utf-8", errors="replace").splitlines()
-                        log_tail = "\n" + "\n".join(lines[-40:])
-                    raise RuntimeError(
-                        f"Emulator process (PID {emulator_pid}) exited prematurely before boot!{log_tail}"
-                    )
+            self.check_emulator_alive(emulator_pid, emulator_log)
             state = self.text(["get-state"], timeout=8, check=False)
             if state == "device":
                 boot_prop = self.shell("getprop sys.boot_completed", timeout=12, check=False)
