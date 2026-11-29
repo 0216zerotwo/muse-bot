@@ -570,6 +570,43 @@ def add_preset(values: dict[str, Any]) -> dict[str, Any]:
     return {**models_payload(), "added": name}
 
 
+def _cleanup_deleted_preset_refs(name: str) -> None:
+    """Clear dangling references to a deleted preset in `helpers.json` and `chats.json`."""
+    from . import helpers
+
+    with contextlib.suppress(Exception):
+        helpers.clear_model_preset(name)
+    adapter = getattr(helpers, "_adapter", None)
+    store = getattr(adapter, "store", None) if adapter is not None else None
+    engine = (getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)) if adapter is not None else None
+    chats_path = get_webui_dir() / "chats.json"
+    handled_chats_file = False
+    if store is not None and callable(getattr(store, "update_meta", None)):
+        index_path = getattr(store, "_index", None)
+        if index_path is not None and Path(index_path).resolve(strict=False) == chats_path.resolve(strict=False):
+            handled_chats_file = True
+        read_index = getattr(store, "_read_index", None)
+        entries = read_index() if callable(read_index) else {}
+        if isinstance(entries, dict):
+            for cid, meta in entries.items():
+                if isinstance(meta, dict) and str(meta.get("model_preset") or "").strip() == name:
+                    store.update_meta(cid, model_preset=None)
+                    set_ov = getattr(engine, "set_session_model_override", None)
+                    if callable(set_ov) and cid in (getattr(engine, "_actors", None) or {}):
+                        with contextlib.suppress(Exception):
+                            set_ov(cid, resolve_session_override(store.meta(cid)))
+    if not handled_chats_file and chats_path.is_file():
+        raw = _read_json(chats_path, None)
+        if isinstance(raw, dict):
+            changed = False
+            for meta in raw.values():
+                if isinstance(meta, dict) and str(meta.get("model_preset") or "").strip() == name:
+                    meta.pop("model_preset", None)
+                    changed = True
+            if changed:
+                _write_json(chats_path, raw)
+
+
 def remove_preset(name: str) -> dict[str, Any]:
     with _LOCK:
         data = read_models()
@@ -599,6 +636,7 @@ def remove_preset(name: str) -> dict[str, Any]:
         health = read_health()
         if health.pop(name, None) is not None:
             _write_json(_health_path(), health)
+    _cleanup_deleted_preset_refs(name)
     apply_to_hermes()
     return models_payload()
 

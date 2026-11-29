@@ -334,6 +334,35 @@ def update(store: Any, helper_id: str, values: dict[str, Any]) -> dict[str, Any]
     return row
 
 
+def clear_model_preset(preset_name: str) -> int:
+    """Clear dangling `model` bindings on helpers after a preset is deleted."""
+    target = str(preset_name or "").strip()
+    if not target:
+        return 0
+    cleared_chats: list[str] = []
+    with _LOCK:
+        rows = _read()
+        for row in rows:
+            if str(row.get("model") or "").strip() == target:
+                row["model"] = ""
+                if row.get("chat_id"):
+                    cleared_chats.append(str(row["chat_id"]))
+        if cleared_chats:
+            _write(rows)
+    if cleared_chats and _adapter is not None:
+        engine = getattr(_adapter, "engine", None) or getattr(_adapter, "_engine", None)
+        set_ov = getattr(engine, "set_session_model_override", None)
+        actors = getattr(engine, "_actors", None) or {}
+        if callable(set_ov):
+            for cid in cleared_chats:
+                if cid in actors:
+                    try:
+                        set_ov(cid, None)
+                    except Exception:
+                        pass
+    return len(cleared_chats)
+
+
 def generate_avatar(store: Any, helper_id: str, idea: str = "") -> dict[str, Any]:
     """A face for a helper drawn by the image model set in 模型, in the style of the app's own
     icons (blocking: a minute or so)."""
@@ -385,6 +414,16 @@ def model_override(helper: dict[str, Any]) -> Optional[dict[str, Any]]:
             "request_overrides": {}, "capabilities": {}}
 
 
+def _evict_helper_lock(chat_id: Optional[str]) -> None:
+    if not chat_id or _adapter is None:
+        return
+    engine = getattr(_adapter, "engine", None) or getattr(_adapter, "_engine", None)
+    orch = getattr(engine, "helper_orchestrator", None) or getattr(_adapter, "helper_orchestrator", None)
+    evict = getattr(orch, "evict_helper_lock", None)
+    if callable(evict):
+        evict(chat_id)
+
+
 def delete(store: Any, helper_id: str) -> list[str]:
     with _LOCK:
         rows = _read()
@@ -399,11 +438,13 @@ def delete(store: Any, helper_id: str) -> list[str]:
     deleted_chats: list[str] = []
     for group in emptied:
         if group.get("chat_id"):
+            _evict_helper_lock(group["chat_id"])
             store.delete(group["chat_id"])
             deleted_chats.append(group["chat_id"])
     if row and row.get("chat_id"):
         from .triggers import remove_owned
 
+        _evict_helper_lock(row["chat_id"])
         remove_owned(helper_id)
         _drop_jobs(row["chat_id"])
         store.delete(row["chat_id"])
@@ -764,10 +805,10 @@ def _handle_ask(args: dict[str, Any], **kwargs: Any) -> str:
     if asking:
         group = group_for_chat(_adapter.helper_origin(origin))
         if group:
-            # Working for a group: pass it to another member of that group, in the group.
+            # Working for a group: keep caller `origin` for cycle/depth tracking while posting to the group.
             if helper["id"] not in (group.get("members") or []):
                 return _result(success=False, error="在群聊里只能交给同群的其他帮手")
-            origin = group["chat_id"]
+            return _ask_from_helper(origin, helper, task, goal_id, post_target=group["chat_id"])
         else:
             # From its own chat (as Grok Bot's chief of staff): the answer shows there. Waited
             # for, and never back up the chain (two helpers each waiting on the other).
@@ -839,10 +880,13 @@ def _chain_of(chat_id: str) -> list[str]:
     return chain
 
 
-def _ask_from_helper(origin: str, helper: dict[str, Any], task: str, goal_id: str) -> str:
+def _ask_from_helper(
+    origin: str, helper: dict[str, Any], task: str, goal_id: str, *, post_target: Optional[str] = None
+) -> str:
     from .plans import log_event
 
     callee = helper["chat_id"]
+    target_chat = post_target or origin
     token = uuid.uuid4().hex[:12]
     with _LOCK:
         ancestors, depth = _ancestors_and_depth_locked(origin)
@@ -855,7 +899,7 @@ def _ask_from_helper(origin: str, helper: dict[str, Any], task: str, goal_id: st
         _asking[callee] = queue[0][1]
     try:
         future = asyncio.run_coroutine_threadsafe(
-            _adapter.ask_helper(origin, callee, task[:4000], _ASK_TIMEOUT_S), _loop)
+            _adapter.ask_helper(target_chat, callee, task[:4000], _ASK_TIMEOUT_S), _loop)
         answer = future.result(_ASK_TIMEOUT_S + 30)
     except TimeoutError:
         return _result(success=False, error=f"「{helper['name']}」还没做完，做完的结果在它的聊天里能看到")
@@ -875,7 +919,7 @@ def _ask_from_helper(origin: str, helper: dict[str, Any], task: str, goal_id: st
                 _asking.pop(callee, None)
     if goal_id:
         log_event(goal_id, "helper_done", f"「{helper['name']}」做完了：{answer}", helper=helper["name"], emoji=helper.get("emoji"))
-    asyncio.run_coroutine_threadsafe(_adapter.post_as_helper(origin, helper, answer), _loop).result(30)
+    asyncio.run_coroutine_threadsafe(_adapter.post_as_helper(target_chat, helper, answer), _loop).result(30)
     return _result(success=True, helper=helper["name"], posted=True, answer=answer,
                    note="它的回答已经以它自己的名义显示在聊天里了，不要复述；接着把你的活做完、汇总。")
 

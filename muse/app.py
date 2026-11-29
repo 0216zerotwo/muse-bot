@@ -422,8 +422,10 @@ class NativeCompanionAdapter(ChatSink):
 
         self.store.ensure(chat_id)
         resolved_turn_id = turn_id or uuid.uuid4().hex
-        with contextlib.suppress(Exception):
-            router.prefetch(text, self._recent(chat_id))
+        meta = self.store.meta(chat_id)
+        if not (meta.get("helper") or meta.get("group") or meta.get("desk")):
+            with contextlib.suppress(Exception):
+                router.prefetch(text, self._recent(chat_id), chat_id=chat_id)
 
         shown: list[dict[str, Any]] = []
         files: list[tuple[str, str]] = []

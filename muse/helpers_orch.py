@@ -146,6 +146,10 @@ class HelperOrchestrator:
     def helper_origin(self, helper_chat: Optional[str]) -> Optional[str]:
         return self._helper_origins.get(helper_chat or "")
 
+    def evict_helper_lock(self, helper_chat_id: Optional[str]) -> bool:
+        """Drop cached per-helper lock when a helper chat is deleted."""
+        return bool(helper_chat_id and self._helper_locks.pop(str(helper_chat_id), None) is not None)
+
     def facing_chat(self, chat_id: Optional[str]) -> str:
         """Walk active delegation links back to the user-facing chat (`main`, side chat, or group)."""
         current, seen = str(chat_id or ""), set()
@@ -374,31 +378,34 @@ class HelperOrchestrator:
         if origin == callee:
             return _json_result(success=False, error="帮手不能把事交给自己")
 
+        caller_chat = origin
+        post_target = origin
         from_helper_chain = False
-        if origin is not None and hlp.helper_for_chat(origin) is not None:
-            group = hlp.group_for_chat(self.helper_origin(origin))
+        if caller_chat is not None and hlp.helper_for_chat(caller_chat) is not None:
+            group = hlp.group_for_chat(self.helper_origin(caller_chat))
             if group is not None:
                 if helper["id"] not in (group.get("members") or []):
                     return _json_result(success=False, error="在群聊里只能交给同群的其他帮手")
-                origin = str(group["chat_id"])
-            else:
-                from_helper_chain = True
+                post_target = str(group["chat_id"])
+            from_helper_chain = True
 
-        if from_helper_chain and origin is not None:
-            token, cycle_err = self._enqueue_waiter(origin, callee, str(helper["name"]))
+        if from_helper_chain and caller_chat is not None and post_target is not None:
+            token, cycle_err = self._enqueue_waiter(caller_chat, callee, str(helper["name"]))
             if token is None:
                 return _json_result(success=False, error=cycle_err or "不能继续转交")
             try:
-                answer = await self.ask_helper(origin, callee, task[:4000], timeout=self.ask_timeout_s)
+                answer = await self.ask_helper(post_target, callee, task[:4000], timeout=self.ask_timeout_s)
             except asyncio.TimeoutError:
                 return _json_result(success=False, error=f"「{helper['name']}」还没做完，做完的结果在它的聊天里能看到")
             except Exception as exc:
                 return _json_result(success=False, error=str(exc) or type(exc).__name__)
             finally:
                 self._dequeue_waiter(callee, token)
+                if post_target != caller_chat:
+                    self.egress.propagate_chat(callee, caller_chat)
             if goal_id:
                 self._log_goal_event(goal_id, "helper_done", f"「{helper['name']}」做完了：{answer}", helper=helper["name"], emoji=helper.get("emoji"))
-            await self._post_as_helper(origin, helper, answer)
+            await self._post_as_helper(post_target, helper, answer)
             return _json_result(success=True, helper=helper["name"], posted=True, answer=answer,
                                 note="它的回答已经以它自己的名义显示在聊天里了，不要复述；接着把你的活做完、汇总。")
 

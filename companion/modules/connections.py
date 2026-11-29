@@ -256,8 +256,15 @@ def _materialize(preset: dict[str, Any], values: dict[str, str], existing: Optio
 # ---------- listing ----------
 
 
+def _strip_matching_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
+        return token[1:-1]
+    return token
+
+
 def _command_available(command: str) -> bool:
-    return bool(command) and (bool(shutil.which(command)) or Path(command).expanduser().is_file())
+    cmd = _strip_matching_quotes(str(command or "").strip())
+    return bool(cmd) and (bool(shutil.which(cmd)) or Path(cmd).expanduser().is_file())
 
 
 def _status(preset: dict[str, Any], cfg: Optional[dict[str, Any]]) -> str:
@@ -340,6 +347,8 @@ def presets_payload(last_action: Optional[dict[str, Any]] = None) -> dict[str, A
         if name in known or not isinstance(cfg, dict):
             continue
         enabled = cfg.get("enabled", True) is not False
+        cmd_ok = not cfg.get("command") or _command_available(str(cfg["command"]))
+        status = "configured" if cmd_ok else "missing_dependency"
         run = runtime.get(name, {})
         check = _last_checks.get(name, {})
         run_status = {"connected": "connected", "connecting": "connecting", "failed": "failed",
@@ -349,7 +358,7 @@ def presets_payload(last_action: Optional[dict[str, Any]] = None) -> dict[str, A
             "name": name, "display_name": name, "category": "custom", "description": "你自己添加的服务",
             "docs_url": "", "transport": "streamableHttp" if cfg.get("url") else "stdio", "auth": None,
             "requires": "", "note": "", "install_supported": True, "installed": True, "configured": True,
-            "enabled": enabled, "available": enabled, "status": "configured",
+            "enabled": enabled, "available": enabled and cmd_ok, "status": status,
             "runtime_status": run_status if enabled else None, "logo_url": None, "brand_color": None,
             "required_fields": [], "connection_summary": _summary(cfg),
             "tool_names": check.get("tool_names") or _registered_tools(name) or None,
@@ -448,11 +457,14 @@ def add_custom(values: dict[str, Any]) -> dict[str, Any]:
     elif kind == "command":
         import shlex
 
+        is_posix = sys.platform != "win32"
         try:
-            parts = shlex.split(str(values.get("command") or ""), posix=sys.platform != "win32")
+            parts = shlex.split(str(values.get("command") or ""), posix=is_posix)
         except ValueError:
             raise ConnectionError_("启动命令写得不对") from None
-        if not parts:
+        if not is_posix:
+            parts = [_strip_matching_quotes(p) for p in parts]
+        if not parts or not parts[0]:
             raise ConnectionError_("请填写启动命令")
         cfg = {"command": parts[0], "args": parts[1:]}
         env: dict[str, str] = {}

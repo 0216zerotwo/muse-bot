@@ -29,6 +29,47 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONNECT_TIMEOUT = 60.0
 DEFAULT_CALL_TIMEOUT = 120.0
 DEFAULT_DRAIN_TIMEOUT = 30.0
+DEFAULT_MONITOR_INTERVAL = 1.0
+MAX_CONCURRENT_CONNECTS = 4
+
+
+def _is_session_dead(session: Any) -> bool:
+    """Detect closed MCP SDK dispatchers, streams, or exited child processes."""
+    if session is None:
+        return True
+    if getattr(session, "closed", False) is True or getattr(session, "_closed", False) is True:
+        return True
+    is_closed = getattr(session, "is_closed", None)
+    if callable(is_closed):
+        with contextlib.suppress(Exception):
+            if is_closed():
+                return True
+    elif is_closed is True:
+        return True
+    disp = getattr(session, "_dispatcher", None)
+    if disp is not None and getattr(disp, "_closed", False) is True:
+        return True
+    read_stream = getattr(session, "_read_stream", None)
+    if read_stream is not None and getattr(read_stream, "_closed", False) is True:
+        return True
+    proc = getattr(session, "_process", None) or getattr(session, "process", None)
+    if proc is not None:
+        if getattr(proc, "returncode", None) is not None:
+            return True
+        poll = getattr(proc, "poll", None)
+        if callable(poll):
+            with contextlib.suppress(Exception):
+                if poll() is not None:
+                    return True
+    return False
+
+
+def _is_disconnect_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConnectionError, BrokenPipeError, EOFError)):
+        return True
+    if type(exc).__name__ in ("ClosedResourceError", "BrokenResourceError"):
+        return True
+    return "connection closed" in str(exc).lower()
 
 
 @dataclass
@@ -223,6 +264,7 @@ class ServerGeneration:
     config: dict[str, Any]
     generation_id: int
     drain_timeout: float = DEFAULT_DRAIN_TIMEOUT
+    monitor_interval: float = DEFAULT_MONITOR_INTERVAL
     session: Any = None
     all_tool_names: list[str] = field(default_factory=list)
     tools: dict[str, MCPToolSpec] = field(default_factory=dict)
@@ -237,6 +279,22 @@ class ServerGeneration:
 
     def __post_init__(self) -> None:
         self._drained.set()
+
+    def _mark_failed(self, reason: str) -> None:
+        if self.superseded or self._close_requested.is_set():
+            return
+        self.status = "failed"
+        self.error = redact_error(reason)
+        self._close_requested.set()
+
+    def is_alive(self) -> bool:
+        """True when connected and underlying session/process has not exited."""
+        if self.closed or self.superseded or self.status != "connected":
+            return False
+        if _is_session_dead(self.session):
+            self._mark_failed("MCP session closed")
+            return False
+        return True
 
     async def start(self, opener: SessionOpener) -> None:
         """Spawn the task-owned lifecycle coroutine and await connection readiness."""
@@ -256,13 +314,26 @@ class ServerGeneration:
                     self.status = "connected"
                     if not ready.done():
                         ready.set_result(None)
-                    await self._close_requested.wait()
+                    poll_s = max(0.05, float(self.monitor_interval))
+                    while not self._close_requested.is_set():
+                        if _is_session_dead(self.session):
+                            self._mark_failed("MCP session closed")
+                            break
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(self._close_requested.wait(), timeout=poll_s)
                     if self.inflight > 0:
                         with contextlib.suppress(asyncio.TimeoutError):
                             await asyncio.wait_for(
                                 self._drained.wait(),
                                 timeout=self.drain_timeout,
                             )
+            except asyncio.CancelledError:
+                if not self.superseded:
+                    self.status = "failed"
+                    self.error = redact_error("MCP connection cancelled")
+                if not ready.done():
+                    ready.cancel()
+                raise
             except BaseException as exc:
                 self.status = "failed"
                 self.error = redact_error(str(exc) or type(exc).__name__)
@@ -273,7 +344,11 @@ class ServerGeneration:
                 self.session = None
 
         self._owner_task = asyncio.create_task(_owner(), name=f"mcp-gen-{self.name}-{self.generation_id}")
-        await ready
+        try:
+            await ready
+        except BaseException:
+            await self.retire_and_close()
+            raise
 
     def _populate_tools(self, raw_tools: list[tuple[str, str, dict[str, Any]]]) -> None:
         self.all_tool_names = sorted(name for name, _, _ in raw_tools)
@@ -297,7 +372,9 @@ class ServerGeneration:
     @asynccontextmanager
     async def lease(self) -> AsyncIterator[Any]:
         """Acquire an in-flight refcount lease so reload drains before closing."""
-        if self.closed or self.session is None:
+        if self.closed or self.session is None or _is_session_dead(self.session):
+            if _is_session_dead(self.session):
+                self._mark_failed("MCP session closed")
             raise RuntimeError(f"MCP server {self.name!r} session is closed")
         self.inflight += 1
         self._drained.clear()
@@ -314,18 +391,32 @@ class ServerGeneration:
         if self.inflight == 0:
             self._drained.set()
         self._close_requested.set()
-        if self._owner_task is not None:
-            with contextlib.suppress(BaseException):
-                await self._owner_task
+        owner = self._owner_task
+        if owner is not None:
+            if self.status == "connecting" and not owner.done():
+                owner.cancel()
+            try:
+                await owner
+            except asyncio.CancelledError:
+                cur = asyncio.current_task()
+                if cur is not None and cur.cancelling() > 0:
+                    raise
+            except Exception:
+                pass
 
     async def call_tool(self, raw_name: str, arguments: dict[str, Any]) -> str:
         """Execute a tool under an active refcount lease."""
         call_timeout = float(self.config.get("call_timeout") or DEFAULT_CALL_TIMEOUT)
         async with self.lease() as session:
-            result = await asyncio.wait_for(
-                session.call_tool(raw_name, arguments=arguments or {}),
-                timeout=call_timeout,
-            )
+            try:
+                result = await asyncio.wait_for(
+                    session.call_tool(raw_name, arguments=arguments or {}),
+                    timeout=call_timeout,
+                )
+            except Exception as exc:
+                if _is_session_dead(session) or _is_disconnect_error(exc):
+                    self._mark_failed(str(exc) or type(exc).__name__)
+                raise
         return _format_call_result(result)
 
 
@@ -392,35 +483,56 @@ class AsyncMCPManager:
                 if name not in enabled_cfg:
                     self._errors.pop(name, None)
 
+            pending_starts: list[tuple[str, dict[str, Any], int]] = []
             for name, cfg in enabled_cfg.items():
                 current = self._generations.get(name)
-                if current is not None and current.status == "connected" and current.config == cfg:
+                if current is not None and current.is_alive() and current.config == cfg:
                     unchanged.append(name)
                     continue
+                pending_starts.append((name, cfg, self._next_gen_id()))
 
-                new_gen = ServerGeneration(
-                    name=name,
-                    config=cfg,
-                    generation_id=self._next_gen_id(),
-                    drain_timeout=self._drain_timeout,
+            if pending_starts:
+                sem = asyncio.Semaphore(MAX_CONCURRENT_CONNECTS)
+
+                async def _start_one(
+                    srv_name: str, srv_cfg: dict[str, Any], gen_id: int
+                ) -> tuple[str, Optional[ServerGeneration], Optional[str]]:
+                    new_gen = ServerGeneration(
+                        name=srv_name,
+                        config=srv_cfg,
+                        generation_id=gen_id,
+                        drain_timeout=self._drain_timeout,
+                    )
+                    async with sem:
+                        try:
+                            await new_gen.start(self._opener)
+                            return srv_name, new_gen, None
+                        except Exception as exc:
+                            await new_gen.retire_and_close()
+                            return srv_name, None, redact_error(str(exc) or type(exc).__name__)
+
+                results = await asyncio.gather(
+                    *(_start_one(n, c, gid) for n, c, gid in pending_starts)
                 )
-                try:
-                    await new_gen.start(self._opener)
-                except Exception as exc:
-                    err_text = redact_error(str(exc) or type(exc).__name__)
-                    self._errors[name] = err_text
-                    failed.append(name)
-                    logger.warning("muse.mcp: failed to connect %s: %s", name, err_text)
-                    continue
-
-                self._errors.pop(name, None)
-                previous = self._generations.get(name)
-                self._generations[name] = new_gen
-                if previous is not None:
-                    retire_tasks.append(self._schedule_retire(previous))
-                    reloaded.append(name)
-                else:
-                    added.append(name)
+                for name, new_gen, err_text in results:
+                    if err_text is not None or new_gen is None:
+                        msg = err_text or "MCP connection failed"
+                        self._errors[name] = msg
+                        failed.append(name)
+                        previous = self._generations.get(name)
+                        if previous is not None and not previous.is_alive():
+                            self._generations.pop(name, None)
+                            retire_tasks.append(self._schedule_retire(previous))
+                        logger.warning("muse.mcp: failed to connect %s: %s", name, msg)
+                        continue
+                    self._errors.pop(name, None)
+                    previous = self._generations.get(name)
+                    self._generations[name] = new_gen
+                    if previous is not None:
+                        retire_tasks.append(self._schedule_retire(previous))
+                        reloaded.append(name)
+                    else:
+                        added.append(name)
 
             if wait_for_drain and retire_tasks:
                 await asyncio.gather(*retire_tasks, return_exceptions=True)
@@ -460,7 +572,7 @@ class AsyncMCPManager:
         """Capture an immutable per-turn snapshot of active MCP tools and their generations."""
         bindings: dict[str, MCPToolBinding] = {}
         for gen in self._generations.values():
-            if gen.status != "connected" or gen.closed:
+            if not gen.is_alive():
                 continue
             for full_name, spec in gen.tools.items():
                 bindings[full_name] = MCPToolBinding(spec=spec, generation=gen)
@@ -486,7 +598,7 @@ class AsyncMCPManager:
         names = [
             full_name
             for gen in self._generations.values()
-            if gen.status == "connected"
+            if gen.is_alive()
             for full_name, spec in gen.tools.items()
             if spec.toolset == toolset
         ]
@@ -497,6 +609,8 @@ class AsyncMCPManager:
         rows: list[dict[str, Any]] = []
         seen: set[str] = set()
         for name, gen in self._generations.items():
+            if gen.status == "connected":
+                gen.is_alive()
             seen.add(name)
             rows.append(
                 {

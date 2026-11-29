@@ -137,22 +137,35 @@ def classify(user_message: str, history: list[Any]) -> Optional[dict[str, str]]:
 
 
 # Asked as soon as the app hands a message over, so the answer is ready (or nearly) when Hermes,
-# after setting up the turn (~1–2 s), asks for it: message text -> its pending choice.
-_pending: dict[str, Future] = {}
+# after setting up the turn (~1–2 s), asks for it: (chat_id, message text) -> its pending choice.
+_pending: dict[tuple[str, str], Future] = {}
 _PENDING_LOCK = threading.Lock()
 _workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="companion-router")
 
 
-def prefetch(user_message: str, history: list[Any]) -> None:
+def _is_skipped_chat(chat_id: Optional[str]) -> bool:
+    if not chat_id:
+        return False
+    from .helpers import group_for_chat, helper_for_chat, is_desk
+
+    return bool(helper_for_chat(chat_id) or group_for_chat(chat_id) or is_desk(chat_id))
+
+
+def _pending_key(chat_id: Optional[str], text: str) -> tuple[str, str]:
+    return (str(chat_id or ""), text)
+
+
+def prefetch(user_message: str, history: list[Any], chat_id: Optional[str] = None) -> None:
     """Start judging a message the rules can't place, while the turn is still being set up."""
     text = _text(user_message)
-    if not text or text.startswith(("【系统通知】", "/")) or quick_choice(text) is not None:
+    if not text or text.startswith(("【系统通知】", "/")) or quick_choice(text) is not None or _is_skipped_chat(chat_id):
         return
     future = _workers.submit(classify, text, history)
+    key = _pending_key(chat_id, text)
     with _PENDING_LOCK:
         while len(_pending) >= 8:  # a turn that never reached the model leaves its entry behind
             _pending.pop(next(iter(_pending)))
-        _pending[text] = future
+        _pending[key] = future
 
 
 def instruction(choice: dict[str, str]) -> str:
@@ -169,20 +182,24 @@ def on_pre_llm_call(platform: str = "", user_message: Any = None, conversation_h
     text = _text(user_message)
     if not text or text.startswith("【系统通知】") or text.startswith("/"):
         return None
-    from .helpers import group_for_chat, helper_for_chat, is_desk
-    from ..activity import _chat_for_session
-
     session = kwargs.get("session_id")
-    chat = _chat_for_session(str(session)) if session else None
-    if chat and (helper_for_chat(chat) or group_for_chat(chat) or is_desk(chat)):
+    chat = kwargs.get("chat_id")
+    if not chat and session:
+        try:
+            from ..activity import _chat_for_session
+        except ImportError:
+            from companion.activity import _chat_for_session
+        chat = _chat_for_session(str(session))
+    if _is_skipped_chat(chat):
         return None  # a helper answers in plain text; in a group the helpers speak, the host adds a line
     started = time.monotonic()
     choice = quick_choice(text)
     how = "rule"
     if choice is None:
+        key = _pending_key(chat, text)
         with _PENDING_LOCK:
-            pending = _pending.pop(text, None)
-            missed_keys = [k[:40] for k in _pending] if (pending is None and _pending) else []
+            pending = _pending.pop(key, None)
+            missed_keys = [f"{cid}:{txt[:40]}" for cid, txt in _pending] if (pending is None and _pending) else []
         how = "prefetched" if pending else "model"
         if missed_keys:
             logger.info("companion: router prefetch missed: %r not in %r", text[:40], missed_keys)
