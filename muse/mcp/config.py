@@ -180,6 +180,8 @@ def build_stdio_env(server_env: Optional[dict[str, str]] = None) -> dict[str, st
 def resolve_stdio_command(command: str, merged_env: Optional[dict[str, str]] = None) -> str:
     """Resolve ``command`` via ``shutil.which`` (critical for ``npx.cmd`` on Win32)."""
     cmd = str(command or "").strip()
+    if len(cmd) >= 2 and cmd[0] == cmd[-1] and cmd[0] in ('"', "'"):
+        cmd = cmd[1:-1]
     if not cmd:
         return cmd
     path_env = merged_env.get("PATH") if isinstance(merged_env, dict) else None

@@ -546,6 +546,7 @@ class ChatTurnEngine(AgentEngine):
         return int(db.deactivate_messages(to_drop)) if to_drop else 0
 
     async def delete_chat(self, chat_id: str) -> None:
+        self.helper_orchestrator.evict_helper_lock(chat_id)
         actor = self._actors.pop(chat_id, None)
         if actor is not None:
             if getattr(actor, "_renew_timer", None) is not None:

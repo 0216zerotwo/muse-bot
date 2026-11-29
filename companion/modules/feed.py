@@ -21,15 +21,19 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Optional
+
+from muse.interceptors import scrub_url_secrets
 
 from .companion_state import read_companion_state
 from .paths import get_webui_dir
 
 TOOLSET = "companion"
 JOB_NAME = "动态更新"
+ONCE_JOB_NAME = "立即更新动态"
 DEFAULT_INSTRUCTIONS = "为我打造一个关于我兴趣的动态版块。保持内容简洁直接。确保可快速浏览。尽量避免点击诱饵。"
 AREAS = ("tech", "ai", "finance", "news", "health", "food", "travel", "learning", "entertainment", "sports",
          "home", "people", "goals", "other")
@@ -65,19 +69,20 @@ def _read() -> dict[str, Any]:
     data.setdefault("posts", [])
     data.setdefault("generated_at", None)
     data.setdefault("job_id", None)
+    data.setdefault("once_job_id", None)
     data.setdefault("liked", [])      # post ids with a ❤
     data.setdefault("discussed", [])  # post ids the user asked about
     data.setdefault("removed", [])    # {title, area} of posts the user deleted: not wanted
     return data
 
 
-def _write(data: dict[str, Any]) -> None:
+def _write(data: dict[str, Any], *, broadcast: bool = True) -> None:
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)
-    if _adapter is not None and _loop is not None and not _loop.is_closed():
+    if broadcast and _adapter is not None and _loop is not None and not _loop.is_closed():
         # A new post shows up on the phone now, not at its next look.
         asyncio.run_coroutine_threadsafe(_adapter.broadcast({"event": "feed_updated"}), _loop)
 
@@ -100,12 +105,46 @@ def _prompt(instructions: str) -> str:
     )
 
 
+def _cleanup_once_jobs(data: dict[str, Any], *, keep_active: bool = False) -> bool:
+    """Remove completed or superseded one-off `write_now` jobs so they never pile up."""
+    from muse.cron.jobs import list_jobs, remove_job
+
+    daily_id = data.get("job_id")
+    once_id = data.get("once_job_id")
+    changed = False
+    for job in list_jobs(include_disabled=True):
+        if not isinstance(job, dict):
+            continue
+        jid = job.get("id")
+        if not jid or jid == daily_id:
+            continue
+        sched = job.get("schedule") if isinstance(job.get("schedule"), dict) else {}
+        is_once_feed = (
+            jid == once_id
+            or job.get("name") == ONCE_JOB_NAME
+            or (job.get("name") == JOB_NAME and sched.get("kind") == "once")
+        )
+        if not is_once_feed:
+            continue
+        still_active = job.get("enabled", True) is not False and job.get("state") != "completed"
+        if keep_active and still_active:
+            continue
+        if remove_job(jid) and jid == once_id:
+            data["once_job_id"] = None
+            changed = True
+    if once_id and not any(isinstance(j, dict) and j.get("id") == once_id for j in list_jobs(include_disabled=True)):
+        data["once_job_id"] = None
+        changed = True
+    return changed
+
+
 def _sync_job(data: dict[str, Any]) -> None:
     from muse.cron.jobs import create_job, get_job, update_job
 
     hour, minute = (int(x) for x in data["time"].split(":"))
     schedule = f"{minute} {hour} * * *"
     prompt = _prompt(data["instructions"])
+    _cleanup_once_jobs(data, keep_active=not bool(data["daily"]))
     existing = get_job(data["job_id"]) if data.get("job_id") else None
     if existing is not None:
         update_job(
@@ -133,14 +172,19 @@ def ensure_job() -> None:
 
     with _LOCK:
         data = _read()
+        cleaned = _cleanup_once_jobs(data, keep_active=True)
         job = get_job(data["job_id"]) if data.get("job_id") else None
         current = job and job.get("prompt") == _prompt(data["instructions"]) and job.get("enabled_toolsets") == _TOOLSETS
         if data["daily"] and job and not current:
             # New wording for the run (an update of this code): the same job, so its runs stay listed.
             update_job(job["id"], {"prompt": _prompt(data["instructions"]), "enabled_toolsets": _TOOLSETS})
+            if cleaned:
+                _write(data, broadcast=False)
         elif data["daily"] and not current:
             _sync_job(data)
             _write(data)
+        elif cleaned:
+            _write(data, broadcast=False)
 
 
 # ── the app ───────────────────────────────────────────────────────────────────────────────────────
@@ -168,19 +212,29 @@ def update(changes: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_now() -> dict[str, Any]:
-    """Run it now (the daily run, or a one-off when the daily one is off)."""
+    """Run it now (the daily run, or a single non-accumulating one-off when daily is off)."""
     from muse.cron.jobs import create_job, get_job, trigger_job
 
     with _LOCK:
         data = _read()
         if data.get("job_id") and data.get("daily") and get_job(data["job_id"]) is not None:
+            _cleanup_once_jobs(data, keep_active=False)
             trigger_job(data["job_id"])
         else:
             from datetime import datetime, timedelta
 
+            _cleanup_once_jobs(data, keep_active=False)
             at = (datetime.now().astimezone() + timedelta(seconds=15)).isoformat(timespec="seconds")
-            create_job(prompt=_prompt(data["instructions"]), schedule=at, name=JOB_NAME,
-                       deliver="local", failure_deliver="local", enabled_toolsets=_TOOLSETS)
+            job = create_job(
+                prompt=_prompt(data["instructions"]),
+                schedule=at,
+                name=ONCE_JOB_NAME,
+                deliver="local",
+                failure_deliver="local",
+                enabled_toolsets=_TOOLSETS,
+            )
+            data["once_job_id"] = job.get("id") if isinstance(job, dict) else None
+            _write(data, broadcast=False)
     return payload()
 
 
@@ -212,9 +266,44 @@ def react(post_id: str, how: str, on: bool = True) -> dict[str, Any]:
 
 # ── the companion's tools ─────────────────────────────────────────────────────────────────────────
 
+_TRACKING_QUERY_KEYS = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid"})
+
+
 def _clean_url(value: Any) -> Optional[str]:
-    url = str(value or "").strip()
+    url = scrub_url_secrets(str(value or "").strip())
     return url if re.match(r"^https://\S+$", url) and len(url) < 1000 else None
+
+
+def _normalize_link(value: Any) -> str:
+    """Scrub secret query params and canonicalize scheme/host/path/tracking params for deduplication."""
+    raw = scrub_url_secrets(str(value or "").strip())
+    if not raw or not re.match(r"^https?://\S+$", raw):
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    query_parts = []
+    if parsed.query:
+        for pair in parsed.query.split("&"):
+            if not pair:
+                continue
+            key = urllib.parse.unquote(pair.partition("=")[0]).strip().lower()
+            if key.startswith("utm_") or key in _TRACKING_QUERY_KEYS:
+                continue
+            query_parts.append(pair)
+    normalized = urllib.parse.urlunsplit((scheme, netloc, path, "&".join(query_parts), ""))
+    return scrub_url_secrets(normalized)
+
+
+def _post_link(post: dict[str, Any]) -> str:
+    if post.get("link"):
+        return _normalize_link(post.get("link"))
+    match = _LINK.search(str(post.get("body") or ""))
+    return _normalize_link(match.group(1)) if match else ""
 
 
 _LINK = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
@@ -248,27 +337,29 @@ def _cover_image(page: str) -> Optional[str]:
 
 def _post(args: dict[str, Any], **_: Any) -> str:
     title = " ".join(str(args.get("title") or "").split())[:60]
-    body = str(args.get("body") or "").strip()[:800]
+    body = scrub_url_secrets(str(args.get("body") or "").strip())[:800]
     if not title or not body:
         return json.dumps({"success": False, "error": "要有标题和正文"}, ensure_ascii=False)
     links = _LINK.findall(body)
-    source = str(args.get("link") or "").strip()
+    source = scrub_url_secrets(str(args.get("link") or "").strip())
     if not links and re.match(r"^https?://\S+$", source):
         # No key words linked in the body: the post still leads to its source, at the end.
         body = f"{body} [阅读原文]({source})"
         links = [source]
     if not links:
         return json.dumps({"success": False, "error": "要给 link（原文链接）"}, ensure_ascii=False)
+    canonical_link = _normalize_link(source if re.match(r"^https?://\S+$", source) else links[0])
     image = _clean_url(args.get("image"))
     if not image:
         image = next(filter(None, (_cover_image(link) for link in links[:2])), None)
     area = str(args.get("area") or "other")
     with _LOCK:
         data = _read()
-        if any(p["title"] == title for p in data["posts"][:30]):
+        recent = data["posts"][:30]
+        if any(p.get("title") == title or (canonical_link and _post_link(p) == canonical_link) for p in recent):
             return json.dumps({"success": False, "error": "最近已经发过这条了"}, ensure_ascii=False)
         post = {"id": uuid.uuid4().hex[:10], "ts": int(time.time() * 1000), "title": title, "body": body,
-                "area": area if area in AREAS else "other", "image": image,
+                "link": canonical_link, "area": area if area in AREAS else "other", "image": image,
                 "prompt": " ".join(str(args.get("prompt") or "").split())[:120]}
         data["posts"] = [post, *data["posts"]][:_KEEP]
         data["generated_at"] = post["ts"]

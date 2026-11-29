@@ -260,8 +260,10 @@ def update_goal(goal_id: str, changes: dict[str, Any]) -> dict[str, Any]:
     with _LOCK:
         goals = _read()
         goal = _find(goals, goal_id)
-        if "title" in changes:
-            goal["title"] = " ".join(str(changes["title"]).split())[:60] or goal["title"]
+        if "title" in changes and changes["title"] is not None:
+            if not isinstance(changes["title"], str):
+                raise ValueError("目标名称格式不正确")
+            goal["title"] = " ".join(changes["title"].split())[:60] or goal["title"]
         if "due" in changes:
             due = changes["due"] or None
             if due and not _DATE.match(due):
@@ -309,7 +311,13 @@ def update_goal(goal_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         if "paused" in changes:
             # A paused goal keeps its plan but asks nothing until it is resumed.
             goal["paused"], reschedule = bool(changes["paused"]), True
-        if reschedule or "title" in changes or "step" in changes or "add_step" in changes or "remove_step" in changes:
+        if (
+            reschedule
+            or ("title" in changes and changes["title"] is not None)
+            or "step" in changes
+            or "add_step" in changes
+            or "remove_step" in changes
+        ):
             # The check-in prompt names the title and next step, so it follows them.
             _sync_job(goal)
         _write(goals)
