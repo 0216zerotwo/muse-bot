@@ -717,7 +717,7 @@ function inlineLinkPreviewFromChildren(children: ReactNode): InlineLinkPreview |
 
 function InlineLinkPreviewRow({ link }: { link: InlineLinkPreview }) {
   const { t } = useTranslation();
-  const { favicon, onFaviconError, onFaviconLoad } = useFaviconFallback(link.host);
+  const { favicon, faviconLoaded, onFaviconError, onFaviconLoad } = useFaviconFallback(link.host);
   const label = link.prefix
     ? `${link.prefix} — ${link.title}`
     : link.title;
@@ -740,20 +740,26 @@ function InlineLinkPreviewRow({ link }: { link: InlineLinkPreview }) {
         )}
         aria-hidden
       >
-        {favicon ? (
+        {(!favicon || !faviconLoaded) && <Globe2 className="h-3 w-3" />}
+        {favicon && (
           <img
+            key={favicon}
             src={favicon}
             alt=""
-            className="h-3 w-3 rounded-mark object-contain"
+            className={cn(
+              "h-3 w-3 rounded-mark object-contain",
+              !faviconLoaded && "pointer-events-none absolute inset-0 m-auto opacity-0",
+            )}
             decoding="async"
             loading="lazy"
             referrerPolicy="no-referrer"
             draggable={false}
             onLoad={onFaviconLoad}
-            onError={onFaviconError}
+            onError={(event) => {
+              event.currentTarget.style.display = "none";
+              onFaviconError();
+            }}
           />
-        ) : (
-          <Globe2 className="h-3 w-3" />
         )}
       </span>
       <span className="min-w-0 [overflow-wrap:anywhere] leading-normal sm:truncate">
@@ -765,10 +771,11 @@ function InlineLinkPreviewRow({ link }: { link: InlineLinkPreview }) {
 
 function useFaviconFallback(host: string) {
   const faviconCandidates = useMemo(() => browserSafeFaviconUrls(host), [host]);
-  const { logoUrl, onLogoError, onLogoLoad } = useLogoFallback(faviconCandidates);
+  const { logoUrl, logoLoaded, onLogoError, onLogoLoad } = useLogoFallback(faviconCandidates);
 
   return {
     favicon: logoUrl ?? null,
+    faviconLoaded: logoLoaded,
     onFaviconError: onLogoError,
     onFaviconLoad: onLogoLoad,
   };

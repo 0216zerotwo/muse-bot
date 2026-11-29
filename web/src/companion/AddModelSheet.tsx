@@ -58,39 +58,48 @@ export function VendorLogo({
   vendor: Pick<ModelVendor, "name" | "logo_url" | "color"> | null;
   size?: number;
 }) {
+  const logoUrl = vendor?.logo_url?.trim() || "";
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     setFailed(false);
-  }, [vendor?.logo_url]);
+    setLoaded(false);
+  }, [logoUrl]);
   const box = {
     width: size,
     height: size,
     borderRadius: Math.round(size * 0.26),
   };
-  if (vendor?.logo_url && !failed) {
-    return (
-      <img
-        src={vendor.logo_url}
-        alt=""
-        onError={() => setFailed(true)}
-        className="shrink-0 bg-white object-contain p-[3px]"
-        style={box}
-      />
-    );
-  }
   const initial = (vendor?.name ?? "").trim().charAt(0).toUpperCase();
+  const showImg = Boolean(logoUrl && !failed);
   return (
     <span
-      className="grid shrink-0 place-items-center font-semibold"
+      className="relative grid shrink-0 place-items-center overflow-hidden font-semibold"
       style={{
         ...box,
-        background: vendor?.color ?? "var(--c-fill)",
+        background: showImg && loaded ? "#fff" : vendor?.color ?? "var(--c-fill)",
         color: vendor?.color ? "#fff" : undefined,
         fontSize: Math.round(size * 0.46),
       }}
       aria-hidden="true"
     >
-      {initial || <Sparkles className="h-1/2 w-1/2" />}
+      {(!showImg || !loaded) && (initial || <Sparkles className="h-1/2 w-1/2" />)}
+      {showImg && (
+        <img
+          key={logoUrl}
+          src={logoUrl}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={(event) => {
+            event.currentTarget.style.display = "none";
+            setFailed(true);
+          }}
+          className={`h-full w-full bg-white object-contain p-[3px] ${loaded ? "" : "pointer-events-none absolute inset-0 opacity-0"}`}
+        />
+      )}
     </span>
   );
 }

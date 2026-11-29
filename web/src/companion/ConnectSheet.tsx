@@ -12,27 +12,44 @@ import { Sheet } from "./Sheet";
  * fallback is the service's first character on its brand color (or a plug).
  */
 export function ServiceLogo({ preset, size = 40 }: { preset: McpPresetInfo; size?: number }) {
+  const logoUrl = preset.logo_url?.trim() || "";
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     setFailed(false);
-  }, [preset.logo_url]);
+    setLoaded(false);
+  }, [logoUrl]);
   const box = { width: size, height: size, borderRadius: Math.round(size * 0.28) };
-  if (preset.logo_url && !failed) {
-    return <img src={preset.logo_url} alt="" onError={() => setFailed(true)} className="shrink-0 object-contain" style={box} />;
-  }
   const initial = (preset.display_name || preset.name).trim().charAt(0).toUpperCase();
+  const showImg = Boolean(logoUrl && !failed);
   return (
     <span
-      className="grid shrink-0 place-items-center font-semibold"
+      className="relative grid shrink-0 place-items-center overflow-hidden font-semibold"
       style={{
         ...box,
-        background: preset.brand_color || "var(--c-fill)",
+        background: showImg && loaded ? "transparent" : preset.brand_color || "var(--c-fill)",
         color: preset.brand_color ? "#fff" : undefined,
         fontSize: Math.round(size * 0.45),
       }}
       aria-hidden="true"
     >
-      {preset.brand_color && initial ? initial : <PlugZap className="h-1/2 w-1/2" />}
+      {(!showImg || !loaded) && (preset.brand_color && initial ? initial : <PlugZap className="h-1/2 w-1/2" />)}
+      {showImg && (
+        <img
+          key={logoUrl}
+          src={logoUrl}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={(event) => {
+            event.currentTarget.style.display = "none";
+            setFailed(true);
+          }}
+          className={`h-full w-full object-contain ${loaded ? "" : "pointer-events-none absolute inset-0 opacity-0"}`}
+        />
+      )}
     </span>
   );
 }

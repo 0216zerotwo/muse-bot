@@ -25,17 +25,41 @@ const AREA_LABEL: Record<string, string> = {
   entertainment: "娱乐", sports: "体育", home: "家居", people: "人物", goals: "目标", other: "其他",
 };
 
-function ago(at: number): string {
-  const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
+function normalizeTimestampMs(ts: unknown): number | null {
+  if (ts === null || ts === undefined || typeof ts === "boolean") return null;
+  if (typeof ts === "string") {
+    const trimmed = ts.trim();
+    if (!trimmed) return null;
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      if (numeric <= 0) return null;
+      const ms = numeric < 1e11 ? numeric * 1000 : numeric;
+      return Number.isFinite(new Date(ms).getTime()) ? ms : null;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return null;
+  // Unix epoch seconds (< 1e11) are promoted to milliseconds.
+  const ms = ts < 1e11 ? ts * 1000 : ts;
+  return Number.isFinite(new Date(ms).getTime()) ? ms : null;
+}
+
+export function ago(at: unknown, nowMs = Date.now()): string {
+  const ms = normalizeTimestampMs(at);
+  if (ms === null || !Number.isFinite(nowMs)) return "刚刚";
+  const minutes = Math.max(0, Math.round((nowMs - ms) / 60_000));
   if (minutes < 1) return "刚刚";
   if (minutes < 60) return `${minutes}分钟`;
   if (minutes < 60 * 24) return `${Math.round(minutes / 60)}小时`;
   return `${Math.round(minutes / 1440)}天`;
 }
 
-/** Local calendar day key & readable label for feed grouping ("今天", "昨天", "M月D日"). */
-export function feedDayGroup(ts: number, now = new Date()): { key: string; label: string } {
-  const d = new Date(ts);
+/** Local calendar day key & readable label for feed grouping ("今天", "昨天", "M月D日", or "近期"). */
+export function feedDayGroup(ts: unknown, now = new Date()): { key: string; label: string } {
+  const ms = normalizeTimestampMs(ts);
+  if (ms === null || !Number.isFinite(now.getTime())) return { key: "recent", label: "近期" };
+  const d = new Date(ms);
   const startOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const diffDays = Math.round((startOf(now) - startOf(d)) / 86_400_000);
   const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
@@ -47,13 +71,14 @@ export function feedDayGroup(ts: number, now = new Date()): { key: string; label
 
 /** Build a concise plain-text quote summary for discussing a feed post in chat or side chat. */
 export function feedPostQuote(post: FeedPost): string {
-  const plain = post.body
+  const title = String(post.title ?? "");
+  const plain = String(post.body ?? "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/[#*_`>~]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
   const excerpt = plain.length > 180 ? `${plain.slice(0, 180)}…` : plain;
-  return excerpt ? `动态「${post.title}」：${excerpt}` : `动态「${post.title}」`;
+  return excerpt ? `动态「${title}」：${excerpt}` : `动态「${title}」`;
 }
 
 function PostCard({
@@ -73,21 +98,24 @@ function PostCard({
 }) {
   const openViewer = useOpenViewer();
   const [imageHidden, setImageHidden] = useState(false);
+  const area = String(post.area ?? "");
+  const title = String(post.title ?? "");
+  const body = String(post.body ?? "");
 
   return (
     <article className="flex gap-3.5 px-4 pb-2 pt-5">
       <span className="w-10 shrink-0 self-start pt-0.5" aria-hidden="true">
-        <EmojiIcon emoji={AREA_EMOJI[post.area] ?? "📝"} size={40} />
+        <EmojiIcon emoji={AREA_EMOJI[area] ?? "📝"} size={40} />
       </span>
       <div className="min-w-0 flex-1">
-        <h3 className="text-[18px] font-bold leading-snug">{post.title}</h3>
+        <h3 className="text-[18px] font-bold leading-snug">{title}</h3>
         <div className="feed-body mt-1 text-[16px] leading-relaxed">
-          <MarkdownText>{post.body}</MarkdownText>
+          <MarkdownText>{body}</MarkdownText>
         </div>
         {post.image && !imageHidden && (
           <button
             type="button"
-            aria-label={`查看大图：${post.title}`}
+            aria-label={`查看大图：${title}`}
             onClick={() => {
               if (!openViewer || !post.image) return;
               openViewer(
@@ -96,9 +124,9 @@ function PostCard({
                     key: `feed:${post.id}`,
                     kind: "image",
                     url: post.image,
-                    name: `${post.title.slice(0, 32) || post.id}.jpg`,
-                    title: post.title,
-                    caption: AREA_LABEL[post.area] ?? "动态",
+                    name: `${title.slice(0, 32) || post.id}.jpg`,
+                    title,
+                    caption: AREA_LABEL[area] ?? "动态",
                   },
                 ],
                 0,
@@ -108,7 +136,7 @@ function PostCard({
           >
             <img
               src={post.image}
-              alt={post.title}
+              alt={title}
               loading="lazy"
               referrerPolicy="no-referrer"
               onError={() => setImageHidden(true)}
@@ -128,7 +156,7 @@ function PostCard({
             <button
               type="button"
               onClick={onDiscussInSideChat}
-              aria-label={`新开旁聊深聊：${post.title}`}
+              aria-label={`新开旁聊深聊：${title}`}
               className="c-pressable c-muted flex min-h-10 items-center gap-1 rounded-full px-2 text-[13.5px]"
             >
               <MessageSquarePlus className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
@@ -352,10 +380,11 @@ export function FeedScreen({
       if (filter === "liked" && !isLiked) return false;
       if (filter !== "all" && filter !== "liked" && post.area !== filter) return false;
       if (!lowered) return true;
+      const areaKey = String(post.area ?? "");
       return (
-        post.title.toLowerCase().includes(lowered) ||
-        post.body.toLowerCase().includes(lowered) ||
-        (AREA_LABEL[post.area] ?? post.area).toLowerCase().includes(lowered)
+        String(post.title ?? "").toLowerCase().includes(lowered) ||
+        String(post.body ?? "").toLowerCase().includes(lowered) ||
+        String(AREA_LABEL[areaKey] ?? post.area ?? "").toLowerCase().includes(lowered)
       );
     });
   }, [data?.liked, filter, pending, posts, query]);
@@ -492,7 +521,7 @@ export function FeedScreen({
         </div>
       )}
 
-      {data && data.posts.length === 0 && !writing ? (
+      {data && posts.length === 0 && !writing ? (
         <div className="flex flex-col items-center px-8 pt-10 text-center">
           <span aria-hidden="true">
             <EmojiIcon emoji="🗞️" size={72} />
@@ -556,12 +585,17 @@ export function FeedScreen({
             <div className="flex justify-between gap-4">
               <span className="c-muted">话题</span>
               <span className="flex items-center gap-1.5">
-                <EmojiIcon emoji={AREA_EMOJI[info.area] ?? "📝"} size={22} /> {AREA_LABEL[info.area] ?? "其他"}
+                <EmojiIcon emoji={AREA_EMOJI[String(info.area ?? "")] ?? "📝"} size={22} /> {AREA_LABEL[String(info.area ?? "")] ?? "其他"}
               </span>
             </div>
             <div className="flex justify-between gap-4">
               <span className="c-muted">写于</span>
-              <span>{new Date(info.ts).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</span>
+              <span>
+                {(() => {
+                  const ms = normalizeTimestampMs(info.ts);
+                  return ms !== null ? new Date(ms).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" }) : "近期";
+                })()}
+              </span>
             </div>
             <p className="c-muted text-[13px] leading-relaxed">按你们聊过的事和你的目标挑话题。想换方向，改顶部那句说明。</p>
             <button
