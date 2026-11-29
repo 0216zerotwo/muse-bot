@@ -7,14 +7,16 @@ sample content). Nothing here talks to the real server.
 """
 import asyncio
 import base64
+import copy
 import hashlib
 import io
-import struct
-import time
 import itertools
 import json
+import struct
 import sys
 import threading
+import time
+import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -156,7 +158,7 @@ def demo_pdf() -> bytes:
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
                b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"]
     out = bytearray(b"%PDF-1.4\n")
     offsets = []
@@ -230,6 +232,9 @@ def thread():
     return data
 
 
+MAIN_THREAD = thread()
+
+
 SERVICES = [("email", "通用邮箱", "收发 QQ、163、Gmail 等任意 IMAP/SMTP 邮箱"),
             ("icloud-calendar", "iCloud 日历", "查看、添加和修改 iPhone 上的 iCloud 日程"),
             ("kuaidi100", "快递查询", "用快递单号查物流进度、估算寄件运费"),
@@ -296,10 +301,198 @@ MUTATIONS = {"companion.models.vendor": VENDOR_MODELS, "companion.models.check":
 def feed():
     """The fixture's posts, the first with a source link (opened in the app's own web page)."""
     data = fixture("tabs-feed")
-    if data.get("posts"):
-        data["posts"][0]["title"] = "苹果发布新款 MacBook Pro"
-        data["posts"][0]["body"] = "M6 芯片，续航再长两小时，起售价不变。\n\n[阅读原文](https://example.com/)"
+    data["instructions"] = "每天帮我关注科技发布、理财观察与出行攻略。"
+    posts = data.get("posts") or []
+    if len(posts) >= 1:
+        posts[0]["title"] = "苹果发布新款 MacBook Pro"
+        posts[0]["body"] = "M6 芯片，续航再长两小时，起售价不变。\n\n[阅读原文](https://example.com/)"
+        posts[0]["area"] = "tech"
+        posts[0]["prompt"] = "结合 M6 MacBook Pro 的续航提升，聊聊适合开发者升级吗？"
+    if len(posts) >= 2:
+        posts[1]["title"] = "本周理财与科技观察"
+        posts[1]["body"] = "黄金近期波动收窄，现金流定投保持原有节奏即可，周末适合复盘一下季度预算。"
+        posts[1]["area"] = "finance"
+        posts[1]["image"] = "/api/media/demo/feed-gold.png"
+        posts[1]["prompt"] = "帮我结合本周黄金波动和现金流预算做个简单复盘。"
     return data
+
+
+def ideas():
+    return {
+        "generated_at": 1793300200.0,
+        "ideas": [
+            {
+                "title": "整理周日阳明山徒步装备清单",
+                "reason": "结合你刚定好的周日徒步安排，把雨具、补水和交通时间拆成可勾选清单。",
+                "prompt": "帮我把周日阳明山徒步要带的装备和出发时间整理成一张出发前检查清单。",
+            },
+            {
+                "title": "把本周零散灵感收进长期目标",
+                "reason": "把平时聊过的读书、运动和周末计划归纳成两周小目标，方便持续跟进。",
+                "prompt": "根据我们最近的对话，帮我梳理两个适合这周开始的小目标并拆出第一步。",
+            },
+        ],
+    }
+
+
+RESERVED_COMMANDS = [
+    "stop", "retry", "compact", "goal", "subgoal",
+    "new", "reset", "undo", "approve", "cancel",
+]
+
+DEFAULT_SNIPPETS = [
+    {"id": "builtin-polish", "title": "润色精修", "command": "polish",
+     "body": "请帮我润色以下内容，使其自然清晰不改原意：\n{{input}}",
+     "category": "写作", "pinned": True, "builtin": True, "updated_at_ms": 1793300000000},
+    {"id": "builtin-translate", "title": "中英互译", "command": "translate",
+     "body": "请地道中英互译并保留专业术语：\n{{input}}",
+     "category": "翻译", "pinned": False, "builtin": True, "updated_at_ms": 1793299000000},
+    {"id": "builtin-summarize", "title": "结构化总结", "command": "summarize",
+     "body": "请提炼核心结论、关键要点与待办行动项：\n{{input}}",
+     "category": "办公", "pinned": False, "builtin": True, "updated_at_ms": 1793298000000},
+    {"id": "builtin-review", "title": "代码审查", "command": "review",
+     "body": "请排查并发、安全、边界缺陷与可维护性问题：\n{{input}}",
+     "category": "编程", "pinned": False, "builtin": True, "updated_at_ms": 1793297000000},
+]
+
+SNIPPETS = copy.deepcopy(DEFAULT_SNIPPETS)
+
+BOOKMARKS = [
+    {
+        "id": "bm-demo-1",
+        "chat_id": CHAT,
+        "key": f"websocket:{CHAT}",
+        "chat_title": "主要聊天",
+        "turn_id": "demo-4",
+        "role": "assistant",
+        "text": "阳明山周日徒步计划：07:30 剑潭站集合，冷水坑 → 七星山主峰 → 小油坑，记得带 1.5 升水和防风外套。",
+        "speaker": "小橘",
+        "note": "周日早上 7:30 出发，别忘带伞",
+        "tags": ["出行", "徒步"],
+        "message_at_ms": 1793300190000,
+        "created_at_ms": 1793300195000,
+        "updated_at_ms": 1793300195000,
+        "chat_exists": True,
+    },
+    {
+        "id": "bm-demo-2",
+        "chat_id": CHAT,
+        "key": f"websocket:{CHAT}",
+        "chat_title": "主要聊天",
+        "turn_id": "demo-1",
+        "role": "assistant",
+        "text": "周六多云转晴，18–24°C，高铁推荐 G7311（08:05 → 09:12）或 G7501（09:00 → 10:01）。",
+        "speaker": "小橘",
+        "note": "高铁班次备忘",
+        "tags": ["出行"],
+        "message_at_ms": 1793300004000,
+        "created_at_ms": 1793300010000,
+        "updated_at_ms": 1793300010000,
+        "chat_exists": True,
+    },
+]
+
+KNOWLEDGE = fixture("tabs-knowledge")
+STATE_LOCK = threading.Lock()
+
+
+def bookmarks_payload(query="", tag=""):
+    q = query.strip().lower()
+    t = tag.strip()
+    with STATE_LOCK:
+        all_tags = []
+        for item in BOOKMARKS:
+            for item_tag in item.get("tags", []):
+                if item_tag and item_tag not in all_tags:
+                    all_tags.append(item_tag)
+        items = []
+        for item in BOOKMARKS:
+            if t and t not in item.get("tags", []):
+                continue
+            if q:
+                haystack = " ".join([
+                    item.get("text", ""),
+                    item.get("note", ""),
+                    item.get("chat_title", ""),
+                    " ".join(item.get("tags", [])),
+                ]).lower()
+                if q not in haystack:
+                    continue
+            items.append(copy.deepcopy(item))
+    return {"bookmarks": items, "tags": all_tags, "count": len(items)}
+
+
+def snippets_payload(single=None):
+    with STATE_LOCK:
+        payload = {
+            "snippets": copy.deepcopy(SNIPPETS),
+            "reserved_commands": list(RESERVED_COMMANDS),
+        }
+    if single is not None:
+        payload["item"] = copy.deepcopy(single)
+    return payload
+
+
+def profile_export_payload(requested_sections=None):
+    with STATE_LOCK:
+        all_sections = {
+            "companion": {"name": STATE.get("name", "小橘"), "tone": STATE.get("tone", "warm"), "timezone": STATE.get("timezone", "Asia/Shanghai")},
+            "memory": {"user_notes": ["周末喜欢去户外徒步"], "pinned": ["出行偏好：高铁早班"]},
+            "skills": [{"name": "companion-scene-art", "description": "绘制轻量场景插画"}],
+            "helpers": [{"name": "记账", "title": "收支整理"}],
+            "snippets": copy.deepcopy(SNIPPETS),
+            "goals": [{"title": "每周保持三次户外运动", "done": False}],
+            "bookmarks": copy.deepcopy(BOOKMARKS),
+            "routines": {"brief_time": "08:00", "checkins": True, "quiet_start": 22, "quiet_end": 9, "checkin_interval_h": 3},
+        }
+        chosen = requested_sections or list(all_sections.keys())
+        sections = {k: all_sections[k] for k in chosen if k in all_sections}
+        counts = {
+            "memory": len(sections["memory"]["user_notes"]) if "memory" in sections else 0,
+            "skills": len(sections["skills"]) if "skills" in sections else 0,
+            "helpers": len(sections["helpers"]) if "helpers" in sections else 0,
+            "snippets": len(sections["snippets"]) if "snippets" in sections else 0,
+            "goals": len(sections["goals"]) if "goals" in sections else 0,
+            "bookmarks": len(sections["bookmarks"]) if "bookmarks" in sections else 0,
+        }
+    return {
+        "schema": "musebot.profile.v1",
+        "exported_at": "2026-11-29T06:00:00Z",
+        "sections": sections,
+        "counts": counts,
+        "security": {
+            "zero_secrets_verified": True,
+            "scrubbed_count": 0,
+            "excluded_stores": [".env", "config.yaml", "vault", "devices.json", "auth.json", "mcp_credentials"],
+        },
+    }
+
+
+def knowledge_payload(collection="", query=""):
+    col = collection.strip()
+    q = query.strip().lower()
+    with STATE_LOCK:
+        docs = copy.deepcopy(KNOWLEDGE.get("documents", []))
+        collections = list(KNOWLEDGE.get("collections", []))
+        counts = dict(KNOWLEDGE.get("collection_counts", {}))
+        stats = dict(KNOWLEDGE.get("stats", {}))
+        hits = copy.deepcopy(KNOWLEDGE.get("hits", []))
+    if col:
+        docs = [d for d in docs if d.get("collection") == col]
+        hits = [h for h in hits if h.get("collection") == col]
+    result = {
+        "documents": docs,
+        "collections": collections,
+        "collection_counts": counts,
+        "stats": stats,
+    }
+    if q:
+        matched_hits = [
+            h for h in hits
+            if q in (h.get("title", "") + " " + h.get("heading", "") + " " + h.get("snippet", "") + " " + h.get("content", "")).lower()
+        ]
+        result["hits"] = matched_hits
+    return result
 
 
 def picture(seed: str) -> bytes:
@@ -407,7 +600,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        path = self.path.split("?")[0]
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        params = urllib.parse.parse_qs(parsed.query)
         if path == "/ws/computer" and self.headers.get("Upgrade", "").lower() == "websocket":
             return computer_socket(self)
         if path in DOCUMENTS:
@@ -421,8 +616,12 @@ class Handler(BaseHTTPRequestHandler):
                                    "limits": {"transport": {"max_frame_bytes": 2097152}}})
         if path.endswith("/webui-thread"):
             # The main chat has the sample conversation; a new side chat starts empty.
-            return self.send(200, thread() if CHAT in path else {"events": [], "completed_turn_ids": [], "active_turn_id": None,
-                                                                  "has_pending_tool_calls": False})
+            return self.send(200, MAIN_THREAD if CHAT in path else {"events": [], "completed_turn_ids": [], "active_turn_id": None,
+                                                                      "has_pending_tool_calls": False})
+        if path.endswith("/followups"):
+            return self.send(200, {"suggestions": []})
+        if path.endswith("/context"):
+            return self.send(200, {"used_tokens": 12400, "context_window_tokens": 1048576, "ratio": 0.012})
         if path == "/api/settings/mcp-presets":
             return self.send(200, services())
         if path == "/api/webui/companion/search":
@@ -433,55 +632,167 @@ class Handler(BaseHTTPRequestHandler):
                  "text": "画一张我们一起去西湖的图", "at_ms": 1793300060000}]})
         if path == "/api/webui/companion/feed":
             return self.send(200, feed())
+        if path == "/api/webui/companion/ideas":
+            return self.send(200, ideas())
         if path == "/api/webui/companion/model-catalog":
             return self.send(200, catalog())
         if path == "/api/webui/companion/bookmarks":
-            return self.send(200, {"bookmarks": [], "tags": [], "count": 0})
+            q = (params.get("q") or [""])[0]
+            tag = (params.get("tag") or [""])[0]
+            return self.send(200, bookmarks_payload(query=q, tag=tag))
         if path == "/api/webui/companion/snippets":
-            return self.send(200, {
-                "snippets": [
-                    {"id": "builtin-polish", "title": "润色精修", "command": "polish",
-                     "body": "请帮我润色以下内容，使其自然清晰不改原意：\n{{input}}",
-                     "category": "写作", "pinned": True, "builtin": True, "updated_at_ms": 1793300000000},
-                    {"id": "builtin-translate", "title": "中英互译", "command": "translate",
-                     "body": "请地道中英互译并保留专业术语：\n{{input}}",
-                     "category": "翻译", "pinned": False, "builtin": True, "updated_at_ms": 1793299000000},
-                    {"id": "builtin-summarize", "title": "结构化总结", "command": "summarize",
-                     "body": "请提炼核心结论、关键要点与待办行动项：\n{{input}}",
-                     "category": "办公", "pinned": False, "builtin": True, "updated_at_ms": 1793298000000},
-                    {"id": "builtin-review", "title": "代码审查", "command": "review",
-                     "body": "请排查并发、安全、边界缺陷与可维护性问题：\n{{input}}",
-                     "category": "编程", "pinned": False, "builtin": True, "updated_at_ms": 1793297000000},
-                ],
-                "reserved_commands": ["stop", "retry", "compact", "goal", "subgoal", "new", "reset", "undo", "approve", "cancel"],
-            })
+            return self.send(200, snippets_payload())
         if path == "/api/webui/companion/profile/export":
-            return self.send(200, {
-                "schema": "musebot.profile.v1",
-                "exported_at": "2026-11-29T06:00:00Z",
-                "sections": {},
-                "counts": {"memory": 0, "skills": 0, "helpers": 0, "snippets": 4, "goals": 0, "bookmarks": 0},
-                "security": {
-                    "zero_secrets_verified": True,
-                    "scrubbed_count": 0,
-                    "excluded_stores": [".env", "config.yaml", "vault", "devices.json", "auth.json", "mcp_credentials"],
-                },
-            })
+            raw_sections = (params.get("sections") or [""])[0]
+            chosen = [s.strip() for s in raw_sections.split(",") if s.strip()] if raw_sections else None
+            return self.send(200, profile_export_payload(chosen))
+        if path == "/api/webui/companion/knowledge":
+            col = (params.get("collection") or [""])[0]
+            q = (params.get("q") or [""])[0]
+            return self.send(200, knowledge_payload(collection=col, query=q))
         if path == "/api/webui/companion":
             return self.send(200, STATE)
         name = ROUTES.get(path)
         self.send(200, fixture(name) if name else {})
 
     def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length)
-        if self.path == "/api/pair":
+        if path == "/api/pair":
             code = str(json.loads(body or b"{}").get("code", "")).upper()
             if code != CODE:
                 return self.send(400, {"error": "bad_code"})
             return self.send(200, {"token": "demo-device", "device_id": "demo-iphone"})
+        if path == "/api/webui/companion/knowledge/upload":
+            payload = knowledge_payload()
+            payload["added"] = {"deduplicated": False}
+            return self.send(200, payload)
         self.send(200, {"code": "WXYZ-6789", "link": "http://127.0.0.1/#pair=WXYZ-6789",
                         "reference": "demo-upload"})
+
+
+def handle_webui_request(action, payload):
+    if action == "companion.update":
+        STATE.update(payload.get("changes") or {})
+        return STATE
+    if action == "companion.bookmarks.change":
+        act = payload.get("action", "")
+        if act == "toggle":
+            chat_id = str(payload.get("chat_id") or CHAT)
+            turn_id = str(payload.get("turn_id") or "")
+            role = str(payload.get("role") or "assistant")
+            with STATE_LOCK:
+                existing = next((i for i, b in enumerate(BOOKMARKS)
+                                 if b["chat_id"] == chat_id and b["turn_id"] == turn_id and b["role"] == role), None)
+                if existing is not None:
+                    BOOKMARKS.pop(existing)
+                    bookmarked = False
+                else:
+                    now_ms = int(time.time() * 1000)
+                    BOOKMARKS.insert(0, {
+                        "id": f"bm-{uuid.uuid4().hex[:8]}",
+                        "chat_id": chat_id,
+                        "key": f"websocket:{chat_id}",
+                        "chat_title": "主要聊天" if chat_id == CHAT else "旁聊",
+                        "turn_id": turn_id,
+                        "role": role,
+                        "text": str(payload.get("text") or ""),
+                        "speaker": str(payload.get("speaker") or "小橘"),
+                        "note": "",
+                        "tags": [],
+                        "message_at_ms": now_ms,
+                        "created_at_ms": now_ms,
+                        "updated_at_ms": now_ms,
+                        "chat_exists": True,
+                    })
+                    bookmarked = True
+            res = bookmarks_payload()
+            res["bookmarked"] = bookmarked
+            return res
+        if act == "update":
+            bid = str(payload.get("id") or "")
+            with STATE_LOCK:
+                for item in BOOKMARKS:
+                    if item["id"] == bid:
+                        item["note"] = str(payload.get("note") or "")
+                        if isinstance(payload.get("tags"), list):
+                            item["tags"] = [str(t) for t in payload["tags"] if str(t).strip()]
+                        item["updated_at_ms"] = int(time.time() * 1000)
+                        break
+            return bookmarks_payload()
+        if act == "remove":
+            bid = str(payload.get("id") or "")
+            with STATE_LOCK:
+                BOOKMARKS[:] = [item for item in BOOKMARKS if item["id"] != bid]
+            return bookmarks_payload()
+        return bookmarks_payload()
+    if action == "companion.snippets.change":
+        act = payload.get("action", "")
+        now_ms = int(time.time() * 1000)
+        created_or_updated = None
+        with STATE_LOCK:
+            if act == "create":
+                cmd = str(payload.get("command") or "").lstrip("/").strip().lower()
+                created_or_updated = {
+                    "id": f"snp-{uuid.uuid4().hex[:8]}",
+                    "title": str(payload.get("title") or cmd),
+                    "command": cmd,
+                    "body": str(payload.get("body") or ""),
+                    "category": str(payload.get("category") or ""),
+                    "pinned": bool(payload.get("pinned", False)),
+                    "builtin": False,
+                    "updated_at_ms": now_ms,
+                }
+                SNIPPETS.insert(0, created_or_updated)
+            elif act == "update":
+                sid = str(payload.get("id") or "")
+                for item in SNIPPETS:
+                    if item["id"] == sid:
+                        for field in ("title", "command", "body", "category"):
+                            if field in payload and payload[field] is not None:
+                                val = str(payload[field])
+                                item[field] = val.lstrip("/").strip().lower() if field == "command" else val
+                        if "pinned" in payload:
+                            item["pinned"] = bool(payload["pinned"])
+                        item["updated_at_ms"] = now_ms
+                        created_or_updated = item
+                        break
+            elif act == "delete":
+                sid = str(payload.get("id") or "")
+                SNIPPETS[:] = [item for item in SNIPPETS if item["id"] != sid]
+            elif act == "reset_defaults":
+                existing_cmds = {item["command"] for item in SNIPPETS}
+                for builtin in DEFAULT_SNIPPETS:
+                    if builtin["command"] not in existing_cmds:
+                        SNIPPETS.append(copy.deepcopy(builtin))
+        return snippets_payload(created_or_updated)
+    if action == "companion.profile.import":
+        act = payload.get("action", "preview")
+        mode = str(payload.get("mode") or "merge")
+        data = payload.get("data") or {}
+        raw_sections = data.get("sections") or {}
+        avail = [k for k in ("companion", "memory", "skills", "helpers", "snippets", "goals", "bookmarks", "routines") if k in raw_sections]
+        counts = {k: (len(raw_sections[k]) if isinstance(raw_sections[k], (list, dict)) else 1) for k in avail}
+        if act == "apply":
+            return {"ok": True, "mode": mode, "imported": counts, "warnings": []}
+        return {"ok": True, "mode": mode, "available_sections": avail, "counts": counts, "warnings": []}
+    if action == "companion.knowledge.change":
+        act = payload.get("action", "")
+        if act == "read":
+            doc_id = str(payload.get("id") or "")
+            docs = knowledge_payload().get("documents", [])
+            doc = next((d for d in docs if d["id"] == doc_id), docs[0] if docs else {"id": doc_id, "title": "示例文档", "filename": "demo.md"})
+            return {"document": doc, "chunks": [{"chunk_index": 0, "heading": "概览", "content": "采用 FTS5 与轻量向量混合检索实现本地文档召回。"}]}
+        if act == "delete":
+            doc_id = str(payload.get("id") or "")
+            with STATE_LOCK:
+                KNOWLEDGE["documents"] = [d for d in KNOWLEDGE.get("documents", []) if d.get("id") != doc_id]
+            return knowledge_payload()
+        res = knowledge_payload()
+        res["added"] = {"title": str(payload.get("title") or "已导入资料"), "deduplicated": False}
+        return res
+    return MUTATIONS.get(action, {})
 
 
 async def chat(ws):
@@ -495,9 +806,7 @@ async def chat(ws):
         elif kind == "new_chat":
             out.append({"event": "attached", "chat_id": f"demo-{uuid.uuid4().hex[:8]}"})
         elif kind == "webui_request":
-            if frame.get("action") == "companion.update":  # keep what was saved, as the server does
-                STATE.update((frame.get("payload") or {}).get("changes") or {})
-            result = STATE if frame.get("action") == "companion.update" else MUTATIONS.get(frame.get("action"), {})
+            result = handle_webui_request(frame.get("action"), frame.get("payload") or {})
             out.append({"event": "webui_response", "request_id": frame.get("request_id"), "ok": True, "result": result})
         elif kind == "message":
             chat_id, turn = frame.get("chat_id"), frame.get("turn_id")

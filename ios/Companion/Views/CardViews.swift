@@ -26,12 +26,17 @@ struct NativeCardView: View {
         .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08)))
         .task(id: stateKey) { restore() }
-        .sheet(isPresented: Binding(get: { settingsPage != nil }, set: { if !$0 { settingsPage = nil } })) {
-            NavigationStack {
-                if settingsPage == "connect" { ConnectionsSettingsPage() }
-                else { VaultSettingsPage() }
-            }.environment(\.settingsClose, { settingsPage = nil })
-                .presentationDetents([.large]).presentationDragIndicator(.visible)
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(isPresented: Binding(get: { settingsPage != nil }, set: { if !$0 { settingsPage = nil } })) {
+                    NavigationStack {
+                        if settingsPage == "connect" { ConnectionsSettingsPage() }
+                        else { VaultSettingsPage() }
+                    }.environment(\.settingsClose, { settingsPage = nil })
+                        .presentationDetents([.large]).presentationDragIndicator(.visible)
+                }
         }
     }
 

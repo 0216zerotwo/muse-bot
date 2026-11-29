@@ -203,20 +203,25 @@ struct EmbeddedCardView: View {
                 .accessibilityLabel("全屏展开互动卡片")
             }
         }
-        .sheet(isPresented: $expanded) {
-            if let document {
-                EmbeddedCardFullScreenSheet(
-                    title: card.title ?? "互动内容",
-                    document: document,
-                    send: send.map { action in
-                        { text in
-                            let sent = action(text)
-                            if sent { expanded = false }
-                            return sent
-                        }
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(isPresented: $expanded) {
+                    if let document {
+                        EmbeddedCardFullScreenSheet(
+                            title: card.title ?? "互动内容",
+                            document: document,
+                            send: send.map { action in
+                                { text in
+                                    let sent = action(text)
+                                    if sent { expanded = false }
+                                    return sent
+                                }
+                            }
+                        )
                     }
-                )
-            }
+                }
         }
         .onChange(of: height) { _, value in CardMemory.heights[key] = value }
         .task(id: pictureKey as String) { await restorePicture() }
@@ -354,6 +359,7 @@ private struct EmbeddedWebSurface: UIViewRepresentable {
     }
     func updateUIView(_ uiView: WKWebView, context: Context) { context.coordinator.parent = self; context.coordinator.load() }
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelTasks()
         uiView.stopLoading(); uiView.navigationDelegate = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "companionCard")
         coordinator.webView = nil
@@ -367,6 +373,10 @@ private struct EmbeddedWebSurface: UIViewRepresentable {
         private var submitted = false
         private var snapshotTask: Task<Void, Never>?
         init(_ parent: EmbeddedWebSurface) { self.parent = parent }
+        func cancelTasks() {
+            snapshotTask?.cancel()
+            snapshotTask = nil
+        }
         /// Its picture, taken once it has been still for a moment (a later change takes it again).
         func scheduleSnapshot() {
             guard !parent.interactiveFullScreen else { return }

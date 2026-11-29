@@ -124,7 +124,12 @@ private struct InAppLinks: ViewModifier {
                 page = SafariDestination(url: url)
                 return .handled
             })
-            .sheet(item: $page) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $page) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
+            }
     }
 }
 

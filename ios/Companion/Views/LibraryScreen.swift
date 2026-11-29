@@ -122,50 +122,71 @@ struct LibraryScreen: View {
 
     private func applySheets<Content: View>(_ content: Content) -> some View {
         content
-            .fullScreenCover(item: $viewing) { destination in
-                MediaViewer(destination: destination) {
-                    Task { await loadCreations() }
+            .background {
+                ZStack {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .fullScreenCover(item: $viewing) { destination in
+                            MediaViewer(destination: destination) {
+                                Task { await loadCreations() }
+                            }
+                        }
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .sheet(item: $selectedHit) { hit in
+                            KnowledgeHitDetailSheet(hit: hit, query: trimmedKBQuery) { prompt, quote in
+                                store.composeDraft(prompt, quote: quote)
+                                selectedHit = nil
+                            }
+                        }
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .sheet(item: $readingDoc) { doc in
+                            KnowledgeDocumentReaderSheet(document: doc) { prompt, quote in
+                                store.composeDraft(prompt, quote: quote)
+                                readingDoc = nil
+                            }
+                            .environmentObject(store)
+                        }
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .sheet(isPresented: $kbURLImporting) {
+                            KnowledgeURLImportSheet(
+                                initialCollection: kbCollection.isEmpty ? "默认" : kbCollection,
+                                collections: knowledge.collections,
+                                listCollection: kbCollection.isEmpty ? nil : kbCollection
+                            ) { updatedPayload, addedTitle, deduplicated in
+                                knowledge = updatedPayload
+                                kbLoaded = true
+                                if !trimmedKBQuery.isEmpty {
+                                    Task { await loadKnowledge() }
+                                }
+                                Haptics.selection()
+                                showToast(deduplicated ? "已刷新网页「\(addedTitle)」" : "已抓取网页「\(addedTitle)」入知识库")
+                            }
+                            .environmentObject(store)
+                        }
                 }
-            }
-            .sheet(item: $selectedHit) { hit in
-                KnowledgeHitDetailSheet(hit: hit, query: trimmedKBQuery) { prompt, quote in
-                    store.composeDraft(prompt, quote: quote)
-                    selectedHit = nil
-                }
-            }
-            .sheet(item: $readingDoc) { doc in
-                KnowledgeDocumentReaderSheet(document: doc) { prompt, quote in
-                    store.composeDraft(prompt, quote: quote)
-                    readingDoc = nil
-                }
-                .environmentObject(store)
-            }
-            .sheet(isPresented: $kbURLImporting) {
-                KnowledgeURLImportSheet(
-                    initialCollection: kbCollection.isEmpty ? "默认" : kbCollection,
-                    collections: knowledge.collections,
-                    listCollection: kbCollection.isEmpty ? nil : kbCollection
-                ) { updatedPayload, addedTitle, deduplicated in
-                    knowledge = updatedPayload
-                    kbLoaded = true
-                    if !trimmedKBQuery.isEmpty {
-                        Task { await loadKnowledge() }
-                    }
-                    Haptics.selection()
-                    showToast(deduplicated ? "已刷新网页「\(addedTitle)」" : "已抓取网页「\(addedTitle)」入知识库")
-                }
-                .environmentObject(store)
             }
     }
 
     private func applyDialogsAndImporters<Content: View>(_ content: Content) -> some View {
         content
-            .fileImporter(
-                isPresented: $kbImporting,
-                allowedContentTypes: [.pdf, .plainText, .html, .json, .sourceCode, .spreadsheet, .presentation, .data, .item],
-                allowsMultipleSelection: true
-            ) { result in
-                Task { await importKnowledgeFiles(result) }
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .fileImporter(
+                        isPresented: $kbImporting,
+                        allowedContentTypes: [.pdf, .plainText, .html, .json, .sourceCode, .spreadsheet, .presentation, .data, .item],
+                        allowsMultipleSelection: true
+                    ) { result in
+                        Task { await importKnowledgeFiles(result) }
+                    }
             }
             .confirmationDialog("导入到知识库", isPresented: $kbImportChooser, titleVisibility: .visible) {
                 Button("选择本地文件") { kbImporting = true }

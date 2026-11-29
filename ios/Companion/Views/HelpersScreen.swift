@@ -59,9 +59,19 @@ struct HelpersScreen: View {
                 await load()
             }
         }
-        .sheet(item: $sheet) { which in sheetContent(which).tint(CompanionPalette.primary) }
-        .fullScreenCover(item: $chatting, onDismiss: chatClosed) { target in
-            HelperChatScreen(chatID: target.id, resource: resource)
+        .background {
+            ZStack {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $sheet) { which in sheetContent(which).tint(CompanionPalette.primary) }
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .fullScreenCover(item: $chatting, onDismiss: chatClosed) { target in
+                        HelperChatScreen(chatID: target.id, resource: resource)
+                    }
+            }
         }
         .alert(deleting.map { "删除「\($0["name"].stringValue)」？" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("取消", role: .cancel) { deleting = nil }

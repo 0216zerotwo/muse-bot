@@ -281,18 +281,28 @@ struct ProfileBackupSettingsPage: View {
 
     private func applyPresentations<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(item: $exportFile, onDismiss: {
-                exportFile = nil
-                cleanupExportFolder()
-            }) { file in
-                ShareSheet(items: [file.url])
-            }
-            .fileImporter(
-                isPresented: $importingPicker,
-                allowedContentTypes: [.json],
-                allowsMultipleSelection: false
-            ) { result in
-                Task { await handlePickedFile(result) }
+            .background {
+                ZStack {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .sheet(item: $exportFile, onDismiss: {
+                            exportFile = nil
+                            cleanupExportFolder()
+                        }) { file in
+                            ShareSheet(items: [file.url])
+                        }
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .fileImporter(
+                            isPresented: $importingPicker,
+                            allowedContentTypes: [.json],
+                            allowsMultipleSelection: false
+                        ) { result in
+                            Task { await handlePickedFile(result) }
+                        }
+                }
             }
             .confirmationDialog("确认使用「覆盖恢复」？", isPresented: $confirmReplace, titleVisibility: .visible) {
                 Button("覆盖恢复所选模块", role: .destructive) {
