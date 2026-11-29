@@ -147,8 +147,36 @@ struct MessengerStyle {
 
 // MARK: - A helper's profile
 
+enum HelperDetailSupport {
+    nonisolated static func duplicatedName(_ raw: String) -> String {
+        let base = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = base.isEmpty ? "新帮手" : base
+        let suffix = "副本"
+        if effective.count + suffix.count <= 12 {
+            return effective + suffix
+        }
+        return String(effective.prefix(max(1, 12 - suffix.count))) + suffix
+    }
+
+    nonisolated static func duplicatedFields(from helper: JSONValue) -> [String: JSONValue] {
+        [
+            "emoji": .string(helper["emoji"].nonemptyString ?? "🤖"),
+            "avatar": .string(helper["avatar"].stringValue),
+            "name": .string(duplicatedName(helper["name"].stringValue)),
+            "title": .string(helper["title"].stringValue),
+            "instructions": .string(helper["instructions"].stringValue),
+            "model": .string(helper["model"].stringValue),
+        ]
+    }
+}
+
+private struct HelperSharePayload: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
 /// A helper's profile, as the web's HelperDetail: what it does, its habits, what it did, its
-/// routines and triggers, its notes; 编辑资料, 分享设定, 删除.
+/// routines and triggers, its notes; 编辑资料, 分享设定, 复制成新帮手, 删除.
 @MainActor
 struct HelperProfileView: View {
     @EnvironmentObject private var store: CompanionStore
@@ -158,6 +186,7 @@ struct HelperProfileView: View {
     var onDeleted: (() -> Void)? = nil
     @State private var confirmDelete = false
     @State private var copied = false
+    @State private var sharePayload: HelperSharePayload?
 
     private var helper: JSONValue? { resource.payload["helpers"].array.first { $0["chat_id"].stringValue == chatID } }
 
@@ -171,24 +200,7 @@ struct HelperProfileView: View {
                             Text(helper["name"].stringValue).font(.system(size: 21, weight: .semibold)).padding(.top, 2)
                             if let title = helper["title"].nonemptyString { Text(title).font(.system(size: 14)).foregroundStyle(.secondary) }
                         }.frame(maxWidth: .infinity)
-                        HStack(spacing: 8) {
-                            NavigationLink {
-                                HelperEditorView(start: helper.object, helperID: helper["id"].stringValue, resource: resource,
-                                                 canReset: helper["preset"].nonemptyString != nil && !helper["is_default"].boolValue, title: "编辑帮手",
-                                                 onSave: { fields in
-                                                     var payload = fields
-                                                     payload["action"] = .string("update"); payload["id"] = helper["id"]
-                                                     return await resource.change("companion.helpers.change", payload: payload, store: store)
-                                                 }, onDone: {})
-                            } label: {
-                                Text("编辑资料").font(.system(size: 15)).frame(maxWidth: .infinity).frame(minHeight: 44)
-                                    .background(Color.primary.opacity(0.07), in: Capsule())
-                            }.buttonStyle(.plain)
-                            SecondaryButton(title: copied ? "已复制" : "分享设定", icon: copied ? "checkmark" : "doc.on.doc") {
-                                UIPasteboard.general.string = HelperShare.text(helper); copied = true; Haptics.selection()
-                                Task { try? await Task.sleep(for: .seconds(2)); copied = false }
-                            }
-                        }.padding(.top, 16)
+                        profileActionButtons(for: helper).padding(.top, 16)
                         if let instructions = helper["instructions"].nonemptyString {
                             Text(instructions).font(.system(size: 14)).foregroundStyle(.secondary).padding(.top, 16)
                         }
@@ -210,10 +222,10 @@ struct HelperProfileView: View {
                         let notes = helper["notes"].array.compactMap(\.nonemptyString)
                         if !notes.isEmpty {
                             sectionTitle("工作笔记")
-                            ForEach(notes, id: \.self) { note in
+                            ForEach(Array(notes.enumerated()), id: \.offset) { idx, note in
                                 HStack(alignment: .top, spacing: 8) {
                                     Text(note).font(.system(size: 14)).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-                                    Button { Task { await dropNote(note, in: helper) } } label: { Image(systemName: "xmark").frame(width: 32, height: 32) }
+                                    Button { Task { await dropNote(at: idx, in: helper) } } label: { Image(systemName: "xmark").frame(width: 32, height: 32) }
                                         .foregroundStyle(.secondary).accessibilityLabel("删掉这条笔记")
                                 }.padding(.vertical, 4)
                                 Divider().overlay(CompanionPalette.border)
@@ -248,12 +260,64 @@ struct HelperProfileView: View {
                 Button { onClose() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("关闭")
             } }
         }
+        .sheet(item: $sharePayload) { payload in
+            ShareSheet(items: [payload.text]).presentationDetents([.medium, .large])
+        }
         .presentationDragIndicator(.visible)
     }
 
-    private func dropNote(_ note: String, in helper: JSONValue) async {
-        let notes = helper["notes"].array.filter { $0.stringValue != note }
-        await resource.change("companion.helpers.change", payload: ["action": .string("update"), "id": helper["id"], "notes": .array(notes)], store: store)
+    private func profileActionButtons(for helper: JSONValue) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                NavigationLink {
+                    HelperEditorView(start: helper.object, helperID: helper["id"].stringValue, resource: resource,
+                                     canReset: helper["preset"].nonemptyString != nil && !helper["is_default"].boolValue, title: "编辑帮手",
+                                     onSave: { fields in
+                                         var payload = fields
+                                         payload["action"] = .string("update"); payload["id"] = helper["id"]
+                                         return await resource.change("companion.helpers.change", payload: payload, store: store)
+                                     }, onDone: {})
+                } label: {
+                    Label("编辑资料", systemImage: "pencil").font(.system(size: 15)).frame(maxWidth: .infinity).frame(minHeight: 44)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                }.buttonStyle(.plain)
+
+                SecondaryButton(title: "分享设定", icon: "square.and.arrow.up") {
+                    sharePayload = HelperSharePayload(text: HelperShare.text(helper))
+                    Haptics.selection()
+                }
+            }
+            HStack(spacing: 8) {
+                NavigationLink {
+                    HelperEditorView(start: HelperDetailSupport.duplicatedFields(from: helper), helperID: nil, resource: resource,
+                                     canReset: false, title: "复制成新帮手",
+                                     onSave: { fields in
+                                         var payload = fields
+                                         payload["action"] = .string("create")
+                                         return await resource.change("companion.helpers.change", payload: payload, store: store)
+                                     }, onDone: { onClose() })
+                } label: {
+                    Label("复制成新帮手", systemImage: "plus.square.on.square").font(.system(size: 14.5)).frame(maxWidth: .infinity).frame(minHeight: 42)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                }.buttonStyle(.plain)
+
+                SecondaryButton(title: copied ? "已复制" : "复制设定", icon: copied ? "checkmark" : "doc.on.doc") {
+                    UIPasteboard.general.string = HelperShare.text(helper); copied = true; Haptics.selection()
+                    Task { try? await Task.sleep(for: .seconds(2)); copied = false }
+                }
+            }
+        }
+    }
+
+    private func dropNote(at index: Int, in helper: JSONValue) async {
+        var remaining = helper["notes"].array.compactMap(\.nonemptyString)
+        guard remaining.indices.contains(index) else { return }
+        remaining.remove(at: index)
+        await resource.change(
+            "companion.helpers.change",
+            payload: ["action": .string("update"), "id": helper["id"], "notes": .array(remaining.map(JSONValue.string))],
+            store: store
+        )
     }
 }
 

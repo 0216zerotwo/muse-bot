@@ -453,6 +453,22 @@ extension CompanionStore {
         } catch { show(error) }
     }
 
+    /// Creates a new side chat, switches to it, and immediately sends `text`.
+    @discardableResult
+    func startSideChat(sending text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        do {
+            let id = try await newChatID()
+            await refreshSessions()
+            await changeChat(id)
+            return send(text: trimmed, chatID: id)
+        } catch {
+            show(error)
+            return false
+        }
+    }
+
     func newChatID() async throws -> String {
         guard connected, pendingNewChat == nil else { throw ServiceError.message("请等连接完成后再新建旁聊") }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in

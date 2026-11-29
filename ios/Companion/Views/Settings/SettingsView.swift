@@ -8,6 +8,7 @@ struct SettingsView: View {
     @StateObject private var models = SettingsResource("/api/webui/companion/models")
     @StateObject private var usage = SettingsResource("/api/webui/companion/usage")
     @StateObject private var skills = SettingsResource("/api/webui/companion/skills")
+    @StateObject private var snippets = SettingsResource("/api/webui/companion/snippets")
     @StateObject private var services = SettingsResource("/api/settings/mcp-presets")
     /// How much this iPhone keeps (chats, pictures, card pictures, lists), for the clear row.
     @State private var keptBytes: Int64?
@@ -36,6 +37,7 @@ struct SettingsView: View {
                 }
                 Section("能力") {
                     NavigationLink { SkillsSettingsPage() } label: { row("技能", "graduationcap", summary(skills, "学会了 \(skills.value["learned"].array.count) 个")) }
+                    NavigationLink { QuickPromptsSettingsPage() } label: { row("常用提示词", "text.badge.star", snippetsSummary) }
                 }
                 Section("连接") {
                     NavigationLink { ConnectionsSettingsPage() } label: { row("已连接的服务", "powerplug", summary(services, "\(connectedCount) 个")) }
@@ -44,6 +46,11 @@ struct SettingsView: View {
                     NavigationLink { PermissionsSettingsPage() } label: { Label("权限", systemImage: "checkmark.shield") }
                     NavigationLink { VaultSettingsPage() } label: { Label("安全凭证", systemImage: "key") }
                     NavigationLink { DevicesSettingsPage() } label: { Label("设备", systemImage: "iphone") }
+                }
+                Section("数据") {
+                    NavigationLink { ProfileBackupSettingsPage() } label: {
+                        row("档案备份与恢复", "externaldrive.badge.checkmark", "零密钥")
+                    }
                 }
                 if models.error != nil || usage.error != nil || skills.error != nil || services.error != nil {
                     Section { ResourceErrorView(message: "部分设置摘要没能读取，可打开对应页面重试。") { Task { await loadSummaries() } } }
@@ -85,8 +92,21 @@ struct SettingsView: View {
     private var sizeLabel: String { ["small": "小", "medium": "中", "large": "大"][store.companionState["pet_size"].stringValue] ?? "中" }
     private var todayTokens: Double { usage.value["today"]["by_source"].object.values.reduce(0) { $0 + ($1.doubleValue ?? 0) } }
     private var connectedCount: Int { services.value["presets"].array.filter { $0["installed"].boolValue || $0["configured"].boolValue }.count }
+    private var snippetsSummary: String {
+        if snippets.value != .null {
+            let count = snippets.value["snippets"].array.count
+            return "\(count) 个"
+        }
+        return store.promptSnippets.isEmpty ? (snippets.error == nil ? "正在读取…" : "") : "\(store.promptSnippets.count) 个"
+    }
     private func summary(_ resource: SettingsResource, _ value: String) -> String { resource.value == .null ? (resource.error == nil ? "正在读取…" : "读取失败") : value }
-    private func loadSummaries() async { await models.load(store); await usage.load(store); await skills.load(store); await services.load(store) }
+    private func loadSummaries() async {
+        await models.load(store)
+        await usage.load(store)
+        await skills.load(store)
+        await snippets.load(store)
+        await services.load(store)
+    }
     private func row(_ title: String, _ icon: String, _ detail: String) -> some View {
         HStack { Label(title, systemImage: icon); Spacer(); Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
     }
@@ -95,6 +115,8 @@ struct SettingsView: View {
 @MainActor
 struct NotificationsSettingsPage: View {
     @EnvironmentObject private var store: CompanionStore
+    @StateObject private var routines = TabResource()
+    @State private var openRoutines = false
     @AppStorage(ReminderNotifications.enabledKey) private var reminderNotices = true
     var body: some View {
         Form {
@@ -109,11 +131,33 @@ struct NotificationsSettingsPage: View {
             } footer: {
                 Text("喝水、吃药、每日早报这类定时提醒，到点时手机会直接响，不用开着 App。打开 App 或聊完一件事时，提醒时间会自动更新。")
             }
+            Section("主动关心与免打扰") {
+                Button {
+                    openRoutines = true
+                    Haptics.selection()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("早报与主动关心").foregroundStyle(.primary)
+                            Text(RoutineSettings(json: routines.payload).summaryText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             Section {
                 Label("回复和动态", systemImage: "bubble.left")
                 Text("打开 App 时会实时收到回复和新动态；App 没打开时，其他消息要等下次打开才能看到。")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
-        }.settingsStyle("通知")
+        }
+        .settingsStyle("通知")
+        .task { await routines.load("/api/webui/companion/routines", store: store) }
+        .sheet(isPresented: $openRoutines) { RoutineScreen(resource: routines) }
     }
 }

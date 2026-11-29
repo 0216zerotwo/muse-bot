@@ -607,8 +607,13 @@ struct ChatView: View {
     }
 
     private var slashMenuItems: [ComposerAutocomplete.SlashItem] {
-        guard messenger == nil, let query = ComposerAutocomplete.slashQuery(in: text) else { return [] }
-        return ComposerAutocomplete.matchingSlashItems(query: query, learnedSkills: learnedSkills)
+        guard let query = ComposerAutocomplete.slashQuery(in: text) else { return [] }
+        return ComposerAutocomplete.matchingSlashItems(
+            query: query,
+            learnedSkills: learnedSkills,
+            snippets: store.promptSnippets,
+            isHelperChat: messenger != nil
+        )
     }
 
     private var mentionMenuHelpers: [JSONValue] {
@@ -626,24 +631,35 @@ struct ChatView: View {
     private func loadAutocompleteContextIfNeeded(from oldText: String, to currentText: String) {
         let wasSlashOpen = ComposerAutocomplete.slashQuery(in: oldText) != nil
         let isSlashOpen = ComposerAutocomplete.slashQuery(in: currentText) != nil
-        if messenger == nil, isSlashOpen, (!wasSlashOpen || !skillsLoadedOnce), !loadingSkills, store.connected {
-            loadingSkills = true
-            Task {
-                defer { loadingSkills = false }
-                do {
-                    let payload = try await store.getResource("/api/webui/companion/skills")
-                    learnedSkills = payload["learned"].array
-                    skillsLoadedOnce = true
-                } catch {
-                    // Keep prior skills without locking out retry on next `/` open or keystroke.
+        if isSlashOpen, (!wasSlashOpen || !skillsLoadedOnce || store.promptSnippets.isEmpty), store.connected {
+            if !loadingSkills {
+                loadingSkills = true
+                Task {
+                    defer { loadingSkills = false }
+                    do {
+                        let payload = try await store.getResource("/api/webui/companion/skills")
+                        learnedSkills = payload["learned"].array
+                        skillsLoadedOnce = true
+                    } catch {
+                        // Keep prior skills without locking out retry on next `/` open or keystroke.
+                    }
                 }
             }
+            Task { await store.refreshSnippets() }
         }
         let wasMentionOpen = ComposerAutocomplete.mentionQuery(in: oldText) != nil
         let isMentionOpen = ComposerAutocomplete.mentionQuery(in: currentText) != nil
         if (messenger == nil || messenger?.isGroup == true),
            isMentionOpen, (!wasMentionOpen || store.helpers.isEmpty), store.connected {
             Task { await store.refreshLibrary() }
+        }
+    }
+
+    private func slashItemIcon(_ item: ComposerAutocomplete.SlashItem) -> String {
+        switch item.kind {
+        case .skill: return "graduationcap"
+        case .prompt: return item.pinned ? "pin.fill" : "text.badge.star"
+        case .command: return "command"
         }
     }
 
@@ -655,20 +671,31 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(slashes) { item in
                         Button {
-                            text = item.text
+                            text = ComposerAutocomplete.applySlashItem(item)
                             Haptics.selection()
                             Task { @MainActor in focused = true }
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: item.isSkill ? "graduationcap" : "command")
+                                Image(systemName: slashItemIcon(item))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(CompanionPalette.primary)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.label).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(.primary)
+                                    HStack(spacing: 6) {
+                                        Text(item.label).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
+                                        Text("/\(item.key)").font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                     Text(item.detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
+                                if item.isPrompt {
+                                    Text(item.hasInputPlaceholder ? "模板" : "常用")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(CompanionPalette.primary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                                }
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -680,7 +707,7 @@ struct ChatView: View {
                 }
                 .padding(6)
             }
-            .frame(maxHeight: 220)
+            .frame(maxHeight: 230)
             .modifier(FloatingPanel(radius: 20))
             .accessibilityLabel("快捷指令建议")
         } else if !mentions.isEmpty {
@@ -719,9 +746,49 @@ struct ChatView: View {
         }
     }
 
+    @ViewBuilder private var groupMentionBar: some View {
+        if let messenger, messenger.isGroup, !messenger.groupMembers.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(messenger.groupMembers, id: \.selfID) { member in
+                        let name = member["name"].stringValue
+                        if !name.isEmpty {
+                            Button {
+                                text = ComposerAutocomplete.insertingMention(in: text, helperName: name)
+                                Haptics.selection()
+                                Task { @MainActor in focused = true }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    HelperAvatar(
+                                        emoji: member["emoji"].stringValue,
+                                        avatar: member["avatar"].stringValue,
+                                        size: 20,
+                                        baseURL: store.baseURL
+                                    )
+                                    Text("@\(name)")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(CompanionPalette.elevated, in: Capsule())
+                                .overlay(Capsule().strokeBorder(CompanionPalette.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("点名 \(name)")
+                        }
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+    }
+
     private var composer: some View {
         VStack(spacing: 8) {
             autocompleteMenu
+            groupMentionBar
             if let quote {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "quote.opening").foregroundStyle(CompanionPalette.primary).accessibilityHidden(true)

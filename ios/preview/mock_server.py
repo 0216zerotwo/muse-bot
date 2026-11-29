@@ -437,6 +437,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, catalog())
         if path == "/api/webui/companion/bookmarks":
             return self.send(200, {"bookmarks": [], "tags": [], "count": 0})
+        if path == "/api/webui/companion/snippets":
+            return self.send(200, {
+                "snippets": [
+                    {"id": "builtin-polish", "title": "润色精修", "command": "polish",
+                     "body": "请帮我润色以下内容，使其自然清晰不改原意：\n{{input}}",
+                     "category": "写作", "pinned": True, "builtin": True, "updated_at_ms": 1793300000000},
+                    {"id": "builtin-translate", "title": "中英互译", "command": "translate",
+                     "body": "请地道中英互译并保留专业术语：\n{{input}}",
+                     "category": "翻译", "pinned": False, "builtin": True, "updated_at_ms": 1793299000000},
+                    {"id": "builtin-summarize", "title": "结构化总结", "command": "summarize",
+                     "body": "请提炼核心结论、关键要点与待办行动项：\n{{input}}",
+                     "category": "办公", "pinned": False, "builtin": True, "updated_at_ms": 1793298000000},
+                    {"id": "builtin-review", "title": "代码审查", "command": "review",
+                     "body": "请排查并发、安全、边界缺陷与可维护性问题：\n{{input}}",
+                     "category": "编程", "pinned": False, "builtin": True, "updated_at_ms": 1793297000000},
+                ],
+                "reserved_commands": ["stop", "retry", "compact", "goal", "subgoal", "new", "reset", "undo", "approve", "cancel"],
+            })
+        if path == "/api/webui/companion/profile/export":
+            return self.send(200, {
+                "schema": "musebot.profile.v1",
+                "exported_at": "2026-11-29T06:00:00Z",
+                "sections": {},
+                "counts": {"memory": 0, "skills": 0, "helpers": 0, "snippets": 4, "goals": 0, "bookmarks": 0},
+                "security": {
+                    "zero_secrets_verified": True,
+                    "scrubbed_count": 0,
+                    "excluded_stores": [".env", "config.yaml", "vault", "devices.json", "auth.json", "mcp_credentials"],
+                },
+            })
         if path == "/api/webui/companion":
             return self.send(200, STATE)
         name = ROUTES.get(path)
