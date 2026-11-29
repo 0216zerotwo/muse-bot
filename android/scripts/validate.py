@@ -346,7 +346,50 @@ def check_scripts() -> None:
     )
     install_ps1 = raw_ps1.decode("utf-8-sig")
     assert "-s $target" in install_ps1, "android/install.ps1 must target explicit adb serial (-s)"
-    print("PASS scripts: build.sh (LF, chmod 600, SIGPIPE-safe) and install.ps1 (UTF-8 BOM, multi-device adb -s)")
+
+    e2e_py = (ROOT / "scripts/emulator_e2e.py").read_bytes()
+    assert b"\r" not in e2e_py, "android/scripts/emulator_e2e.py must use LF line endings"
+    e2e_text = e2e_py.decode("utf-8")
+    assert not re.search(
+        r"^\s*(?:from|import)\s+(?:muse|companion|httpx|starlette|uvicorn|yaml|ruamel|requests|appium|uiautomator2)\b",
+        e2e_text,
+        re.M,
+    ), "android/scripts/emulator_e2e.py must stay 100% Python stdlib-only"
+
+    import emulator_e2e
+
+    parsed_args = emulator_e2e.build_parser().parse_args(
+        [
+            "--apk",
+            "android/dist/muse-bot.apk",
+            "--server-port",
+            "8766",
+            "--pair-code",
+            "http://127.0.0.1:8766/companion.html#pair=ABCD-2345",
+            "--out-dir",
+            "android/build/e2e-artifacts",
+        ]
+    )
+    assert parsed_args.server_port == 8766
+    assert emulator_e2e._extract_pair_code(parsed_args.pair_code) == "ABCD-2345"
+    assert emulator_e2e._extract_pair_code("配对码：WXYZ-6789（10 分钟内有效）") == "WXYZ-6789"
+
+    clean_fatal, clean_anr = emulator_e2e.inspect_logcat_for_crashes(
+        "E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: com.android.systemui, PID: 999\n",
+        {"4321"},
+    )
+    assert not clean_fatal and not clean_anr
+    hit_fatal, hit_anr = emulator_e2e.inspect_logcat_for_crashes(
+        "E AndroidRuntime: FATAL EXCEPTION: main\n"
+        "E AndroidRuntime: Process: com.personalbot.companion, PID: 4321\n"
+        "E ActivityManager: ANR in com.personalbot.companion (com.personalbot.companion/.MainActivity)\n",
+        {"4321"},
+    )
+    assert len(hit_fatal) == 1 and len(hit_anr) == 1
+    print(
+        "PASS scripts: build.sh (LF, chmod 600, SIGPIPE-safe), install.ps1 (UTF-8 BOM, multi-device adb -s), "
+        "and emulator_e2e.py (LF, stdlib-only, logcat crash/ANR detector)"
+    )
 
 
 def main() -> int:
