@@ -1,9 +1,9 @@
 """Golden wire-protocol and import-seam contracts for Web PWA, iPhone, and Android clients.
 
 Locks down:
-1. Exact HTTP & WebSocket route table on ``companion/server.py`` (43 HTTP routes + 2 WS routes,
+1. Exact HTTP & WebSocket route table on ``companion/server.py`` (45 HTTP routes + 2 WS routes,
    plus static root mount when ``web/dist`` exists) and the 5 signed-URL path prefixes.
-2. Exact ``MUTATIONS`` action table for ``webui_request`` frames (49 mutations).
+2. Exact ``MUTATIONS`` action table for ``webui_request`` frames (51 mutations).
 3. ``/webui/bootstrap`` local 200 payload and ``ETag`` / ``304 Not Modified`` thread-sync wire contract.
 4. AST static boundary check: zero ``.py`` files in ``companion/`` import ``hermes_constants``,
    ``hermes_time``, or ``hermes_cli.config``.
@@ -40,6 +40,8 @@ EXPECTED_HTTP_AND_WS_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("/api/webui/approvals", ("GET",)),
     ("/api/webui/companion/search", ("GET",)),
     ("/api/webui/companion/bookmarks", ("GET",)),
+    ("/api/webui/companion/snippets", ("GET",)),
+    ("/api/webui/companion/profile/export", ("GET",)),
     ("/api/webui/companion/tts", ("POST",)),
     ("/api/webui/companion/tts/file/{sig}/{payload}", ("GET",)),
     ("/api/webui/approvals/grants", ("GET",)),
@@ -114,8 +116,10 @@ EXPECTED_MUTATIONS: frozenset[str] = frozenset({
     "companion.oauth.start",
     "companion.oauth.status",
     "companion.permissions.set",
+    "companion.profile.import",
     "companion.routines.update",
     "companion.skills.change",
+    "companion.snippets.change",
     "companion.soul.update",
     "companion.triggers.change",
     "companion.update",
