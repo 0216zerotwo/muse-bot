@@ -13,15 +13,26 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;;
   *) WINDOWS=0 ;;
 esac
+cd "$(dirname "$0")"
 if [ "$WINDOWS" -eq 1 ]; then
   # Windows-style paths (E:/...) so both bash and the native tools understand them.
-  HERE="$(cd "$(dirname "$0")" && pwd -W)"
+  HERE="$(pwd -W)"
   EXE=".exe"; BAT=".bat"; CLASSPATH_SEP=";"
 else
-  HERE="$(cd "$(dirname "$0")" && pwd)"
+  HERE="$(pwd)"
   EXE=""; BAT=""; CLASSPATH_SEP=":"
 fi
 TOOLS="${TOOLS:-$HERE/../tools}"
+if [ ! -d "$TOOLS/jdk-17" ] && command -v git >/dev/null 2>&1; then
+  COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  if [ -n "$COMMON_DIR" ] && [ -d "$COMMON_DIR/../tools" ]; then
+    if [ "$WINDOWS" -eq 1 ]; then
+      TOOLS="$(cd "$COMMON_DIR/../tools" && pwd -W)"
+    else
+      TOOLS="$(cd "$COMMON_DIR/../tools" && pwd)"
+    fi
+  fi
+fi
 JDK="$TOOLS/jdk-17"
 [ -d "$JDK" ] || JDK="${JAVA_HOME:?no JDK: put JDK 17 in tools/jdk-17 or set JAVA_HOME}"
 SDK="$TOOLS/android-sdk"
@@ -47,10 +58,10 @@ if [ ! -f "$ANDROID_JAR" ] && [ -d "$SDK/platforms" ]; then
   done
 fi
 
-SRC="$HERE/app/src/main"
-OUT="$HERE/build"
-DIST="$HERE/dist"
-SIGNING="$HERE/signing"
+SRC="app/src/main"
+OUT="build"
+DIST="dist"
+SIGNING="signing"
 MIN_SDK=24
 TARGET_SDK=34
 
@@ -86,7 +97,7 @@ jar cf "$OUT/classes.jar" -C "$OUT/classes" .
 
 echo "== package"
 cp "$OUT/unsigned.apk" "$OUT/app.apk"
-(cd "$OUT/dex" && "$BT/aapt$EXE" add "$OUT/app.apk" classes.dex >/dev/null)
+(cd "$OUT/dex" && "$BT/aapt$EXE" add ../app.apk classes.dex >/dev/null)
 "$BT/zipalign$EXE" -p -f 4 "$OUT/app.apk" "$OUT/aligned.apk"
 
 echo "== sign"

@@ -112,6 +112,7 @@ final class MediaLibrary {
         return items;
     }
 
+    @SuppressWarnings("deprecation")
     static Bitmap thumbnail(Context context, Recent item, int px) {
         try {
             ContentResolver resolver = context.getContentResolver();

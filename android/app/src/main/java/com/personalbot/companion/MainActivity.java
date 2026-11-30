@@ -1,8 +1,10 @@
 package com.personalbot.companion;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -23,6 +25,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
+import android.util.Base64;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -31,6 +34,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
@@ -90,6 +94,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "companion";
     private static final String KEY_SERVER = "server";
     private static final String KEY_DEVICE = "device";
+    private static final String KEY_THEME = "theme";
     private static final String SETUP_URL = "file:///android_asset/setup.html";
     private static final String DEFAULT_SERVER = "http://127.0.0.1:8766";
     private static final String COMPANION_PATH = "/companion.html";
@@ -127,6 +132,7 @@ public class MainActivity extends Activity {
             "(function(){var b=window.PersonalBotAndroid;"
                     + "if(!window.__pbAttachHooked){window.__pbAttachHooked=true;"
                     + "var set=window.__pbAttachListeners||(window.__pbAttachListeners=new Set());"
+                    + "var sharedSet=window.__pbSharedListeners||(window.__pbSharedListeners=new Set());"
                     + "var origAdd=EventTarget.prototype.addEventListener;"
                     + "var origRem=EventTarget.prototype.removeEventListener;"
                     + "EventTarget.prototype.addEventListener=function(t,fn,o){"
@@ -134,9 +140,12 @@ public class MainActivity extends Activity {
                     + "if(this===window&&t==='companion:attach'&&typeof fn==='function'){set.add(fn);"
                     + "setTimeout(function(){if(window.PersonalBotAndroid&&window.PersonalBotAndroid.flushAttach)"
                     + "window.PersonalBotAndroid.flushAttach();},0);}"
+                    + "else if(this===window&&t==='companion:shared'&&typeof fn==='function'){sharedSet.add(fn);"
+                    + "setTimeout(function(){window.dispatchEvent(new Event('companion:shared'));},0);}"
                     + "return r;};"
                     + "EventTarget.prototype.removeEventListener=function(t,fn,o){"
                     + "if(this===window&&t==='companion:attach'&&fn)set.delete(fn);"
+                    + "else if(this===window&&t==='companion:shared'&&fn)sharedSet.delete(fn);"
                     + "return origRem.call(this,t,fn,o);};}"
                     + "if(!(window.isSecureContext&&navigator.clipboard)&&b&&b.copy){"
                     + "try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{"
@@ -195,6 +204,7 @@ public class MainActivity extends Activity {
     private volatile long plannedAt;
     private FrameLayout root;
     private AttachSheet attachSheet;
+    private volatile String themeMode = "system";
     /** Where the camera writes the photo or video it is taking. */
     private Uri shooting;
     private final Map<String, Uri> picked = new ConcurrentHashMap<>();
@@ -217,6 +227,8 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        themeMode = normalizeThemeMode(prefs().getString(KEY_THEME, "system"));
+        applySystemBarTheme(themeMode);
         configure(web);
         if (state != null) {
             shooting = state.getParcelable("shooting");
@@ -229,14 +241,22 @@ public class MainActivity extends Activity {
             String savedShared = state.getString("sharedText");
             if (savedShared != null && !savedShared.isEmpty()) shared = savedShared;
         }
-        if (state == null || web.restoreState(state) == null) {
+        boolean restored = state != null && web.restoreState(state) != null;
+        if (!restored) {
             if (!takeConnect(getIntent())) {
                 open();
             }
         } else if (web.getUrl() != null) {
             currentUrl = web.getUrl();
+            companionPageLoaded = isCompanion(currentUrl);
         }
-        takeShare(getIntent());
+        ShareOutcome shareOutcome = takeShare(getIntent());
+        if (restored && (shareOutcome.hasText || (shared != null && !shared.isEmpty())) && isCompanion(currentUrl)) {
+            web.evaluateJavascript(SHARED_EVENT_JS, null);
+        }
+        if (restored && (shareOutcome.hasMedia || !pendingAttachUris.isEmpty()) && isCompanion(currentUrl)) {
+            flushPendingAttach();
+        }
         Reminders.scheduleRefresh(this);
     }
 
@@ -244,6 +264,13 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("show_attach", false)) {
+            intent.removeExtra("show_attach");
+            if (isCompanion(currentUrl)) {
+                showAttach();
+                return;
+            }
+        }
         if (takeConnect(intent)) return;
         ShareOutcome outcome = takeShare(intent);
         if (outcome.hasText && isAlive() && web != null && isCompanion(currentUrl)) {
@@ -395,6 +422,7 @@ public class MainActivity extends Activity {
         view.setWebViewClient(new Client());
         view.setWebChromeClient(new Chrome());
         view.setDownloadListener((url, userAgent, disposition, mimeType, length) -> save(url, disposition, mimeType));
+        view.setOnLongClickListener(v -> handleImageLongPress(view));
     }
 
     private SharedPreferences prefs() {
@@ -791,7 +819,7 @@ public class MainActivity extends Activity {
             });
         }
         boolean canRead = MediaLibrary.canRead(this);
-        attachSheet.show(canRead);
+        attachSheet.show(canRead, themeMode);
         // Asked the first time the sheet opens, as the iPhone app asks for the photo library.
         if (!canRead) askForPhotos(false);
     }
@@ -980,28 +1008,23 @@ public class MainActivity extends Activity {
         if (url == null || url.isEmpty() || !isAlive()) return;
         Uri uri = Uri.parse(url);
         String scheme = uri.getScheme();
+        if ("data".equalsIgnoreCase(scheme)) {
+            saveDataUrl(url, disposition, mimeType);
+            return;
+        }
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            Toast.makeText(this, "暂不支持直接下载此链接，请使用页面内的导出或分享功能", Toast.LENGTH_SHORT).show();
+            return;
+        }
         DownloadManager downloads = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        if (Build.VERSION.SDK_INT < 29 || downloads == null || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+        if (Build.VERSION.SDK_INT < 29 || downloads == null) {
             openExternal(uri);
             return;
         }
-        final String name = MediaLibrary.resolveFileName(url, disposition, mimeType, null);
+        final String name = FilesProvider.safeName(MediaLibrary.resolveFileName(url, disposition, mimeType, null));
         final String type = MediaLibrary.effectiveMimeType(mimeType, name);
         if (isOwn(uri) && (type.startsWith("image/") || type.startsWith("video/"))) {
-            final Context app = getApplicationContext();
-            new Thread(() -> {
-                try {
-                    MediaLibrary.saveToGallery(app, url, name, type);
-                    runOnUiThread(() -> {
-                        if (isAlive()) Toast.makeText(this, "已保存到相册", Toast.LENGTH_SHORT).show();
-                    });
-                } catch (Exception e) {
-                    Log.w(TAG, "not saved to the gallery: " + e.getMessage());
-                    runOnUiThread(() -> {
-                        if (isAlive()) Toast.makeText(this, "保存失败，稍后再试", Toast.LENGTH_LONG).show();
-                    });
-                }
-            }, "save").start();
+            saveMediaToGalleryAsync(url, name, type);
             return;
         }
         DownloadManager.Request request;
@@ -1011,6 +1034,16 @@ public class MainActivity extends Activity {
                     .setMimeType(type)
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            String userAgent = web != null ? web.getSettings().getUserAgentString() : null;
+            if (userAgent != null && !userAgent.isEmpty()) {
+                request.addRequestHeader("User-Agent", userAgent);
+            }
+            if (isOwn(uri)) {
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null && !cookie.isEmpty()) {
+                    request.addRequestHeader("Cookie", cookie);
+                }
+            }
         } catch (RuntimeException e) {
             openExternal(uri);
             return;
@@ -1022,6 +1055,103 @@ public class MainActivity extends Activity {
             return;
         }
         Toast.makeText(this, "正在保存到「下载」：" + name, Toast.LENGTH_SHORT).show();
+    }
+
+    private void saveMediaToGalleryAsync(String url, String name, String type) {
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                MediaLibrary.saveToGallery(app, url, name, type);
+                runOnUiThread(() -> {
+                    if (isAlive()) Toast.makeText(this, "已保存到相册", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "not saved to the gallery: " + e.getMessage());
+                runOnUiThread(() -> {
+                    if (isAlive()) Toast.makeText(this, "保存失败，稍后再试", Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "save").start();
+    }
+
+    private void saveDataUrl(String url, String disposition, String mimeType) {
+        int comma = url.indexOf(',');
+        if (comma < 5 || url.length() > MAX_SAVE_TEXT_BYTES * 2) {
+            Toast.makeText(this, "无法解析该数据链接，请使用页面内的导出或分享功能", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String header = url.substring(5, comma).trim();
+        String payload = url.substring(comma + 1);
+        boolean base64 = false;
+        String headerMime = null;
+        String[] parts = header.split(";");
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i].trim();
+            if (i == 0 && part.contains("/")) {
+                headerMime = FilesProvider.cleanMime(part);
+            } else if ("base64".equalsIgnoreCase(part)) {
+                base64 = true;
+            }
+        }
+        String effectiveMime = headerMime != null ? headerMime : FilesProvider.cleanMime(mimeType);
+        if (effectiveMime == null) effectiveMime = "text/plain";
+        String resolvedName = FilesProvider.safeName(
+                MediaLibrary.resolveFileName(null, disposition, effectiveMime, "导出文件"));
+        try {
+            byte[] bytes;
+            if (base64) {
+                bytes = Base64.decode(payload, Base64.DEFAULT);
+            } else {
+                String decodedText = URLDecoder.decode(payload.replace("+", "%2B"), "UTF-8");
+                bytes = decodedText.getBytes(StandardCharsets.UTF_8);
+            }
+            if (bytes.length == 0 || bytes.length > MAX_SAVE_TEXT_BYTES) {
+                Toast.makeText(this, "导出文件为空或过大，无法保存", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            saveBytesToShareSheet(bytes, resolvedName, effectiveMime);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法解析该数据链接，请稍后再试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private boolean handleImageLongPress(WebView view) {
+        if (!isAlive() || !isCompanionOrigin() || view == null) return false;
+        WebView.HitTestResult hit = view.getHitTestResult();
+        if (hit == null) return false;
+        int hitType = hit.getType();
+        if (hitType != WebView.HitTestResult.IMAGE_TYPE
+                && hitType != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+            return false;
+        }
+        String extra = hit.getExtra();
+        if (extra == null || extra.trim().isEmpty()) return false;
+        final String imageUrl = extra.trim();
+        if (imageUrl.startsWith("data:image/")) {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            new AlertDialog.Builder(this)
+                    .setTitle("图片")
+                    .setItems(new CharSequence[] {"保存或分享图片"}, (d, which) -> {
+                        if (which == 0) saveDataUrl(imageUrl, null, "image/png");
+                    })
+                    .show();
+            return true;
+        }
+        Uri uri = Uri.parse(imageUrl);
+        String scheme = uri.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        if (uri.getHost() == null || uri.getHost().isEmpty() || uri.getUserInfo() != null) return false;
+        if (!isOwn(uri) && isLikelyPlainHttpHost(uri.getHost())) return false;
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        final String fileName = FilesProvider.safeName(
+                MediaLibrary.resolveFileName(imageUrl, null, "image/jpeg", null));
+        new AlertDialog.Builder(this)
+                .setTitle(fileName)
+                .setItems(new CharSequence[] {"保存到相册"}, (d, which) -> {
+                    if (which == 0) saveMediaToGalleryAsync(imageUrl, fileName, "image/jpeg");
+                })
+                .show();
+        return true;
     }
 
     /**
@@ -1149,24 +1279,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String normalizeThemeMode(String mode) {
+        if (mode == null) return "system";
+        String trimmed = mode.trim().toLowerCase(Locale.ROOT);
+        if ("dark".equals(trimmed) || "light".equals(trimmed)) return trimmed;
+        return "system";
+    }
+
     @SuppressWarnings("deprecation")
     private void applySystemBarTheme(String mode) {
         if (!isAlive()) return;
-        boolean dark;
-        if ("dark".equalsIgnoreCase(mode)) {
-            dark = true;
-        } else if ("light".equalsIgnoreCase(mode)) {
-            dark = false;
-        } else {
-            int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            dark = nightMask == Configuration.UI_MODE_NIGHT_YES;
-        }
+        String normalized = normalizeThemeMode(mode);
+        themeMode = normalized;
+        boolean dark = AttachSheet.isDarkMode(this, normalized);
         int bg = dark ? Color.parseColor("#0F0F12") : Color.parseColor("#F6F6F8");
+        if (root != null) root.setBackgroundColor(bg);
+        if (web != null) web.setBackgroundColor(bg);
         Window window = getWindow();
         if (window == null) return;
         window.setStatusBarColor(bg);
         window.setNavigationBarColor(bg);
-        if (root != null) root.setBackgroundColor(bg);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
@@ -1208,6 +1340,10 @@ public class MainActivity extends Activity {
                 : "text/plain";
         final String rawName = (filename == null || filename.trim().isEmpty()) ? "export.txt" : filename.trim();
         final String safeName = FilesProvider.ensureExtension(rawName, cleanMime);
+        saveBytesToShareSheet(bytes, safeName, cleanMime);
+    }
+
+    private void saveBytesToShareSheet(final byte[] bytes, final String safeName, final String cleanMime) {
         final Context app = getApplicationContext();
         new Thread(() -> {
             try {
@@ -1439,6 +1575,14 @@ public class MainActivity extends Activity {
             if (!isCompanionOrigin()) return "";
             String text = shared;
             shared = "";
+            if (text != null && !text.isEmpty()) {
+                final String taken = text;
+                runOnUiThread(() -> {
+                    if (isAlive() && web != null) {
+                        web.setContentDescription(taken);
+                    }
+                });
+            }
             return text;
         }
 
@@ -1480,7 +1624,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setSystemBarTheme(String mode) {
             if (!isCompanionOrigin() && !isSetupOrigin()) return;
-            final String normalized = mode == null ? "system" : mode.trim();
+            final String normalized = normalizeThemeMode(mode);
+            themeMode = normalized;
+            prefs().edit().putString(KEY_THEME, normalized).apply();
             runOnUiThread(() -> MainActivity.this.applySystemBarTheme(normalized));
         }
 
@@ -1535,6 +1681,16 @@ public class MainActivity extends Activity {
             if (url != null) currentUrl = url;
             if (isOwn(Uri.parse(currentUrl)) && !currentUrl.startsWith(SETUP_URL)) {
                 view.evaluateJavascript(PAGE_HOOK_JS, null);
+                if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+                    view.evaluateJavascript(
+                            "(function(){try{var s=document.getElementById('__pb_no_anim');"
+                                    + "if(!s){s=document.createElement('style');s.id='__pb_no_anim';"
+                                    + "s.textContent='*,*::before,*::after{animation-play-state:paused!important;transition-duration:0s!important;}';"
+                                    + "document.head.appendChild(s);}"
+                                    + "document.querySelectorAll('svg').forEach(function(g){if(g.pauseAnimations)g.pauseAnimations();});"
+                                    + "}catch(e){}})()",
+                            null);
+                }
                 if (isCompanion(currentUrl)) {
                     companionPageLoaded = true;
                     flushPendingAttach();

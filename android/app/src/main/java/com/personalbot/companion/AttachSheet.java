@@ -65,15 +65,21 @@ final class AttachSheet {
         this.density = activity.getResources().getDisplayMetrics().density;
     }
 
+    static boolean isDarkMode(Context context, String themeMode) {
+        if ("dark".equalsIgnoreCase(themeMode)) return true;
+        if ("light".equalsIgnoreCase(themeMode)) return false;
+        int nightMask = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return nightMask == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     boolean showing() {
         return dialog != null && dialog.isShowing();
     }
 
-    void show(boolean canRead) {
+    void show(boolean canRead, String themeMode) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         dismiss();
-        dark = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
+        dark = isDarkMode(activity, themeMode);
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         View rootView = content();
@@ -200,6 +206,7 @@ final class AttachSheet {
     private TextView label(String words, float sp, int color) {
         TextView view = new TextView(activity);
         view.setText(words);
+        view.setContentDescription(words);
         view.setTextSize(sp);
         view.setTextColor(color);
         return view;

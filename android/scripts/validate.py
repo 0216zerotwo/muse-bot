@@ -298,11 +298,28 @@ def check_setup_html_and_java() -> None:
         assert not missing, f"MainActivity.Bridge missing AndroidShell methods: {sorted(missing)}"
 
     # Static safety & contract invariants
+    assert "#0f0f12" in setup_html.lower(), (
+        "setup.html dark mode --bg must match values-night/themes.xml (#0F0F12) to prevent flash"
+    )
+    assert "web.setBackgroundColor(bg)" in main_src and "KEY_THEME" in main_src, (
+        "MainActivity must persist theme mode and apply web.setBackgroundColor(bg) on cold start"
+    )
     assert "StaticServiceWorkerClient" in main_src and "WeakReference<MainActivity>" in main_src, (
         "ServiceWorkerController client must use a static WeakReference wrapper"
     )
-    assert "removeEventListener" in main_src and "__pbAttachListeners" in main_src, (
-        "MainActivity.PAGE_HOOK_JS must track active companion:attach listeners across mount/unmount"
+    assert (
+        "removeEventListener" in main_src
+        and "__pbAttachListeners" in main_src
+        and "__pbSharedListeners" in main_src
+    ), (
+        "MainActivity.PAGE_HOOK_JS must track active companion:attach and companion:shared listeners"
+    )
+    assert "CookieManager.getInstance().getCookie" in main_src and "HitTestResult.IMAGE_TYPE" in main_src, (
+        "MainActivity must forward same-origin Cookie to DownloadManager and handle image long-press save"
+    )
+    attach_src = (JAVA_DIR / "AttachSheet.java").read_text(encoding="utf-8")
+    assert "isDarkMode(" in attach_src and "AttachSheet.isDarkMode" in main_src, (
+        "AttachSheet must follow the active app theme mode (dark/light/system)"
     )
     is_own_match = re.search(r"private\s+boolean\s+isOwn\s*\(\s*Uri\s+\w+\s*\)\s*\{(.*?)\n    \}", main_src, re.S)
     assert is_own_match, "Could not locate MainActivity.isOwn(Uri)"
@@ -323,8 +340,12 @@ def check_setup_html_and_java() -> None:
     )
 
     reminders_src = (JAVA_DIR / "Reminders.java").read_text(encoding="utf-8")
-    assert "catch (SecurityException" in reminders_src and "synchronized (ALARM_LOCK)" in reminders_src, (
-        "Reminders.java must synchronize alarms and fall back on SecurityException"
+    assert (
+        "catch (SecurityException" in reminders_src
+        and "synchronized (ALARM_LOCK)" in reminders_src
+        and "finally" in reminders_src
+    ), (
+        "Reminders.java must synchronize alarms, fall back on SecurityException, and persist KEY_PLANNED in finally"
     )
 
     print(
@@ -386,9 +407,24 @@ def check_scripts() -> None:
         {"4321"},
     )
     assert len(hit_fatal) == 1 and len(hit_anr) == 1
+
+    assert emulator_e2e.verify_shared_text_in_ui_xml(
+        '<hierarchy><node class="android.widget.EditText" text="MuseAndroidE2EShareCheck" /></hierarchy>'
+    )
+    assert not emulator_e2e.verify_shared_text_in_ui_xml(
+        '<hierarchy><node class="android.widget.EditText" text="other" /></hierarchy>'
+    )
+    assert emulator_e2e.verify_attach_sheet_in_ui_xml(
+        '<hierarchy><node text="资源库" /><node text="查看全部" /><node content-desc="添加文件" /></hierarchy>'
+    )
+    assert not emulator_e2e.verify_attach_sheet_in_ui_xml('<hierarchy><node text="连接" /></hierarchy>')
+    assert emulator_e2e.verify_refresh_job_scheduled(
+        "JOB #u0a190/7: d94a321 com.personalbot.companion/.RefreshJob\n  PERIODIC: interval=6h"
+    )
+    assert not emulator_e2e.verify_refresh_job_scheduled("JOB #1000/1: android/.OtherJob")
     print(
         "PASS scripts: build.sh (LF, chmod 600, SIGPIPE-safe), install.ps1 (UTF-8 BOM, multi-device adb -s), "
-        "and emulator_e2e.py (LF, stdlib-only, logcat crash/ANR detector)"
+        "and emulator_e2e.py (LF, stdlib-only, share/AttachSheet/RefreshJob/logcat detectors)"
     )
 
 

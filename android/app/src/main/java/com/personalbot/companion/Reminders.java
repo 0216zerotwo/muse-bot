@@ -192,26 +192,31 @@ final class Reminders {
         }
         // Exact when the phone allows it (Android 12+ asks the user); otherwise within minutes.
         boolean exact = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms();
-        for (int i = 0; i < times.size(); i++) {
-            Time time = times.get(i);
-            Intent intent = new Intent(context, ReminderReceiver.class)
-                    .putExtra(ReminderReceiver.EXTRA_TITLE, title)
-                    .putExtra(ReminderReceiver.EXTRA_BODY, time.body)
-                    .putExtra(ReminderReceiver.EXTRA_ID, time.id);
-            PendingIntent pending = PendingIntent.getBroadcast(context, FIRST_CODE + i, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            if (exact) {
-                try {
-                    alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time.at, pending);
-                } catch (SecurityException e) {
-                    exact = false;
+        int scheduledCount = 0;
+        try {
+            for (int i = 0; i < times.size(); i++) {
+                Time time = times.get(i);
+                Intent intent = new Intent(context, ReminderReceiver.class)
+                        .putExtra(ReminderReceiver.EXTRA_TITLE, title)
+                        .putExtra(ReminderReceiver.EXTRA_BODY, time.body)
+                        .putExtra(ReminderReceiver.EXTRA_ID, time.id);
+                PendingIntent pending = PendingIntent.getBroadcast(context, FIRST_CODE + i, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                scheduledCount = i + 1;
+                if (exact) {
+                    try {
+                        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time.at, pending);
+                    } catch (SecurityException e) {
+                        exact = false;
+                        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time.at, pending);
+                    }
+                } else {
                     alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time.at, pending);
                 }
-            } else {
-                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time.at, pending);
             }
+        } finally {
+            prefs.edit().putInt(KEY_PLANNED, scheduledCount).apply();
         }
-        prefs.edit().putInt(KEY_PLANNED, times.size()).apply();
     }
 
     /** Keep the two-day plan filled while the app stays closed (survives a reboot). */
