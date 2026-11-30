@@ -32,7 +32,6 @@ import { MenuGroup, MenuRow } from "./Menu";
 import { MoreServicesSheet } from "./MoreServices";
 import { isViewOnly, ManageConnectionSheet } from "./ManageConnectionSheet";
 import { GOAL_CHECKIN_PREFIX, cronLabel } from "./muse/goals";
-import { CompanionPet } from "./Pet";
 import {
   APPROVAL_TRIGGER_NAME,
   dayLabel,
@@ -67,10 +66,16 @@ export function PageTitle({ title, subtitle, trailing }: { title: string; subtit
   );
 }
 
-function EmptyState({ title, body }: { title: string; body: string }) {
+function EmptyState({ title, body, icon }: { title: string; body: string; icon?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center px-8 pt-12 text-center">
-      <CompanionPet size={64} />
+    <div className="flex flex-col items-center px-8 pt-12 text-center" data-testid="tab-empty-state">
+      <span
+        className="grid h-14 w-14 place-items-center rounded-2xl"
+        style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+        aria-hidden="true"
+      >
+        {icon ?? <PlugZap className="h-7 w-7" />}
+      </span>
       <p className="mt-4 text-[16px] font-medium">{title}</p>
       <p className="c-muted mt-1 text-[14px]">{body}</p>
     </div>
@@ -477,7 +482,13 @@ export function IdeasView({
       )}
       {loading && !payload ? (
         <div className="flex flex-col items-center px-8 pt-12 text-center" role="status">
-          <CompanionPet size={64} animation="review" />
+          <span
+            className="grid h-14 w-14 place-items-center rounded-2xl"
+            style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+            aria-hidden="true"
+          >
+            <Sparkles className="h-7 w-7" />
+          </span>
           <p className="mt-4 flex items-center gap-2 text-[15px] font-medium">
             <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
             正在构思能顺手帮你的事…
@@ -498,8 +509,14 @@ export function IdeasView({
           </button>
         </div>
       ) : !payload?.ideas.length ? (
-        <div className="flex flex-col items-center gap-2 px-8 pt-12 text-center">
-          <CompanionPet size={64} animation="idle" />
+        <div className="flex flex-col items-center gap-2 px-8 pt-12 text-center" data-testid="ideas-empty-state">
+          <span
+            className="grid h-14 w-14 place-items-center rounded-2xl"
+            style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+            aria-hidden="true"
+          >
+            <Sparkles className="h-7 w-7" />
+          </span>
           <p className="mt-2 text-[16px] font-semibold">暂时还没有新点子</p>
           <p className="c-muted max-w-xs text-[13.5px] leading-relaxed">
             多跟它聊几句你的日常和打算，或者现在让它结合记忆想几个能顺手帮你的事。

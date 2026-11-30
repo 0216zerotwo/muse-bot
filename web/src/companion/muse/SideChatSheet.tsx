@@ -13,6 +13,7 @@ export function SideChatSheet({
   onArchive,
   onDelete,
   onExport,
+  onOpenInstructions,
 }: {
   chat: ChatSummary | null;
   onClose: () => void;
@@ -21,6 +22,7 @@ export function SideChatSheet({
   onArchive?: (chatId: string, archived: boolean) => void;
   onDelete: (chatId: string) => void;
   onExport?: (chat: ChatSummary) => Promise<void> | void;
+  onOpenInstructions?: (chat: ChatSummary) => void;
 }) {
   const [name, setName] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -88,6 +90,29 @@ export function SideChatSheet({
                 </button>
               )}
             </div>
+          )}
+          {onOpenInstructions && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenInstructions(chat);
+              }}
+              className="c-pressable min-h-11 rounded-full px-4 text-[14.5px] font-medium"
+              style={
+                chat.hasInstructions || chat.systemInstructions?.trim() || (chat.pinnedKnowledgeIds?.length ?? 0) > 0
+                  ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
+                  : { background: "var(--c-fill)" }
+              }
+            >
+              会话指令与置顶知识
+              {(() => {
+                const parts: string[] = [];
+                if (chat.hasInstructions || chat.systemInstructions?.trim()) parts.push("已设指令");
+                if (chat.pinnedKnowledgeIds?.length) parts.push(`知识 ${chat.pinnedKnowledgeIds.length}`);
+                return parts.length ? `（${parts.join(" · ")}）` : "";
+              })()}
+            </button>
           )}
           {onExport && (
             <button

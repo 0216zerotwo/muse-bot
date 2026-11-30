@@ -3,7 +3,7 @@
  * box), 复制, 删除. As in a chat app: a small bar floats by the message until a choice or a tap
  * elsewhere.
  */
-import { Copy, GitBranch, Loader2, Pencil, Quote, RotateCcw, Square, Star, Trash2, Volume2 } from "lucide-react";
+import { ChevronDown, Copy, Cpu, GitBranch, Loader2, Pencil, Quote, RotateCcw, Square, Star, Trash2, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { androidShell } from "./android-shell";
@@ -11,6 +11,11 @@ import { spokenText } from "./fileKinds";
 import { dayLabel } from "./presentation";
 
 export type MessageAction = "quote" | "copy" | "delete" | "speak" | "regenerate" | "edit" | "fork" | "bookmark";
+
+export interface RegenerateModelOption {
+  name: string;
+  model: string;
+}
 
 const HOLD_MS = 450;
 
@@ -23,6 +28,8 @@ export function Pressable({
   speaking = false,
   speechLoading = false,
   bookmarked = false,
+  regenerateModels,
+  onRegenerateWithModel,
 }: {
   children: ReactNode;
   /** Which side the message sits on (the bar lines up with it). */
@@ -37,22 +44,31 @@ export function Pressable({
   speechLoading?: boolean;
   /** True when this message is saved in the user's cross-session bookmarks. */
   bookmarked?: boolean;
+  /** Configured model presets offered inside the 「换个模型重新生成」 dropdown. */
+  regenerateModels?: ReadonlyArray<RegenerateModelOption>;
+  /** Called when the user picks a specific model preset (or null for default) to regenerate this turn. */
+  onRegenerateWithModel?: (modelPreset: string | null) => void;
   onAction?: (action: MessageAction) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const press = useRef<{ x: number; y: number; timer: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !modelMenuOpen) return;
     const away = (event: PointerEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false);
+      if (!box.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setModelMenuOpen(false);
+      }
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
+      setModelMenuOpen(false);
     };
     document.addEventListener("pointerdown", away);
     window.addEventListener("keydown", onKey, true);
@@ -60,7 +76,7 @@ export function Pressable({
       document.removeEventListener("pointerdown", away);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open]);
+  }, [open, modelMenuOpen]);
 
   if (!onAction) return <>{children}</>;
   const cancel = () => {
@@ -69,11 +85,21 @@ export function Pressable({
   };
   const choose = (action: MessageAction) => {
     setOpen(false);
+    setModelMenuOpen(false);
     if (action === "copy" || action === "fork" || action === "edit" || action === "bookmark") {
       androidShell()?.haptic?.("light");
     }
     onAction(action);
   };
+  const chooseRegenerateModel = (modelPreset: string | null) => {
+    setOpen(false);
+    setModelMenuOpen(false);
+    androidShell()?.haptic?.("light");
+    onRegenerateWithModel?.(modelPreset);
+  };
+  const hasModelRetryMenu = Boolean(
+    extra.includes("regenerate") && onRegenerateWithModel && regenerateModels && regenerateModels.length > 0,
+  );
 
   const bookmarkLabel = bookmarked ? "取消收藏" : "收藏";
   const bookmarkToolbarIcon = (
@@ -159,7 +185,23 @@ export function Pressable({
             <ToolbarButton icon={speakIcon} label={speakLabel} onClick={() => choose("speak")} />
           )}
           {extra.includes("regenerate") && (
-            <ToolbarButton icon={<RotateCcw className="h-3.5 w-3.5" />} label="重新生成" onClick={() => choose("regenerate")} />
+            <span className="inline-flex items-center">
+              <ToolbarButton icon={<RotateCcw className="h-3.5 w-3.5" />} label="重新生成" onClick={() => choose("regenerate")} />
+              {hasModelRetryMenu && (
+                <button
+                  type="button"
+                  aria-label="换个模型重新生成"
+                  title="换个模型重新生成"
+                  aria-haspopup="menu"
+                  aria-expanded={modelMenuOpen}
+                  data-testid="regenerate-model-trigger"
+                  onClick={() => setModelMenuOpen((v) => !v)}
+                  className="c-pressable grid h-7 w-5 place-items-center rounded-full transition-transform active:scale-90 motion-reduce:transition-none"
+                >
+                  <ChevronDown className={`h-3 w-3 transition-transform ${modelMenuOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+                </button>
+              )}
+            </span>
           )}
           <ToolbarButton icon={<Trash2 className="h-3.5 w-3.5" />} label="删除" danger onClick={() => choose("delete")} />
         </div>
@@ -195,7 +237,58 @@ export function Pressable({
           {extra.includes("regenerate") && (
             <ActionButton icon={<RotateCcw className="h-4 w-4" />} label="重新生成" onClick={() => choose("regenerate")} />
           )}
+          {hasModelRetryMenu && (
+            <button
+              type="button"
+              role="menuitem"
+              aria-expanded={modelMenuOpen}
+              onClick={() => setModelMenuOpen((v) => !v)}
+              className="c-pressable flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13.5px] transition-transform active:scale-95 motion-reduce:transition-none"
+            >
+              <Cpu className="h-4 w-4" aria-hidden="true" />
+              换模型重试
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${modelMenuOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+            </button>
+          )}
           <ActionButton icon={<Trash2 className="h-4 w-4" />} label="删除" danger onClick={() => choose("delete")} />
+        </div>
+      )}
+      {modelMenuOpen && hasModelRetryMenu && regenerateModels && (
+        <div
+          role="menu"
+          aria-label="选择模型重新生成"
+          data-testid="regenerate-model-menu"
+          className={`c-card c-rise z-20 flex w-64 max-w-[85vw] flex-col gap-0.5 rounded-2xl p-1.5 shadow-lg ${
+            align === "end" ? "self-end" : "self-start"
+          }`}
+        >
+          <p className="c-muted px-2.5 py-1 text-[11.5px]">仅本轮对比重生成，不改动会话默认模型</p>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => chooseRegenerateModel(null)}
+            className="c-pressable flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[13px]"
+          >
+            <RotateCcw className="c-muted h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate font-medium">使用默认模型重生成</span>
+          </button>
+          {regenerateModels.map((preset) => (
+            <button
+              key={preset.name}
+              type="button"
+              role="menuitem"
+              onClick={() => chooseRegenerateModel(preset.name)}
+              className="c-pressable flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[13px]"
+            >
+              <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{preset.name}</span>
+                {preset.model && preset.model !== preset.name && (
+                  <span className="c-muted block truncate text-[11.5px]">{preset.model}</span>
+                )}
+              </span>
+            </button>
+          ))}
         </div>
       )}
     </div>

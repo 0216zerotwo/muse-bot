@@ -67,6 +67,14 @@ export function useVoiceRecorder({
   const suppressClickRef = useRef(false);
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shortcutActiveRef = useRef(false);
+  const onClearErrorRef = useRef(onClearError);
+  const onErrorRef = useRef(onError);
+  const onTranscriptRef = useRef(onTranscript);
+  const onTranscribeAudioRef = useRef(onTranscribeAudio);
+  onClearErrorRef.current = onClearError;
+  onErrorRef.current = onError;
+  onTranscriptRef.current = onTranscript;
+  onTranscribeAudioRef.current = onTranscribeAudio;
   const [state, setState] = useState<VoiceRecorderState>("idle");
   const [elapsedMs, setElapsedMs] = useState(0);
   const [levels, setLevels] = useState<number[]>(VOICE_WAVEFORM_IDLE_LEVELS);
@@ -162,16 +170,16 @@ export function useVoiceRecorder({
   }, [stopRecording]);
 
   const startRecording = useCallback(async () => {
-    if (!onTranscribeAudio || state !== "idle" || startPendingRef.current) return;
-    onClearError();
+    if (!onTranscribeAudioRef.current || state !== "idle" || startPendingRef.current) return;
+    onClearErrorRef.current();
     if (window.isSecureContext === false) {
-      onError("insecureContext");
+      onErrorRef.current("insecureContext");
       return;
     }
     const mediaDevices = navigator.mediaDevices;
     const MediaRecorderCtor = mediaRecorderConstructor();
     if (!mediaDevices?.getUserMedia || !MediaRecorderCtor) {
-      onError("unsupported");
+      onErrorRef.current("unsupported");
       return;
     }
     startPendingRef.current = true;
@@ -198,33 +206,34 @@ export function useVoiceRecorder({
         }
         if (durationMs < VOICE_RECORDING_MIN_MS) {
           setState("idle");
-          onError("tooShort");
+          onErrorRef.current("tooShort");
+          return;
+        }
+        const transcribe = onTranscribeAudioRef.current;
+        if (!transcribe) {
+          setState("idle");
           return;
         }
         setState("transcribing");
         const blob = new Blob(chunks, { type: mimeType });
         const audioPromise = wantsWav ? convertBlobToWav(blob) : blobToDataUrl(blob);
         void audioPromise
-          .then((dataUrl) => onTranscribeAudio(dataUrl, { durationMs }))
-          .then(onTranscript)
-          .catch((error) => onError(transcriptionErrorKey(error)))
+          .then((dataUrl) => transcribe(dataUrl, { durationMs }))
+          .then((text) => onTranscriptRef.current(text))
+          .catch((error) => onErrorRef.current(transcriptionErrorKey(error)))
           .finally(() => setState("idle"));
       };
       recorder.start();
       setState("recording");
-      onClearError();
+      onClearErrorRef.current();
       maxTimerRef.current = setTimeout(stopRecording, VOICE_RECORDING_MAX_MS);
     } catch (error) {
       cleanupRecording();
       setState("idle");
-      onError(recordingErrorKey(error));
+      onErrorRef.current(recordingErrorKey(error));
     }
   }, [
     cleanupRecording,
-    onClearError,
-    onError,
-    onTranscribeAudio,
-    onTranscript,
     startWaveform,
     state,
     stopRecording,

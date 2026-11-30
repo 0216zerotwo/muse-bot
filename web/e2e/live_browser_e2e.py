@@ -161,7 +161,10 @@ class _MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(
                 {
                     "object": "list",
-                    "data": [{"id": "mock-gpt-4o", "object": "model", "owned_by": "mock"}],
+                    "data": [
+                        {"id": "mock-gpt-4o", "object": "model", "owned_by": "mock"},
+                        {"id": "mock-gpt-4o-pro", "object": "model", "owned_by": "mock"},
+                    ],
                 }
             )
             return
@@ -272,6 +275,11 @@ def _seed_muse_home(muse_home: Path, mock_port: int) -> None:
         f"    api_key: {PLACEHOLDER_API_KEY}\n"
         "    api_mode: chat_completions\n"
         "    model: mock-gpt-4o\n"
+        "  m-mock-pro:\n"
+        f"    base_url: {mock_base}\n"
+        f"    api_key: {PLACEHOLDER_API_KEY}\n"
+        "    api_mode: chat_completions\n"
+        "    model: mock-gpt-4o-pro\n"
     )
     (muse_home / "config.yaml").write_text(config_yaml, encoding="utf-8")
     (muse_home / ".env").write_text(f"OPENAI_API_KEY={PLACEHOLDER_API_KEY}\n", encoding="utf-8")
@@ -283,7 +291,13 @@ def _seed_muse_home(muse_home: Path, mock_port: int) -> None:
                 "model": "mock-gpt-4o",
                 "vendor": "openai",
                 "description": "Local E2E Mock Model",
-            }
+            },
+            "mock-pro": {
+                "provider": "openai",
+                "model": "mock-gpt-4o-pro",
+                "vendor": "openai",
+                "description": "Local E2E Pro Mock Model",
+            },
         },
         "default": "mock-gpt",
         "fallbacks": [],
@@ -291,7 +305,10 @@ def _seed_muse_home(muse_home: Path, mock_port: int) -> None:
         "router": {
             "enabled": False,
             "fixed": None,
-            "models": {"mock-gpt": {"tier": "balanced", "vision": False}},
+            "models": {
+                "mock-gpt": {"tier": "balanced", "vision": False},
+                "mock-pro": {"tier": "strong", "vision": False},
+            },
         },
     }
     (companion_dir / "models.json").write_text(
@@ -450,10 +467,19 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
 
             composer = page.get_by_label("发消息")
             composer.wait_for(state="visible", timeout=20_000)
+
+            # (a.1) Empty chat must never render a duplicate second orange cat below the header pet
+            empty_thread = page.get_by_test_id("empty-thread")
+            empty_thread.wait_for(state="visible", timeout=10_000)
+            assert empty_thread.locator('[data-pet-view="true"]').count() == 0, (
+                "EmptyThread must not render a duplicate second pet when MuseHeader pet is visible"
+            )
+            desktop_pet_count = page.locator('[data-pet-view="true"]').count()
+            assert desktop_pet_count == 1, f"Expected exactly 1 pet view in empty chat, got {desktop_pet_count}"
             watchdog.assert_clean("a-pair-and-onboarding")
 
-            # (b) '/' prompt menu + create custom /weekly snippet in Settings + verify expansion
-            print("[step b] Testing / prompt menu and custom /weekly snippet creation & expansion...", flush=True)
+            # (b) '/' prompt menu + create custom /weekly snippet with {{date}} in Settings + verify expansion
+            print("[step b] Testing / prompt menu and custom /weekly snippet creation & {{date}} expansion...", flush=True)
             composer.click()
             composer.fill("/")
             slash_menu = page.locator('ul[aria-label="快捷指令"]')
@@ -468,9 +494,10 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
 
             editor = page.get_by_test_id("snippet-editor-sheet")
             editor.wait_for(state="visible", timeout=10_000)
+            editor.get_by_test_id("snippet-var-bar").wait_for(state="visible", timeout=5_000)
             editor.get_by_label("提示词名称").fill("每周复盘模板")
             editor.get_by_label("触发指令").fill("weekly")
-            editor.get_by_label("提示词模板内容").fill("请帮我整理本周进展与风险：{{input}}")
+            editor.get_by_label("提示词模板内容").fill("请帮我整理 {{date}} 本周进展与风险：{{input}}")
             editor.get_by_role("button", name="创建模板").click()
             page.get_by_test_id("snippet-card-weekly").wait_for(state="visible", timeout=10_000)
 
@@ -482,12 +509,20 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             weekly_option = slash_menu.locator("button", has_text="每周复盘模板").first
             weekly_option.wait_for(state="visible", timeout=10_000)
             weekly_option.click()
+            today_str = page.evaluate(
+                "() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }"
+            )
             expanded_val = composer.input_value()
-            assert expanded_val == "请帮我整理本周进展与风险：", f"Unexpected /weekly expansion: {expanded_val!r}"
+            assert expanded_val == f"请帮我整理 {today_str} 本周进展与风险：", (
+                f"Unexpected /weekly {{date}} expansion: {expanded_val!r} (expected date {today_str!r})"
+            )
+            assert "{{date}}" not in expanded_val, "Dynamic {{date}} placeholder should be expanded"
             watchdog.assert_clean("b-slash-prompts")
 
-            # (c) Send message -> streaming rich text (table, katex-display, c++, Mermaid svg) + bookmark & jump
-            print("[step c] Verifying streaming rich Markdown (table, KaTeX, C++, Mermaid) & bookmarks...", flush=True)
+            # (c) Send message -> streaming rich text (table, katex-display, c++, Mermaid svg),
+            #     Canvas 2.0 1280x860 split view & save clears dirty, per-chat instructions,
+            #     regenerate with another model + model_meta badge, and bookmark & jump
+            print("[step c] Verifying streaming rich Markdown, Canvas 2.0 split/save, chat instructions, model retry & bookmarks...", flush=True)
             composer.fill("请输出包含表格、公式、C++代码与Mermaid流程图的联调报告")
             page.get_by_role("button", name="发送", exact=True).click()
 
@@ -503,7 +538,7 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             cpp_block.wait_for(state="visible", timeout=15_000)
             assert "Muse Bot E2E Ready" in (cpp_block.text_content() or ""), "Expected C++ code block content"
 
-            # Wait until streaming finishes (stop button disappears) before expanding Mermaid & bookmarking
+            # Wait until streaming finishes (stop button disappears) before interacting
             page.locator('button[aria-label="停止"]').wait_for(state="hidden", timeout=20_000)
 
             mermaid_toggle = page.get_by_role("button", name="展开内联图表").first
@@ -513,7 +548,75 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             mermaid_svg.wait_for(state="visible", timeout=15_000)
             assert (mermaid_svg.inner_html() or "").strip(), "Expected non-empty Mermaid SVG"
 
+            # (c.1) 1280x860 Canvas 2.0: 预览 | 编辑 | 分屏 tabs visible, split view + edit + save clears dirty badge
+            print("[step c.1] Verifying 1280x860 Canvas split-view tab and save clearing dirty badge...", flush=True)
+            page.get_by_role("button", name="在画布中预览").first.click()
+            canvas_pane = page.get_by_test_id("artifact-pane-desktop")
+            canvas_pane.wait_for(state="visible", timeout=10_000)
+            canvas_pane.get_by_role("tab", name="预览").wait_for(state="visible", timeout=5_000)
+            canvas_pane.get_by_role("tab", name="编辑").wait_for(state="visible", timeout=5_000)
+            split_tab = canvas_pane.get_by_role("tab", name="分屏")
+            split_tab.wait_for(state="visible", timeout=5_000)
+            split_tab.click()
+            canvas_pane.get_by_test_id("artifact-split-view").wait_for(state="visible", timeout=5_000)
+
+            canvas_editor = canvas_pane.get_by_test_id("artifact-code-editor")
+            canvas_editor.fill("graph LR\n  A[User] --> B[MuseBot]\n  B --> C[CanvasSplit]\n")
+            dirty_badge = canvas_pane.get_by_test_id("artifact-dirty-badge")
+            dirty_badge.wait_for(state="visible", timeout=5_000)
+            canvas_pane.get_by_role("button", name="存入资源库").click()
+            canvas_pane.get_by_role("button", name="已存入资源库").wait_for(state="visible", timeout=10_000)
+            dirty_badge.wait_for(state="hidden", timeout=5_000)
+            canvas_pane.get_by_role("button", name="关闭画布").click()
+            canvas_pane.wait_for(state="hidden", timeout=5_000)
+            watchdog.assert_clean("c1-canvas-split-and-save")
+
+            # (c.2) Per-chat custom instructions save & persistence
+            print("[step c.2] Verifying per-chat custom instructions sheet save & persistence...", flush=True)
+            instr_capsule = page.get_by_test_id("chat-instructions-capsule")
+            instr_capsule.wait_for(state="visible", timeout=10_000)
+            instr_capsule.click()
+            instr_sheet = page.get_by_test_id("chat-instructions-sheet")
+            instr_sheet.wait_for(state="visible", timeout=10_000)
+            instr_sheet.get_by_role("button", name="+ 精简结论").click()
+            instr_textarea = instr_sheet.get_by_label("本会话专属系统指令")
+            assert "核心结论" in instr_textarea.input_value(), "Expected quick template text in instructions editor"
+            instr_sheet.get_by_role("button", name="保存设置").click()
+            instr_sheet.wait_for(state="hidden", timeout=10_000)
+            assert "未设置" not in (instr_capsule.get_attribute("aria-label") or ""), (
+                "Expected chat instructions capsule to indicate active custom instructions"
+            )
+            # Re-open to verify persisted value survives
+            instr_capsule.click()
+            instr_sheet.wait_for(state="visible", timeout=10_000)
+            assert "核心结论" in instr_sheet.get_by_label("本会话专属系统指令").input_value(), (
+                "Expected saved per-chat instructions to persist"
+            )
+            _close_open_dialogs(page)
+            watchdog.assert_clean("c2-chat-instructions")
+
+            # (c.3) Model provenance badge (model_meta) & regenerate with secondary preset mock-pro
+            print("[step c.3] Verifying model_meta provenance badge and regenerate with another model (mock-pro)...", flush=True)
+            initial_badge = page.get_by_test_id("reply-model-badge").last
+            initial_badge.wait_for(state="visible", timeout=10_000)
+            initial_badge_text = initial_badge.text_content() or ""
+            assert "mock-gpt" in initial_badge_text, f"Expected initial model_meta badge to mention mock-gpt, got: {initial_badge_text!r}"
+
+            assistant_msg = page.locator(".group\\/msg", has=table).first
+            assistant_msg.click(button="right")
+            page.locator('[role="menu"][aria-label="这条消息"] button', has_text="换模型重试").click()
+            regen_menu = page.get_by_test_id("regenerate-model-menu")
+            regen_menu.wait_for(state="visible", timeout=10_000)
+            regen_menu.get_by_role("menuitem", name=re.compile("mock-pro")).click()
+
+            pro_badge = page.locator('[data-testid="reply-model-badge"]', has_text=re.compile(r"mock-pro|mock-gpt-4o-pro")).last
+            pro_badge.wait_for(state="visible", timeout=25_000)
+            page.locator('button[aria-label="停止"]').wait_for(state="hidden", timeout=20_000)
+            watchdog.assert_clean("c3-model-retry-and-badge")
+
             # Bookmark the assistant message via context menu (right-click on message wrapper)
+            table = page.locator('[data-testid="markdown-data-table"] table').first
+            table.wait_for(state="visible", timeout=15_000)
             assistant_msg = page.locator(".group\\/msg", has=table).first
             assistant_msg.click(button="right")
             page.locator('[role="menu"][aria-label="这条消息"] button', has_text="收藏").first.click()
@@ -677,6 +780,19 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             _, mobile_pair_link = _create_pair_link(base_url)
             mobile_page.goto(mobile_pair_link, wait_until="domcontentloaded")
             mobile_page.get_by_label("发消息").wait_for(state="visible", timeout=20_000)
+
+            # Open a fresh empty side chat on narrow 390x844 mobile viewport -> verify zero duplicate orange cat
+            mobile_page.get_by_role("button", name="菜单", exact=True).click()
+            mobile_page.get_by_role("button", name="新开旁聊", exact=True).click()
+            mobile_empty = mobile_page.get_by_test_id("empty-thread")
+            mobile_empty.wait_for(state="visible", timeout=15_000)
+            assert mobile_empty.locator('[data-pet-view="true"]').count() == 0, (
+                "Mobile empty chat must not render a duplicate second pet inside EmptyThread"
+            )
+            mobile_pet_count = mobile_page.locator('[data-pet-view="true"]').count()
+            assert mobile_pet_count == 1, (
+                f"Expected exactly 1 pet view on narrow mobile empty chat, got {mobile_pet_count}"
+            )
 
             # Theme toggle -> PersonalBotAndroid.setSystemBarTheme
             _open_settings_section(mobile_page, "外观")

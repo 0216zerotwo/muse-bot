@@ -8,7 +8,7 @@ export interface ArtifactItem {
   type: ArtifactType;
   language: string;
   code: string;
-  initialTab?: "preview" | "source";
+  initialTab?: "preview" | "source" | "split";
   /** Linked 创意 id when opened from 资源库 or previously saved in this session. */
   creationId?: string | null;
 }
@@ -19,7 +19,7 @@ export interface OpenArtifactInput {
   type?: ArtifactType;
   language?: string;
   code: string;
-  initialTab?: "preview" | "source";
+  initialTab?: "preview" | "source" | "split";
   /** Existing 创意 id for in-place updates and version history. */
   creationId?: string | null;
 }
@@ -33,7 +33,7 @@ export interface ArtifactContextValue {
   rememberSavedCreation: (artifact: Pick<ArtifactItem, "id" | "type" | "language" | "title">, creationId: string) => void;
 }
 
-const PREVIEWABLE_LANGUAGES = new Set(["html", "htm", "svg", "mermaid", "mmd", "md", "markdown", "mdx"]);
+const PREVIEWABLE_LANGUAGES = new Set(["html", "htm", "xhtml", "svg", "mermaid", "mmd", "md", "markdown", "mdown", "mkd", "mdx"]);
 
 /** Whether a fenced code block language supports live visual preview in the Artifact canvas. */
 export function isPreviewableArtifactLanguage(language?: string | null): boolean {
@@ -50,10 +50,10 @@ export function isMermaidLanguage(language?: string | null): boolean {
 /** Infer the Artifact rendering mode from a language tag. */
 export function inferArtifactType(language?: string | null): ArtifactType {
   const norm = (language ?? "").trim().toLowerCase();
-  if (norm === "html" || norm === "htm") return "html";
+  if (norm === "html" || norm === "htm" || norm === "xhtml") return "html";
   if (norm === "svg") return "svg";
   if (norm === "mermaid" || norm === "mmd") return "mermaid";
-  if (norm === "md" || norm === "markdown" || norm === "mdx") return "markdown";
+  if (norm === "md" || norm === "markdown" || norm === "mdown" || norm === "mkd" || norm === "mdx") return "markdown";
   return "code";
 }
 

@@ -36,7 +36,6 @@ import {
 } from "./companion-api";
 import { fileBadge, fileSize } from "./fileKinds";
 import { MuseSheet } from "./muse/Sheet";
-import { CompanionPet } from "./Pet";
 import { dayLabel } from "./presentation";
 
 const ACCEPTED_FILE_TYPES =
@@ -758,8 +757,14 @@ export function KnowledgeVault({
             正在读取知识库…
           </div>
         ) : !payload || payload.documents.length === 0 ? (
-          <div className="flex flex-col items-center px-6 py-8 text-center">
-            <CompanionPet size={56} />
+          <div className="flex flex-col items-center px-6 py-8 text-center" data-testid="knowledge-empty-state">
+            <span
+              className="grid h-14 w-14 place-items-center rounded-2xl"
+              style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+              aria-hidden="true"
+            >
+              <BookOpen className="h-7 w-7" />
+            </span>
             <p className="mt-3 text-[15.5px] font-medium">知识库还没有文档</p>
             <p className="c-muted mt-1 max-w-xs text-[13px] leading-relaxed">
               上传常用文档、笔记或代码，或者从「作品归档」一键导入，聊天时伙伴会自动检索参考。

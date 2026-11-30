@@ -825,6 +825,8 @@ export interface SaveCreationArtifactPayload extends CreationsPayload {
   updated?: boolean;
 }
 
+export const CREATIONS_CHANGED_EVENT = "companion:creations-changed";
+
 /** Save or update a canvas/code artifact in 创意 and return the updated list + saved_id. */
 export function saveCreationArtifact(
   client: NanobotClient,
@@ -1074,6 +1076,26 @@ export interface SetChatModelPayload {
   reasoning_effort: string | null;
 }
 
+export interface SetChatInstructionsPayload {
+  sessions?: unknown[];
+  chat_id?: string;
+  system_instructions?: string | null;
+  has_instructions?: boolean;
+  pinned_knowledge_ids?: string[];
+}
+
+/** Update per-chat custom system instructions and pinned knowledge document IDs (max 5). */
+export function setChatInstructions(
+  client: NanobotClient,
+  chatId: string,
+  options: { system_instructions?: string | null; pinned_knowledge_ids?: string[] },
+): Promise<SetChatInstructionsPayload> {
+  const payload: Record<string, unknown> = { id: chatId, action: "set_instructions" };
+  if ("system_instructions" in options) payload.system_instructions = options.system_instructions ?? null;
+  if ("pinned_knowledge_ids" in options) payload.pinned_knowledge_ids = options.pinned_knowledge_ids ?? [];
+  return client.requestMutation<SetChatInstructionsPayload>("companion.chats.change", payload);
+}
+
 /** Override or reset (null) the model preset and reasoning effort for one chat (main or side). */
 export function setChatModel(
   client: NanobotClient,
@@ -1121,6 +1143,13 @@ export function pruneEmptyChats(
   });
 }
 
+export interface PinnedKnowledgeSummary {
+  id: string;
+  title: string;
+  collection: string;
+  chars: number;
+}
+
 export interface ChatContextUsage {
   chat_id?: string;
   estimated_tokens: number;
@@ -1132,6 +1161,8 @@ export interface ChatContextUsage {
   model: string;
   model_preset: string | null;
   reasoning_effort: string | null;
+  system_instructions?: string | null;
+  pinned_knowledge?: PinnedKnowledgeSummary[];
 }
 
 /** Fetch active context window occupancy for one websocket chat session. */
@@ -1159,9 +1190,26 @@ export function deleteMessage(client: NanobotClient, chatId: string, turnId: str
   return client.requestMutation("companion.chats.change", { id: chatId, action: "delete_message", turn_id: turnId, role });
 }
 
-/** 重新生成: the newest answer again (the server takes the old one out and asks again). */
-export function regenerateReply(client: NanobotClient, chatId: string, turnId: string): Promise<unknown> {
-  return client.requestMutation("companion.chats.change", { id: chatId, action: "regenerate", turn_id: turnId });
+export interface RegenerateOptions {
+  model_preset?: string | null;
+  reasoning_effort?: ReasoningEffort | null;
+  persist?: boolean;
+}
+
+/** 重新生成: the newest answer again (the server takes the old one out and asks again, optionally with another model). */
+export function regenerateReply(
+  client: NanobotClient,
+  chatId: string,
+  turnId: string,
+  options?: RegenerateOptions,
+): Promise<unknown> {
+  const payload: Record<string, unknown> = { id: chatId, action: "regenerate", turn_id: turnId };
+  if (options) {
+    if ("model_preset" in options) payload.model_preset = options.model_preset ?? null;
+    if ("reasoning_effort" in options) payload.reasoning_effort = options.reasoning_effort ?? null;
+    if (options.persist !== undefined) payload.persist = options.persist;
+  }
+  return client.requestMutation("companion.chats.change", payload);
 }
 
 /** Edit a user message in place, drop later turns, and resubmit for a fresh streaming reply. */
@@ -1939,28 +1987,97 @@ export function normalizeSnippetCommand(raw: string): string {
   return raw.trim().replace(/^\/+/, "").toLowerCase();
 }
 
-/** Expand a prompt snippet template, substituting {{input}} and returning the target caret position. */
+export const SNIPPET_VARIABLES = [
+  { token: "{{input}}", label: "输入占位", hint: "自动填入草稿或引用并定位光标" },
+  { token: "{{date}}", label: "日期", hint: "YYYY-MM-DD" },
+  { token: "{{time}}", label: "时间", hint: "HH:MM" },
+  { token: "{{weekday}}", label: "星期", hint: "如 星期一" },
+  { token: "{{datetime}}", label: "日期时间", hint: "YYYY-MM-DD HH:MM" },
+  { token: "{{clipboard}}", label: "剪贴板", hint: "安全读取剪贴板文本" },
+] as const;
+
+const ZH_WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"] as const;
+const CLIPBOARD_VAR_RE = /\{\{\s*clipboard\s*\}\}/i;
+
+export interface ExpandSnippetOptions {
+  now?: Date;
+  clipboard?: string;
+}
+
+/** Whether a prompt snippet references the asynchronous `{{clipboard}}` variable. */
+export function hasClipboardSnippetVar(template: string): boolean {
+  return CLIPBOARD_VAR_RE.test(template);
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function substituteDynamicSnippetVars(template: string, options: ExpandSnippetOptions = {}): string {
+  if (!/\{\{\s*(?:date|time|weekday|datetime|clipboard)\s*\}\}/i.test(template)) {
+    return template;
+  }
+  const now = options.now ?? new Date();
+  const dateStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const timeStr = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const weekdayStr = ZH_WEEKDAYS[now.getDay()] ?? "";
+  const datetimeStr = `${dateStr} ${timeStr}`;
+  const clipboardStr = typeof options.clipboard === "string" ? options.clipboard : "";
+  return template
+    .replace(/\{\{\s*datetime\s*\}\}/gi, datetimeStr)
+    .replace(/\{\{\s*date\s*\}\}/gi, dateStr)
+    .replace(/\{\{\s*time\s*\}\}/gi, timeStr)
+    .replace(/\{\{\s*weekday\s*\}\}/gi, weekdayStr)
+    .replace(/\{\{\s*clipboard\s*\}\}/gi, clipboardStr);
+}
+
+/** Safely read clipboard plain text, degrading gracefully to an empty string when permission or API is unavailable. */
+export async function readClipboardTextSafely(): Promise<string> {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function") {
+      const text = await navigator.clipboard.readText();
+      return typeof text === "string" ? text : "";
+    }
+  } catch {
+    // Permission denied, non-secure context, or unsupported WebView: degrade to empty string.
+  }
+  return "";
+}
+
+/** Expand a prompt snippet template, substituting dynamic variables and {{input}}, returning the target caret position. */
 export function expandSnippetTemplate(
   template: string,
   existingInput = "",
+  options?: ExpandSnippetOptions,
 ): { text: string; cursorStart: number; cursorEnd: number } {
+  const resolved = substituteDynamicSnippetVars(template, options);
   const placeholder = /\{\{\s*input\s*\}\}/i;
   const trimmedInput = existingInput.trim();
-  const match = placeholder.exec(template);
+  const match = placeholder.exec(resolved);
   if (match && match.index !== undefined) {
     const start = match.index;
-    const before = template.slice(0, start);
-    const after = template.slice(start + match[0].length).replace(/\{\{\s*input\s*\}\}/gi, trimmedInput);
+    const before = resolved.slice(0, start);
+    const after = resolved.slice(start + match[0].length).replace(/\{\{\s*input\s*\}\}/gi, trimmedInput);
     const text = `${before}${trimmedInput}${after}`;
     const caret = start + trimmedInput.length;
     return { text, cursorStart: caret, cursorEnd: caret };
   }
   if (trimmedInput) {
-    const sep = template.includes("\n") ? "\n" : template.endsWith("：") || template.endsWith(":") || template.endsWith(" ") ? "" : " ";
-    const text = `${template}${sep}${trimmedInput}`;
+    const sep = resolved.includes("\n") ? "\n" : resolved.endsWith("：") || resolved.endsWith(":") || resolved.endsWith(" ") ? "" : " ";
+    const text = `${resolved}${sep}${trimmedInput}`;
     return { text, cursorStart: text.length, cursorEnd: text.length };
   }
-  return { text: template, cursorStart: template.length, cursorEnd: template.length };
+  return { text: resolved, cursorStart: resolved.length, cursorEnd: resolved.length };
+}
+
+/** Async snippet expansion that safely resolves `{{clipboard}}` before substituting dynamic variables and `{{input}}`. */
+export async function resolveSnippetTemplate(
+  template: string,
+  existingInput = "",
+  options?: { now?: Date },
+): Promise<{ text: string; cursorStart: number; cursorEnd: number }> {
+  const clipboard = hasClipboardSnippetVar(template) ? await readClipboardTextSafely() : "";
+  return expandSnippetTemplate(template, existingInput, { ...options, clipboard });
 }
 
 export async function fetchSnippets(token: string, signal?: AbortSignal): Promise<SnippetsPayload> {

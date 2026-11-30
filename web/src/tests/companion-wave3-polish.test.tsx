@@ -456,6 +456,7 @@ describe("Wave 3.2: Canvas Live Edit Mode, Split View, In-Place Save, and Refine
         }),
       );
       expect(await within(pane).findByRole("button", { name: "已更新资源库" })).toBeInTheDocument();
+      expect(within(pane).queryByTestId("artifact-dirty-badge")).toBeNull();
 
       // Refine carries edited source as quote
       fireEvent.click(within(pane).getByRole("button", { name: "让伙伴继续完善" }));
@@ -464,9 +465,11 @@ describe("Wave 3.2: Canvas Live Edit Mode, Split View, In-Place Save, and Refine
         expect.stringContaining("<h1>第三版</h1>"),
       );
 
-      // Revert restores original code and clears dirty badge
+      // Subsequent unsaved edit can be reverted to the saved baseline, clearing dirty badge
+      fireEvent.change(editor, { target: { value: "<div>\n<h1>未保存草稿</h1>\n</div>" } });
+      expect(within(pane).getByTestId("artifact-dirty-badge")).toBeInTheDocument();
       fireEvent.click(within(pane).getByRole("button", { name: "还原" }));
-      expect(editor.value).toBe("<div>\n<h1>原始版本</h1>\n</div>");
+      expect(editor.value).toBe("<div>\n<h1>第三版</h1>\n</div>");
       expect(within(pane).queryByTestId("artifact-dirty-badge")).toBeNull();
     } finally {
       dl.restore();

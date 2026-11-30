@@ -796,7 +796,7 @@ function DocumentBody({
               </button>
             )}
 
-            {item.creationId && (onEditInCanvas || artifactCtx) && (
+            {(onEditInCanvas || artifactCtx) && (
               <button
                 type="button"
                 onClick={() => {
@@ -804,13 +804,14 @@ function DocumentBody({
                     onEditInCanvas(item, text);
                   } else if (artifactCtx) {
                     const ext = fileEnding(item.name) || "txt";
+                    const artifactType = inferArtifactType(ext);
                     artifactCtx.openArtifact({
-                      creationId: item.creationId,
+                      ...(item.creationId ? { creationId: item.creationId } : {}),
                       title: item.title,
                       language: ext,
-                      type: inferArtifactType(ext),
+                      type: artifactType,
                       code: text,
-                      initialTab: "source",
+                      initialTab: artifactType === "code" ? "source" : "split",
                     });
                   }
                   onCloseViewer();

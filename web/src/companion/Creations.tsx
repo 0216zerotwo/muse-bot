@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, BookPlus, Check, FileText, Loader2, Music, Play } from "lucide-react";
+import { AlertCircle, BookPlus, Check, FileText, FolderOpen, Loader2, Music, Play } from "lucide-react";
 
 import { useClient } from "@/providers/ClientProvider";
 
 import {
+  CREATIONS_CHANGED_EVENT,
   fetchCreations,
   hideCreation,
   importCreationToKnowledge,
@@ -13,7 +14,6 @@ import {
 } from "./companion-api";
 import { isKnowledgeImportable } from "./fileKinds";
 import { KnowledgeVault } from "./KnowledgeVault";
-import { CompanionPet } from "./Pet";
 import { SkeletonGrid } from "./Skeleton";
 import { PageTitle } from "./TabViews";
 import { Viewer, type ViewerItem } from "./Viewer";
@@ -135,6 +135,14 @@ export function CreationsView({
   useEffect(() => {
     if (active && section === "creations") load();
   }, [active, section, load]);
+
+  useEffect(() => {
+    const onChanged = () => {
+      load();
+    };
+    window.addEventListener(CREATIONS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(CREATIONS_CHANGED_EVENT, onChanged);
+  }, [load]);
 
   const shown = useMemo(
     () => (payload?.items ?? []).filter((item) => item.url && (filter === "all" || item.kind === filter)),
@@ -297,8 +305,14 @@ export function CreationsView({
           ) : !payload ? (
             <SkeletonGrid count={6} variant="media" label="正在读取作品" className="px-4" />
           ) : shown.length === 0 ? (
-            <div className="flex flex-col items-center px-8 pt-10 text-center">
-              <CompanionPet size={64} />
+            <div className="flex flex-col items-center px-8 pt-10 text-center" data-testid="creations-empty-state">
+              <span
+                className="grid h-14 w-14 place-items-center rounded-2xl"
+                style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+                aria-hidden="true"
+              >
+                <FolderOpen className="h-7 w-7" />
+              </span>
               <p className="mt-4 text-[16px] font-medium">还没有作品</p>
               <p className="c-muted mt-1 text-[14px]">{EMPTY_TEXT[filter]}</p>
             </div>

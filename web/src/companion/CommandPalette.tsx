@@ -28,6 +28,8 @@ import { setThemeMode, themeMode } from "./appearance";
 import {
   expandSnippetTemplate,
   fetchSnippets,
+  hasClipboardSnippetVar,
+  resolveSnippetTemplate,
   searchChats,
   type ChatSearchHit,
   type Helper,
@@ -497,7 +499,11 @@ export function CommandPalette({
         icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
         run: () => {
           if (onUsePrompt) {
-            onUsePrompt(expandSnippetTemplate(snippet.body).text);
+            if (hasClipboardSnippetVar(snippet.body)) {
+              void resolveSnippetTemplate(snippet.body).then(({ text }) => onUsePrompt(text));
+            } else {
+              onUsePrompt(expandSnippetTemplate(snippet.body).text);
+            }
           } else {
             onOpenSettings("prompts");
           }

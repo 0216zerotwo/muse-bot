@@ -7,6 +7,7 @@ import {
 } from "@/lib/tool-traces";
 import type {
   CitationSource,
+  ModelMeta,
   ThreadProjectionEvent,
   ToolProgressEvent,
   UIFileEdit,
@@ -447,6 +448,24 @@ function normalizeCitationSources(raw: unknown): CitationSource[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function normalizeModelMeta(raw: unknown): ModelMeta | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const model = typeof candidate.model === "string" ? candidate.model.trim() : "";
+  const provider = typeof candidate.provider === "string" ? candidate.provider.trim() : "";
+  const modelPreset = typeof candidate.model_preset === "string" ? candidate.model_preset.trim() : "";
+  const reasoningEffort = typeof candidate.reasoning_effort === "string" ? candidate.reasoning_effort.trim() : "";
+  const fallback = typeof candidate.fallback === "boolean" ? candidate.fallback : undefined;
+  if (!model && !provider && !modelPreset && !reasoningEffort && fallback === undefined) return undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(provider ? { provider } : {}),
+    ...(modelPreset ? { model_preset: modelPreset } : {}),
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+    ...(fallback !== undefined ? { fallback } : {}),
+  };
+}
+
 function mergeCitationSources(
   existing: CitationSource[] | undefined,
   incoming: CitationSource[] | undefined,
@@ -866,6 +885,7 @@ export function projectThreadEvent(
     const turn = turnFieldsForProjection(state, event, "answer");
     const mergeNext = event.resuming === true && event.merge_next === true;
     const incomingSources = normalizeCitationSources(event.sources);
+    const incomingModelMeta = normalizeModelMeta(event.model_meta);
     let targetIndex = activeAssistantIndex(state, turn);
     if (targetIndex === null) {
       targetIndex = findStreamingAssistantIndex(state.messages, state.closedAssistantIds, turn);
@@ -883,6 +903,7 @@ export function projectThreadEvent(
             ...turn,
             ...(event.source ? { source: event.source } : {}),
             ...(event.response_sources !== undefined ? { responseSources: event.response_sources } : {}),
+            ...(incomingModelMeta !== undefined ? { modelMeta: incomingModelMeta } : {}),
             ...(incomingSources !== undefined ? { sources: incomingSources } : {}),
             createdAt: projectionCreatedAt(event, options),
           },
@@ -898,10 +919,14 @@ export function projectThreadEvent(
           ...turn,
           ...(event.source ? { source: event.source } : {}),
           ...(event.response_sources !== undefined ? { responseSources: event.response_sources } : {}),
+          ...(incomingModelMeta !== undefined ? { modelMeta: incomingModelMeta } : {}),
           ...(mergedSources !== undefined ? { sources: mergedSources } : {}),
         });
       }
-    } else if ((event.source || event.response_sources !== undefined || incomingSources !== undefined) && targetIndex !== null) {
+    } else if (
+      (event.source || event.response_sources !== undefined || incomingModelMeta !== undefined || incomingSources !== undefined)
+      && targetIndex !== null
+    ) {
       const target = state.messages[targetIndex];
       const mergedSources = mergeCitationSources(target.sources, incomingSources);
       state.messages = replaceMessageAt(state.messages, targetIndex, {
@@ -909,6 +934,7 @@ export function projectThreadEvent(
         ...turn,
         ...(event.source ? { source: event.source } : {}),
         ...(event.response_sources !== undefined ? { responseSources: event.response_sources } : {}),
+        ...(incomingModelMeta !== undefined ? { modelMeta: incomingModelMeta } : {}),
         ...(mergedSources !== undefined ? { sources: mergedSources } : {}),
       });
     }
@@ -991,12 +1017,14 @@ export function projectThreadEvent(
       ? Math.round(event.latency_ms)
       : undefined;
     const incomingSources = normalizeCitationSources(event.sources);
+    const incomingModelMeta = normalizeModelMeta(event.model_meta);
     const projected = {
       content: event.text,
       ...(media?.length ? { media } : {}),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
       ...(event.source ? { source: event.source } : {}),
       ...(event.response_sources !== undefined ? { responseSources: event.response_sources } : {}),
+      ...(incomingModelMeta !== undefined ? { modelMeta: incomingModelMeta } : {}),
       ...(incomingSources !== undefined ? { sources: incomingSources } : {}),
       ...turnFieldsForProjection(state, event, "answer"),
     };
