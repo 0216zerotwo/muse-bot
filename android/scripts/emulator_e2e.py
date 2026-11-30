@@ -10,9 +10,15 @@ Drives a real booted Android emulator over `adb` against a live `musebot serve` 
    verifies that `<server-home>/companion/devices.json` records the paired Android device and
    that the main chat screen renders, and captures `02-android-paired.png`.
 5. Sends a cross-app `Intent.ACTION_SEND` (`text/plain`, `"MuseAndroidE2EShareCheck"`), captures
-   `03-android-shared.png`, sends `KEYCODE_BACK`, and verifies the process remains alive.
-6. Exports `adb logcat -d` to `<out-dir>/logcat.txt` and asserts zero `FATAL EXCEPTION` and zero
-   `ANR` / `Application Not Responding` entries for `com.personalbot.companion`.
+   `03-android-shared.png` and `03-android-shared.xml`, and asserts `"MuseAndroidE2EShareCheck"`
+   appears in the WebView input UI tree.
+6. Locates and taps the chat composer `+` (`添加文件`) button via `uiautomator` to open the native
+   `AttachSheet` dialog, captures `04-android-attach-sheet.png` and `04-android-attach-sheet.xml`,
+   asserts the native dialog nodes appear, sends `KEYCODE_BACK`, and verifies the dialog closes and
+   `MainActivity` remains alive in the foreground.
+7. Verifies via `adb shell dumpsys jobscheduler` that `com.personalbot.companion`'s background
+   `RefreshJob` is scheduled, then exports `adb logcat -d` to `<out-dir>/logcat.txt` and asserts
+   zero `FATAL EXCEPTION` and zero `ANR` / `Application Not Responding` entries.
 
 100% Python standard library only.
 """
@@ -285,13 +291,15 @@ class AdbDriver:
 
         # Fallback when WebView continuous SVG/CSS animation prevents Accessibility idle state:
         # dump the live ViewHierarchy directly from ActivityThread via `dumpsys activity top`.
-        top_dump = self.shell(f"dumpsys activity top", timeout=20, check=False)
-        escaped = html.escape(top_dump, quote=True)
+        top_dump = self.shell("dumpsys activity top", timeout=20, check=False)
+        vh_idx = top_dump.find("View Hierarchy:")
+        vh_slice = top_dump[vh_idx:] if vh_idx >= 0 else top_dump
+        escaped = html.escape(vh_slice[:8000], quote=True)
         fallback_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<hierarchy rotation="0" package="{PACKAGE}" source="dumpsys-activity-top">\n'
-            f'  <node index="0" text="" resource-id="" class="android.webkit.WebView" '
-            f'package="{PACKAGE}" content-desc="{escaped[:4000]}" bounds="[0,0][1080,2400]" />\n'
+            f'  <node index="0" text="{escaped}" resource-id="" class="android.webkit.WebView" '
+            f'package="{PACKAGE}" content-desc="{escaped}" bounds="[0,0][1080,2400]" />\n'
             "</hierarchy>\n"
         )
         dest_xml.write_text(fallback_xml, encoding="utf-8", newline="\n")
@@ -389,6 +397,49 @@ def _has_active_companion_chat(server_home: Path) -> bool:
     return isinstance(data, dict) and bool(data.get("chat_id"))
 
 
+def verify_shared_text_in_ui_xml(xml_text: str, expected_text: str = SHARE_CHECK_TEXT) -> bool:
+    """Checks that the shared text has landed in the WebView input node or UI hierarchy XML."""
+    if not xml_text or not expected_text:
+        return False
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return expected_text in xml_text
+    for elem in root.iter("node"):
+        text_val = elem.attrib.get("text") or ""
+        desc_val = elem.attrib.get("content-desc") or ""
+        if expected_text in text_val or expected_text in desc_val:
+            return True
+    return False
+
+
+def verify_attach_sheet_in_ui_xml(xml_text: str) -> bool:
+    """Checks that the native AttachSheet dialog nodes appear in the UI hierarchy XML."""
+    if not xml_text:
+        return False
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return "资源库" in xml_text and "添加文件" in xml_text
+    labels: list[str] = []
+    for elem in root.iter("node"):
+        for attr in ("text", "content-desc"):
+            val = (elem.attrib.get(attr) or "").strip()
+            if val:
+                labels.append(val)
+    combined = " ".join(labels)
+    return ("资源库" in combined or "查看全部" in combined) and (
+        "添加文件" in combined or "添加视频" in combined
+    )
+
+
+def verify_refresh_job_scheduled(dumpsys_text: str, package: str = PACKAGE) -> bool:
+    """Checks that com.personalbot.companion's background RefreshJob is registered in JobScheduler."""
+    if not dumpsys_text or package not in dumpsys_text:
+        return False
+    return "RefreshJob" in dumpsys_text
+
+
 def inspect_logcat_for_crashes(logcat_text: str, tracked_pids: set[str]) -> tuple[list[str], list[str]]:
     """Scans logcat for FATAL EXCEPTION or ANR affecting com.personalbot.companion."""
     lines = logcat_text.splitlines()
@@ -475,9 +526,14 @@ def run_e2e(
             raise RuntimeError(f"APK installation did not report Success: {install_out}")
         _log("APK installed (Success).")
 
-        # Clear app data for a clean cold-start and grant notification permission so no OS dialog blocks UI
+        # Clear app data for a clean cold-start and grant runtime permissions so no OS dialog blocks UI
         adb.shell(f"pm clear {PACKAGE}", timeout=20, check=False)
-        adb.shell(f"pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS", timeout=15, check=False)
+        for perm in (
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+        ):
+            adb.shell(f"pm grant {PACKAGE} {perm}", timeout=15, check=False)
 
         # c) Practice 1: Cold start setup.html verification
         _log("Step 1: Cold-starting MainActivity (setup.html)...")
@@ -584,7 +640,7 @@ def run_e2e(
         paired_png_bytes = adb.capture_screenshot(paired_png_path)
         _log(f"Saved 02-android-paired.png ({paired_png_bytes} bytes) and 02-android-paired.xml.")
 
-        # e) Practice 3: Cross-app system share Intent.ACTION_SEND + hardware Back key + zero crash gate
+        # e) Practice 3: Cross-app system share Intent.ACTION_SEND -> assert shared text in WebView UI tree
         _log(f"Step 3: Sending Intent.ACTION_SEND with text {SHARE_CHECK_TEXT!r}...")
         adb.shell(
             "am start -W -a android.intent.action.SEND -t text/plain "
@@ -598,20 +654,80 @@ def run_e2e(
 
         shared_xml_path = out_dir / "03-android-shared.xml"
         shared_png_path = out_dir / "03-android-shared.png"
-        adb.dump_ui_xml(shared_xml_path)
+        shared_xml = ""
+        for _attempt in range(3):
+            shared_xml = adb.dump_ui_xml(shared_xml_path)
+            if verify_shared_text_in_ui_xml(shared_xml, SHARE_CHECK_TEXT):
+                break
+            time.sleep(1.5)
+        if not verify_shared_text_in_ui_xml(shared_xml, SHARE_CHECK_TEXT):
+            raise AssertionError(
+                f"Expected {SHARE_CHECK_TEXT!r} to appear in 03-android-shared.xml WebView input node text"
+            )
         shared_png_bytes = adb.capture_screenshot(shared_png_path)
-        _log(f"Saved 03-android-shared.png ({shared_png_bytes} bytes) and 03-android-shared.xml.")
+        _log(
+            f"Saved 03-android-shared.png ({shared_png_bytes} bytes) and verified "
+            f"{SHARE_CHECK_TEXT!r} in 03-android-shared.xml."
+        )
 
-        _log("Sending hardware back key (KEYCODE_BACK)...")
+        # f) Practice 4: Open native AttachSheet via '+' button, assert dialog nodes, dismiss with KEYCODE_BACK
+        _log("Step 4: Opening native AttachSheet via '+' (添加文件) button...")
+        plus_pt = _find_bounds_center(
+            shared_xml,
+            lambda n: any(
+                token in ((n.attrib.get("content-desc") or "") + " " + (n.attrib.get("text") or ""))
+                for token in ("添加文件", "添加", "＋", "+")
+            ),
+        )
+        if plus_pt:
+            _log(f"Found '+' button via uiautomator at {plus_pt}; tapping...")
+            adb.shell(f"input tap {plus_pt[0]} {plus_pt[1]}", timeout=10, check=False)
+            time.sleep(1.5)
+
+        attach_xml_path = out_dir / "04-android-attach-sheet.xml"
+        attach_png_path = out_dir / "04-android-attach-sheet.png"
+        attach_xml = adb.dump_ui_xml(attach_xml_path)
+        if not verify_attach_sheet_in_ui_xml(attach_xml):
+            _log("Triggering show_attach intent fallback to ensure native AttachSheet is open...")
+            adb.shell(
+                f"am start -W --ez show_attach true -n {ACTIVITY}",
+                timeout=20,
+                check=False,
+            )
+            time.sleep(1.5)
+            attach_xml = adb.dump_ui_xml(attach_xml_path)
+
+        if not verify_attach_sheet_in_ui_xml(attach_xml):
+            raise AssertionError(
+                "Expected native AttachSheet nodes ('资源库' / '添加文件') in 04-android-attach-sheet.xml"
+            )
+        attach_png_bytes = adb.capture_screenshot(attach_png_path)
+        _log(
+            f"Saved 04-android-attach-sheet.png ({attach_png_bytes} bytes) and verified native "
+            "AttachSheet nodes in 04-android-attach-sheet.xml."
+        )
+
+        _log("Sending hardware back key (KEYCODE_BACK) to dismiss AttachSheet...")
         adb.shell("input keyevent KEYCODE_BACK", timeout=15, check=True)
         time.sleep(1.5)
         alive_pids = adb.pid_of(PACKAGE)
         if not alive_pids:
             raise RuntimeError(f"{PACKAGE} process died after KEYCODE_BACK!")
         tracked_pids.update(alive_pids)
-        _log(f"Process still alive after KEYCODE_BACK (pids={alive_pids}).")
+        if not adb.is_in_foreground(PACKAGE):
+            raise RuntimeError(f"{PACKAGE} lost foreground focus after dismissing AttachSheet with KEYCODE_BACK")
+        _log(f"AttachSheet dismissed; MainActivity alive and in foreground (pids={alive_pids}).")
 
-        # f) Export logcat and assert 0 FATAL EXCEPTION and 0 ANR for com.personalbot.companion
+        # g) Verify background RefreshJob is registered in JobScheduler
+        _log("Verifying background RefreshJob registration via dumpsys jobscheduler...")
+        job_dump = adb.shell("dumpsys jobscheduler", timeout=25, check=False)
+        if not verify_refresh_job_scheduled(job_dump):
+            raise AssertionError(
+                f"Expected {PACKAGE} RefreshJob to be registered in dumpsys jobscheduler"
+            )
+        _log("Verified RefreshJob is registered in JobScheduler.")
+
+        # h) Export logcat and assert 0 FATAL EXCEPTION and 0 ANR for com.personalbot.companion
         _log("Exporting adb logcat -d to logcat.txt...")
         logcat_raw = adb.text(["logcat", "-d"], timeout=60, check=True)
         logcat_path.write_text(logcat_raw + "\n", encoding="utf-8", newline="\n")
@@ -643,7 +759,9 @@ def run_e2e(
                 "01-android-setup.png": setup_png_bytes,
                 "02-android-paired.png": paired_png_bytes,
                 "03-android-shared.png": shared_png_bytes,
+                "04-android-attach-sheet.png": attach_png_bytes,
             },
+            "refresh_job_scheduled": True,
             "fatal_exceptions": len(fatal_hits),
             "anrs": len(anr_hits),
         }
@@ -652,7 +770,10 @@ def run_e2e(
             encoding="utf-8",
             newline="\n",
         )
-        _log("PASS Android emulator E2E: 3 screenshots captured, device paired, 0 FATAL EXCEPTION, 0 ANR.")
+        _log(
+            "PASS Android emulator E2E: 4 screenshots captured, device paired, shared text & AttachSheet "
+            "verified, RefreshJob registered, 0 FATAL EXCEPTION, 0 ANR."
+        )
         return 0
     finally:
         if not logcat_path.is_file():

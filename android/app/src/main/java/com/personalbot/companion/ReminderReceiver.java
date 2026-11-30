@@ -16,6 +16,7 @@ public class ReminderReceiver extends BroadcastReceiver {
     static final String EXTRA_ID = "id";
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onReceive(Context context, Intent intent) {
         if (!Reminders.enabled(context)) return;
         String body = intent.getStringExtra(EXTRA_BODY);
