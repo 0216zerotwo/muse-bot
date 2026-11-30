@@ -396,8 +396,18 @@ export function LiveScreen({
   onReload: () => void;
 }) {
   const { client, token } = useClient();
-  const { messages, isStreaming, goalState, send, stop, transcribeAudio, streamError, dismissStreamError } =
-    useNanobotStream(ready ? chatId : null, initial, pending, onTurnEnd, undefined, historyVersion);
+  const {
+    messages,
+    isStreaming,
+    goalState,
+    send,
+    stop,
+    transcribeAudio,
+    streamError,
+    dismissStreamError,
+    beginTurnRegenerate,
+    forgetLiveTurn,
+  } = useNanobotStream(ready ? chatId : null, initial, pending, onTurnEnd, undefined, historyVersion);
   const speech = useSpeechPlayer({
     token,
     ttsEnabled: Boolean(companion.capabilities?.tts),
@@ -820,19 +830,18 @@ export function LiveScreen({
       regeneratingRef.current = true;
       setActionError(null);
       invalidateFollowupsCacheFor(chatId, message.turnId);
+      const rollback = beginTurnRegenerate?.(message.turnId);
       const options = modelPreset !== undefined ? { model_preset: modelPreset, persist: false } : undefined;
       void regenerateReply(client, chatId, message.turnId, options)
-        .then(() => {
-          onReload();
-        })
         .catch((err: unknown) => {
+          rollback?.();
           setActionError(`重新生成失败：${err instanceof Error ? err.message : String(err)}`);
         })
         .finally(() => {
           regeneratingRef.current = false;
         });
     },
-    [chatId, client, onReload],
+    [beginTurnRegenerate, chatId, client],
   );
 
   const onMessageAction = useCallback(
@@ -894,6 +903,7 @@ export function LiveScreen({
         invalidateFollowupsCacheFor(chatId, message.turnId);
         void deleteMessage(client, chatId, message.turnId, role)
           .then(() => {
+            forgetLiveTurn?.(message.turnId);
             onReload();
           })
           .catch((err: unknown) => {
@@ -904,7 +914,7 @@ export function LiveScreen({
           });
       }
     },
-    [bookmarkedKeys, chatId, client, companion.name, handleRegenerate, onBookmarksChanged, onReload, setQuote, sideName, speech],
+    [bookmarkedKeys, chatId, client, companion.name, forgetLiveTurn, handleRegenerate, onBookmarksChanged, onReload, setQuote, sideName, speech],
   );
   const handleEditMessage = useCallback(
     async (message: UIMessage, nextContent: string) => {

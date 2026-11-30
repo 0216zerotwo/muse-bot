@@ -764,6 +764,17 @@ export class NanobotClient {
       || this.canonicalCompletedTurnIdsByChatId.get(chatId)?.has(turnId) === true;
   }
 
+  /**
+   * Re-open a previously completed turn id before an in-place regeneration so live
+   * `goal_status`, `delta`, `reasoning_delta`, and `stream_end` frames sharing the
+   * same `turn_id` pass through the completed-turn fence.
+   */
+  reopenTurn(chatId: string, turnId: string): void {
+    if (!chatId || !turnId) return;
+    this.closedRunTurnIdsByChatId.get(chatId)?.delete(turnId);
+    this.canonicalCompletedTurnIdsByChatId.get(chatId)?.delete(turnId);
+  }
+
   private rememberRunCompletion(chatId: string, turnId: string): void {
     const closed = this.closedRunTurnIdsByChatId.get(chatId) ?? new Set<string>();
     closed.add(turnId);

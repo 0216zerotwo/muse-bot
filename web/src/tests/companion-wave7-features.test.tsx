@@ -74,6 +74,8 @@ const {
     transcribeAudio: vi.fn(async () => ""),
     streamError: null,
     dismissStreamError: vi.fn(),
+    beginTurnRegenerate: vi.fn<(_turnId: string) => () => void>(() => vi.fn()),
+    forgetLiveTurn: vi.fn(),
   },
   sessionsState: {
     sessions: [] as ChatSummary[],
@@ -797,7 +799,9 @@ describe("Wave 7 Bug 6: Failed send keeps attachments, voice transcript ref avoi
     }
   });
 
-  it("surfaces error feedback and guards against duplicate re-entrant regenerate mutations", async () => {
+  it("surfaces error feedback, rolls back optimistic regenerate state, and guards against duplicate re-entrant mutations", async () => {
+    const rollbackSpy = vi.fn();
+    streamState.beginTurnRegenerate = vi.fn(() => rollbackSpy);
     let rejectRegen!: (err: Error) => void;
     requestMutationMock.mockImplementationOnce(
       () =>
@@ -822,16 +826,20 @@ describe("Wave 7 Bug 6: Failed send keeps attachments, voice transcript ref avoi
       />,
     );
 
-    // Click regenerate twice rapidly -> only 1 mutation sent
+    // Click regenerate twice rapidly -> only 1 beginTurnRegenerate & 1 mutation sent
     const regenBtn = await screen.findByRole("button", { name: "重新生成" });
     fireEvent.click(regenBtn);
     fireEvent.click(regenBtn);
+    expect(streamState.beginTurnRegenerate).toHaveBeenCalledTimes(1);
+    expect(streamState.beginTurnRegenerate).toHaveBeenCalledWith("t-1");
     expect(requestMutationMock).toHaveBeenCalledTimes(1);
+    expect(rollbackSpy).not.toHaveBeenCalled();
 
     await act(async () => {
       rejectRegen(new Error("后端模型暂时不可用"));
     });
 
+    expect(rollbackSpy).toHaveBeenCalledTimes(1);
     const errBanner = await screen.findByTestId("chat-action-error");
     expect(errBanner).toHaveTextContent("重新生成失败：后端模型暂时不可用");
     fireEvent.click(within(errBanner).getByRole("button", { name: "关闭操作错误提示" }));

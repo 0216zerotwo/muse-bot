@@ -24,6 +24,7 @@ import type {
 import { formatQuotedUserMessage } from "@/lib/user-message-quote";
 import { readLocalPreferences } from "@/lib/local-preferences";
 import { playTurnCompleteSound } from "@/lib/notification-sound";
+import { webuiThreadCache } from "@/lib/webui-thread-cache";
 import type {
   InboundEvent,
   OutboundCliAppMention,
@@ -86,6 +87,15 @@ export interface SubmittedTurn {
 
 function eventTurnId(ev: InboundEvent): string | undefined {
   return "turn_id" in ev && typeof ev.turn_id === "string" ? ev.turn_id : undefined;
+}
+
+function matchesTurnOrAlias(messageTurnId: string | undefined, turnId: string): boolean {
+  if (!messageTurnId) return false;
+  return (
+    messageTurnId === turnId
+    || messageTurnId.startsWith(`${turnId}#`)
+    || messageTurnId.startsWith(`${turnId}:replay:`)
+  );
 }
 
 function transitionTurnDelivery(
@@ -162,6 +172,10 @@ export function useNanobotStream(
   stop: () => void;
   /** Mark an accepted canonical snapshot as the definitive end of the active turn. */
   reconcileTurnComplete: () => void;
+  /** Prepare local projection & client turn fence for an in-place turn regeneration; returns rollback closure. */
+  beginTurnRegenerate: (turnId: string) => () => void;
+  /** Clear live-completed turn protection and cached thread before an explicit delete reload. */
+  forgetLiveTurn: (turnId?: string) => void;
   setMessages: React.Dispatch<React.SetStateAction<UIMessage[]>>;
   /** Latest transport-level fault raised since the last ``dismissStreamError``.
    * ``null`` when there is nothing to show. */
@@ -206,6 +220,9 @@ export function useNanobotStream(
   const lastStreamFlushRef = useRef(0);
   const sideChannelTurnIdsRef = useRef<Set<string>>(new Set());
   const liveSocketStreamActiveRef = useRef(false);
+  const liveCompletedTurnIdsRef = useRef<Set<string>>(new Set());
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
   const appliedHistoryRef = useRef<{ chatId: string | null; version: number | undefined }>({
     chatId,
     version: historyVersion,
@@ -564,6 +581,7 @@ export function useNanobotStream(
     projectionRef.current = createThreadProjectionState(initialMessages);
     clearPendingStreamWork();
     sideChannelTurnIdsRef.current.clear();
+    liveCompletedTurnIdsRef.current.clear();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatId, client, clearActivitySegment, clearPendingStreamWork, setMessages]);
 
@@ -590,6 +608,16 @@ export function useNanobotStream(
         .map((m) => m.turnId)
         .filter((id): id is string => typeof id === "string" && id.length > 0),
     );
+    const persistedReplyTurnIds = new Set(
+      initialMessages
+        .filter((m) => m.role === "assistant" && m.kind !== "trace" && typeof m.turnId === "string" && m.turnId.length > 0)
+        .map((m) => m.turnId as string),
+    );
+    for (const completedTurnId of Array.from(liveCompletedTurnIdsRef.current)) {
+      if (persistedReplyTurnIds.has(completedTurnId)) {
+        liveCompletedTurnIdsRef.current.delete(completedTurnId);
+      }
+    }
     const pendingOptimisticUsers = messagesRef.current.filter(
       (m) =>
         m.role === "user"
@@ -615,9 +643,29 @@ export function useNanobotStream(
           return !persistedMatch;
         })
       : [];
+    const liveCompletedCarryOver = liveCompletedTurnIdsRef.current.size > 0
+      ? messagesRef.current.filter((m) => {
+          if (m.role === "user" || !m.turnId) return false;
+          if (!liveCompletedTurnIdsRef.current.has(m.turnId)) return false;
+          if (persistedReplyTurnIds.has(m.turnId)) return false;
+          return !initialMessages.some(
+            (im) =>
+              im.role === m.role
+              && im.kind === m.kind
+              && im.turnId === m.turnId
+              && im.content.length >= m.content.length,
+          );
+        })
+      : [];
 
-    const nextMessages = [...initialMessages, ...pendingOptimisticUsers, ...liveCarryOver];
-    const carryIds = new Set(liveCarryOver.map((m) => m.id));
+    const carryById = new Map<string, UIMessage>();
+    for (const m of [...liveCarryOver, ...liveCompletedCarryOver]) {
+      carryById.set(m.id, m);
+    }
+    const preservedLiveRows = Array.from(carryById.values());
+
+    const nextMessages = [...initialMessages, ...pendingOptimisticUsers, ...preservedLiveRows];
+    const carryIds = new Set(preservedLiveRows.map((m) => m.id));
     const baseProjection = createThreadProjectionState(nextMessages);
     projectionRef.current = liveCarryOver.length > 0
       ? {
@@ -835,6 +883,9 @@ export function useNanobotStream(
           ...(ev.sources !== undefined ? { sources: ev.sources } : {}),
         });
         if (projectionRef.current.suppressUntilTurnEnd) return;
+        if (!ev.resuming && turn.turnId) {
+          liveCompletedTurnIdsRef.current.add(turn.turnId);
+        }
         if (ev.resuming) {
           setIsStreaming(true);
           return;
@@ -905,7 +956,13 @@ export function useNanobotStream(
 
       if (ev.event === "turn_end") {
         liveSocketStreamActiveRef.current = false;
-        if (typeof ev.turn_id === "string") sideChannelTurnIdsRef.current.delete(ev.turn_id);
+        webuiThreadCache.delete(`websocket:${chatId}`);
+        if (typeof ev.turn_id === "string") {
+          sideChannelTurnIdsRef.current.delete(ev.turn_id);
+          if (ev.turn_id.length > 0 && ev.outcome !== "failed") {
+            liveCompletedTurnIdsRef.current.add(ev.turn_id);
+          }
+        }
         if ("goal_state" in ev && ev.goal_state != null && typeof ev.goal_state === "object") {
           setGoalState(ev.goal_state);
         }
@@ -1157,6 +1214,96 @@ export function useNanobotStream(
     setIsStreaming(false);
   }, [clearActivitySegment, clearPendingStreamWork]);
 
+  /**
+   * Clear live-completed turn protection and cached thread replay before an explicit server-side
+   * deletion reload so deleted messages are never resurrected during reconciliation.
+   */
+  const forgetLiveTurn = useCallback(
+    (turnId?: string) => {
+      if (chatId) webuiThreadCache.delete(`websocket:${chatId}`);
+      if (turnId) {
+        liveCompletedTurnIdsRef.current.delete(turnId);
+      } else {
+        liveCompletedTurnIdsRef.current.clear();
+      }
+    },
+    [chatId],
+  );
+
+  /**
+   * Synchronously prepare the local thread projection for an in-place turn regeneration before
+   * dispatching the WS mutation: removes old non-user bubbles for `turnId` (including `#` /
+   * `:replay:` aliases), clears `closedTurnIds` & `turnAliases` so the reused `turn_id` streams
+   * cleanly, drops cached HTTP history, and returns a lossless rollback closure if the mutation fails.
+   */
+  const beginTurnRegenerate = useCallback(
+    (turnId: string): (() => void) => {
+      if (!chatId || !turnId) return () => {};
+      flushPendingStreamEvents();
+      client.reopenTurn?.(chatId, turnId);
+      webuiThreadCache.delete(`websocket:${chatId}`);
+
+      const prevMessages = messagesRef.current;
+      const prevProjection = projectionRef.current;
+      const prevIsStreaming = isStreamingRef.current;
+      const hadLiveCompleted = liveCompletedTurnIdsRef.current.has(turnId);
+      const snapshotProjection: ThreadProjectionState = {
+        ...prevProjection,
+        messages: prevMessages,
+        closedAssistantIds: new Set(prevProjection.closedAssistantIds),
+        closedTurnIds: new Set(prevProjection.closedTurnIds),
+        turnAliases: new Map(prevProjection.turnAliases),
+      };
+
+      const filtered = prevMessages.filter(
+        (m) => m.role === "user" || !matchesTurnOrAlias(m.turnId, turnId),
+      );
+      const nextClosedTurnIds = new Set(prevProjection.closedTurnIds);
+      for (const id of Array.from(nextClosedTurnIds)) {
+        if (matchesTurnOrAlias(id, turnId)) nextClosedTurnIds.delete(id);
+      }
+      const nextTurnAliases = new Map(prevProjection.turnAliases);
+      for (const [rawId, alias] of Array.from(nextTurnAliases.entries())) {
+        if (matchesTurnOrAlias(rawId, turnId) || matchesTurnOrAlias(alias, turnId)) {
+          nextTurnAliases.delete(rawId);
+        }
+      }
+      const nextClosedAssistantIds = new Set(prevProjection.closedAssistantIds);
+      for (const removed of prevMessages) {
+        if (removed.role !== "user" && matchesTurnOrAlias(removed.turnId, turnId)) {
+          nextClosedAssistantIds.delete(removed.id);
+        }
+      }
+      projectionRef.current = resetThreadProjectionCursor(
+        {
+          ...prevProjection,
+          closedAssistantIds: nextClosedAssistantIds,
+          closedTurnIds: nextClosedTurnIds,
+          turnAliases: nextTurnAliases,
+          suppressUntilTurnEnd: false,
+        },
+        filtered,
+      );
+      liveCompletedTurnIdsRef.current.delete(turnId);
+      liveSocketStreamActiveRef.current = true;
+      setStreamError(null);
+      setMessages(filtered);
+      setIsStreaming(true);
+
+      let rolledBack = false;
+      return () => {
+        if (rolledBack) return;
+        rolledBack = true;
+        liveSocketStreamActiveRef.current = false;
+        if (hadLiveCompleted) liveCompletedTurnIdsRef.current.add(turnId);
+        projectionRef.current = snapshotProjection;
+        setMessages(prevMessages);
+        setIsStreaming(prevIsStreaming);
+      };
+    },
+    [chatId, client, flushPendingStreamEvents, setMessages],
+  );
+
   const transcribeAudio = useCallback(
     (dataUrl: string, options?: { durationMs?: number }) =>
       client.transcribeAudio(dataUrl, options),
@@ -1194,6 +1341,8 @@ export function useNanobotStream(
     transcribeAudio,
     stop,
     reconcileTurnComplete,
+    beginTurnRegenerate,
+    forgetLiveTurn,
     setMessages,
     streamError,
     dismissStreamError,
