@@ -194,7 +194,10 @@ def thread():
          "tool_events": [{"version": 1, "phase": "end", "call_id": "demo-1-page", "name": "web_fetch",
                           "arguments": {"url": "https://www.12306.cn/index/"}, "result": "车次列表", "error": None}],
          "created_at_ms": ms + 2600},
-        {"event": "message", "chat_id": CHAT, "text": CARD, "turn_id": "demo-1", "created_at_ms": ms + 4000},
+        {"event": "message", "chat_id": CHAT, "text": CARD, "turn_id": "demo-1",
+         "model_meta": {"model": "deepseek-flash", "provider": "deepseek", "model_preset": "DeepSeek V4.1 Flash",
+                        "reasoning_effort": "medium", "fallback": False},
+         "created_at_ms": ms + 4000},
         {"event": "turn_end", "chat_id": CHAT, "turn_id": "demo-1", "created_at_ms": ms + 4100},
         {"event": "user_message", "chat_id": CHAT, "text": "画一张我们一起去西湖的图", "turn_id": "demo-2",
          "starts_turn": True, "created_at_ms": ms + 60000},
@@ -219,7 +222,11 @@ def thread():
                           "arguments": {"target": "user", "action": "add", "content": "【近况与计划】这个周日去阳明山徒步"},
                           "result": "{\"success\": true}", "error": None}],
          "created_at_ms": ms + 185000},
+        {"event": "message", "chat_id": CHAT, "text": "先整理时间线、核心补给与防风防雨装备，再同时生成 Markdown 原稿和打印版 PDF。",
+         "kind": "reasoning", "turn_phase": "reasoning", "turn_id": "demo-4", "created_at_ms": ms + 187500},
         {"event": "message", "chat_id": CHAT, "text": "写好了，行程和装备都在里面；打印版也一起给你：", "turn_id": "demo-4",
+         "model_meta": {"model": "deepseek-pro", "provider": "deepseek", "model_preset": "DeepSeek V4.1 Pro",
+                        "reasoning_effort": "high", "fallback": False},
          "media": [{"url": "/api/media/demo/plan.md", "name": "周末徒步计划.md", "kind": "file"},
                    {"url": "/api/media/demo/plan.pdf", "name": "Weekend Hike.pdf", "kind": "file"}],
          "created_at_ms": ms + 190000},
@@ -393,7 +400,66 @@ BOOKMARKS = [
 ]
 
 KNOWLEDGE = fixture("tabs-knowledge")
+SESSIONS = fixture("core-sessions")
 STATE_LOCK = threading.Lock()
+
+
+def sessions_payload():
+    with STATE_LOCK:
+        return copy.deepcopy(SESSIONS)
+
+
+def _find_session_locked(chat_id: str):
+    key = chat_id if chat_id.startswith("websocket:") else f"websocket:{chat_id}"
+    for row in SESSIONS.get("sessions", []):
+        if row.get("key") == key:
+            return row
+    created = {
+        "key": key,
+        "created_at": "2026-11-30T00:00:00Z",
+        "updated_at": "2026-11-30T00:00:00Z",
+        "title": "新的旁聊" if chat_id != CHAT else "",
+        "preview": "",
+    }
+    SESSIONS.setdefault("sessions", []).append(created)
+    return created
+
+
+def context_payload(path: str):
+    raw_key = path.split("/api/sessions/", 1)[-1].rsplit("/context", 1)[0]
+    key = urllib.parse.unquote(raw_key)
+    chat_id = key[len("websocket:"):] if key.startswith("websocket:") else key
+    with STATE_LOCK:
+        session = next((r for r in SESSIONS.get("sessions", []) if r.get("key") == f"websocket:{chat_id}"), None)
+        instructions = session.get("system_instructions") if session else None
+        pinned_ids = list(session.get("pinned_knowledge_ids") or []) if session else []
+        docs_by_id = {d.get("id"): d for d in KNOWLEDGE.get("documents", []) if d.get("id")}
+        pinned_items = []
+        for doc_id in pinned_ids:
+            doc = docs_by_id.get(doc_id)
+            if doc:
+                pinned_items.append({
+                    "id": doc_id,
+                    "title": doc.get("title") or doc.get("filename") or doc_id,
+                    "collection": doc.get("collection") or "默认",
+                    "chars": int(doc.get("char_count") or 0),
+                })
+        model_preset = (session or {}).get("model_preset")
+        reasoning_effort = (session or {}).get("reasoning_effort")
+    return {
+        "chat_id": chat_id,
+        "estimated_tokens": 12400,
+        "context_window": 1048576,
+        "usage_ratio": 0.012,
+        "tier1_threshold": 524288,
+        "tier2_threshold": 734003,
+        "has_summary_checkpoint": False,
+        "model": "deepseek-flash",
+        "model_preset": model_preset,
+        "reasoning_effort": reasoning_effort,
+        "system_instructions": instructions,
+        "pinned_knowledge": pinned_items,
+    }
 
 
 def bookmarks_payload(query="", tag=""):
@@ -621,7 +687,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/followups"):
             return self.send(200, {"suggestions": []})
         if path.endswith("/context"):
-            return self.send(200, {"used_tokens": 12400, "context_window_tokens": 1048576, "ratio": 0.012})
+            return self.send(200, context_payload(path))
+        if path == "/api/sessions":
+            return self.send(200, sessions_payload())
         if path == "/api/settings/mcp-presets":
             return self.send(200, services())
         if path == "/api/webui/companion/search":
@@ -792,6 +860,59 @@ def handle_webui_request(action, payload):
         res = knowledge_payload()
         res["added"] = {"title": str(payload.get("title") or "已导入资料"), "deduplicated": False}
         return res
+    if action == "companion.chats.change":
+        act = str(payload.get("action") or "")
+        chat_id = str(payload.get("id") or CHAT)
+        if act == "set_instructions":
+            with STATE_LOCK:
+                row = _find_session_locked(chat_id)
+                if "system_instructions" in payload:
+                    raw = payload.get("system_instructions")
+                    clean = str(raw).strip()[:4000] if isinstance(raw, str) else ""
+                    row["system_instructions"] = clean or None
+                    row["has_instructions"] = bool(clean)
+                if "pinned_knowledge_ids" in payload:
+                    raw_ids = payload.get("pinned_knowledge_ids")
+                    seen = []
+                    if isinstance(raw_ids, list):
+                        for item in raw_ids:
+                            doc_id = str(item or "").strip()
+                            if doc_id and doc_id not in seen:
+                                seen.append(doc_id)
+                            if len(seen) >= 5:
+                                break
+                    row["pinned_knowledge_ids"] = seen
+                return {
+                    "sessions": copy.deepcopy(SESSIONS.get("sessions", [])),
+                    "chat_id": chat_id,
+                    "system_instructions": row.get("system_instructions"),
+                    "pinned_knowledge_ids": list(row.get("pinned_knowledge_ids") or []),
+                }
+        if act == "set_model":
+            with STATE_LOCK:
+                row = _find_session_locked(chat_id)
+                row["model_preset"] = payload.get("model_preset") or None
+                row["reasoning_effort"] = payload.get("reasoning_effort") or None
+                return {"sessions": copy.deepcopy(SESSIONS.get("sessions", []))}
+        if act == "regenerate":
+            turn_id = str(payload.get("turn_id") or "demo-4")
+            preset = str(payload.get("model_preset") or "").strip() or None
+            effort = str(payload.get("reasoning_effort") or "").strip() or None
+            persist = bool(payload.get("persist", False))
+            with STATE_LOCK:
+                row = _find_session_locked(chat_id)
+                if persist:
+                    if preset is not None:
+                        row["model_preset"] = preset
+                    if effort is not None:
+                        row["reasoning_effort"] = effort
+                return {
+                    "sessions": copy.deepcopy(SESSIONS.get("sessions", [])),
+                    "turn_id": turn_id,
+                    "model_preset": preset or row.get("model_preset") or "DeepSeek V4.1 Flash",
+                    "reasoning_effort": effort or row.get("reasoning_effort") or "medium",
+                }
+        return {"sessions": sessions_payload().get("sessions", [])}
     return MUTATIONS.get(action, {})
 
 
@@ -806,13 +927,42 @@ async def chat(ws):
         elif kind == "new_chat":
             out.append({"event": "attached", "chat_id": f"demo-{uuid.uuid4().hex[:8]}"})
         elif kind == "webui_request":
-            result = handle_webui_request(frame.get("action"), frame.get("payload") or {})
+            req_action = frame.get("action")
+            req_payload = frame.get("payload") or {}
+            result = handle_webui_request(req_action, req_payload)
             out.append({"event": "webui_response", "request_id": frame.get("request_id"), "ok": True, "result": result})
+            if req_action == "companion.chats.change" and req_payload.get("action") == "regenerate":
+                target_chat = str(req_payload.get("id") or CHAT)
+                turn_id = str(req_payload.get("turn_id") or "demo-4")
+                preset_name = str(result.get("model_preset") or "DeepSeek V4.1 Pro")
+                effort_name = str(result.get("reasoning_effort") or "medium")
+                meta = {
+                    "model": "deepseek-pro" if "Pro" in preset_name else "deepseek-flash",
+                    "provider": "deepseek",
+                    "model_preset": preset_name,
+                    "reasoning_effort": effort_name,
+                    "fallback": False,
+                }
+                for event in out:
+                    await ws.send(json.dumps(event, ensure_ascii=False))
+                out = []
+                await asyncio.sleep(0.2)
+                await ws.send(json.dumps({"event": "reasoning_delta", "chat_id": target_chat, "turn_id": turn_id,
+                                          "text": f"使用 {preset_name} 重新核对要点并优化表达…"}, ensure_ascii=False))
+                await ws.send(json.dumps({"event": "reasoning_end", "chat_id": target_chat, "turn_id": turn_id}, ensure_ascii=False))
+                await ws.send(json.dumps({"event": "delta", "chat_id": target_chat, "turn_id": turn_id,
+                                          "text": f"已切换至 **{preset_name}** 重新生成回复。"}, ensure_ascii=False))
+                await ws.send(json.dumps({"event": "stream_end", "chat_id": target_chat, "turn_id": turn_id,
+                                          "model_meta": meta}, ensure_ascii=False))
+                await ws.send(json.dumps({"event": "turn_end", "chat_id": target_chat, "turn_id": turn_id,
+                                          "model_meta": meta}, ensure_ascii=False))
         elif kind == "message":
             chat_id, turn = frame.get("chat_id"), frame.get("turn_id")
             await ws.send(json.dumps({"event": "message_accepted", "chat_id": chat_id, "turn_id": turn}))
             await asyncio.sleep(0.5)
-            out += [{"event": "message", "chat_id": chat_id, "turn_id": turn, "text": "收到！（这是截图用的模拟回复）"},
+            out += [{"event": "message", "chat_id": chat_id, "turn_id": turn, "text": "收到！（这是截图用的模拟回复）",
+                     "model_meta": {"model": "deepseek-flash", "provider": "deepseek", "model_preset": "DeepSeek V4.1 Flash",
+                                    "reasoning_effort": "", "fallback": False}},
                     {"event": "turn_end", "chat_id": chat_id, "turn_id": turn}]
         for event in out:
             await ws.send(json.dumps(event, ensure_ascii=False))

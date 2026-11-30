@@ -16,16 +16,15 @@ struct BookmarksSheet: View {
     @State private var query = ""
     @State private var selectedTag = ""
     @State private var editingBookmark: BookmarkItem?
-    @State private var noteDraft = ""
-    @State private var savingNote = false
     @State private var copiedID: String?
     @State private var expandedIDs: Set<String> = []
     @State private var toast: String?
+    @State private var skipNextReload = false
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        applyBookmarksAlerts(applyBookmarksObservers(bookmarksNavContent))
+        applyBookmarksSheets(applyBookmarksObservers(bookmarksNavContent))
     }
 
     private var bookmarksNavContent: some View {
@@ -86,6 +85,10 @@ struct BookmarksSheet: View {
         content
             .refreshable { await load() }
             .task(id: "\(trimmedQuery)|\(selectedTag)") {
+                if skipNextReload {
+                    skipNextReload = false
+                    return
+                }
                 if !trimmedQuery.isEmpty {
                     do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
                 }
@@ -93,24 +96,20 @@ struct BookmarksSheet: View {
             }
     }
 
-    private func applyBookmarksAlerts<Content: View>(_ content: Content) -> some View {
+    private func applyBookmarksSheets<Content: View>(_ content: Content) -> some View {
         content
-            .alert(
-                "编辑收藏备注",
-                isPresented: Binding(get: { editingBookmark != nil }, set: { if !$0 { editingBookmark = nil } })
-            ) {
-                TextField("写一句备注，方便日后检索", text: $noteDraft)
-                Button("取消", role: .cancel) { editingBookmark = nil }
-                Button("保存") {
-                    if let target = editingBookmark {
-                        let nextNote = noteDraft
-                        editingBookmark = nil
-                        Task { await saveNote(for: target, note: nextNote) }
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $editingBookmark) { item in
+                        BookmarkEditorSheet(
+                            item: item,
+                            availableTags: payload.tags
+                        ) { note, tags in
+                            await saveBookmark(for: item, note: note, tags: tags)
+                        }
                     }
-                }
-                .disabled(savingNote)
-            } message: {
-                Text("备注会同步保存在服务端并支持关键词检索。")
             }
     }
 
@@ -297,11 +296,10 @@ struct BookmarksSheet: View {
                 }
 
                 Button {
-                    noteDraft = item.note
                     editingBookmark = item
                     Haptics.selection()
                 } label: {
-                    Label("备注", systemImage: "pencil")
+                    Label("备注与标签", systemImage: "pencil")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 9).padding(.vertical, 6)
@@ -384,23 +382,41 @@ struct BookmarksSheet: View {
         }
     }
 
-    private func saveNote(for item: BookmarkItem, note: String) async {
-        savingNote = true
-        defer { savingNote = false }
+    private func saveBookmark(for item: BookmarkItem, note: String, tags: [String]) async -> Bool {
         do {
-            _ = try await store.updateBookmark(id: item.id, note: note)
-            await load()
+            let updated = try await store.updateBookmark(id: item.id, note: note, tags: tags)
+            let activeTag: String
+            if !selectedTag.isEmpty && !updated.tags.contains(selectedTag) {
+                skipNextReload = true
+                selectedTag = ""
+                activeTag = ""
+            } else {
+                activeTag = selectedTag
+            }
+            payload = Self.filteredPayload(updated, query: trimmedQuery, tag: activeTag)
+            loaded = true
             Haptics.selection()
-            showToast("备注已保存")
+            showToast("备注与标签已保存")
+            return true
         } catch {
             self.error = error.localizedDescription
+            return false
         }
     }
 
     private func remove(_ item: BookmarkItem) async {
         do {
-            _ = try await store.removeBookmark(id: item.id)
-            await load()
+            let updated = try await store.removeBookmark(id: item.id)
+            let activeTag: String
+            if !selectedTag.isEmpty && !updated.tags.contains(selectedTag) {
+                skipNextReload = true
+                selectedTag = ""
+                activeTag = ""
+            } else {
+                activeTag = selectedTag
+            }
+            payload = Self.filteredPayload(updated, query: trimmedQuery, tag: activeTag)
+            loaded = true
             Haptics.selection()
             showToast("已取消收藏")
         } catch {
@@ -425,11 +441,198 @@ struct BookmarksSheet: View {
         return date.formatted(.dateTime.month().day())
     }
 
+    nonisolated static func parseTags(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: ",，、;；\n\t ")
+        var seen: Set<String> = []
+        var result: [String] = []
+        for part in raw.components(separatedBy: separators) {
+            var clean = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            while clean.hasPrefix("#") {
+                clean.removeFirst()
+            }
+            clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let clamped = String(clean.prefix(24))
+            let key = clamped.lowercased()
+            if seen.insert(key).inserted {
+                result.append(clamped)
+                if result.count >= 12 { break }
+            }
+        }
+        return result
+    }
+
+    nonisolated static func filteredPayload(_ source: BookmarksPayload, query: String, tag: String) -> BookmarksPayload {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty || !t.isEmpty else { return source }
+        let items = source.bookmarks.filter { item in
+            if !t.isEmpty && !item.tags.contains(t) { return false }
+            if !q.isEmpty {
+                let matched = item.text.localizedCaseInsensitiveContains(q)
+                    || item.note.localizedCaseInsensitiveContains(q)
+                    || item.chatTitle.localizedCaseInsensitiveContains(q)
+                    || item.tags.contains(where: { $0.localizedCaseInsensitiveContains(q) })
+                if !matched { return false }
+            }
+            return true
+        }
+        return BookmarksPayload(bookmarks: items, tags: source.tags, count: items.count)
+    }
+
     nonisolated static func formatBookmarkQuote(_ item: BookmarkItem, companionName: String) -> String {
         let speaker = item.isUser ? "我" : (item.speaker.isEmpty ? companionName : item.speaker)
         let header = "收藏自《\(item.chatTitle)》（\(speaker)）"
         let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let snippet = trimmed.count > 360 ? String(trimmed.prefix(360)) + "…" : trimmed
         return snippet.isEmpty ? header : "\(header)\n\(snippet)"
+    }
+}
+
+/// Dedicated sheet for editing a bookmark's note and comma/space-separated `#tags`.
+@MainActor
+private struct BookmarkEditorSheet: View {
+    let item: BookmarkItem
+    let availableTags: [String]
+    var onSave: (String, [String]) async -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var noteDraft = ""
+    @State private var tagsDraft = ""
+    @State private var saving = false
+
+    private var parsedTags: [String] {
+        BookmarksSheet.parseTags(tagsDraft)
+    }
+
+    private var suggestedTags: [String] {
+        let existing = Set(parsedTags.map { $0.lowercased() })
+        return availableTags.filter { !existing.contains($0.lowercased()) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("收藏正文") {
+                    Text(item.text)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                }
+
+                Section {
+                    TextField("写一句备注，方便日后检索", text: $noteDraft, axis: .vertical)
+                        .lineLimit(2...5)
+                        .disabled(saving)
+                        .accessibilityLabel("收藏备注")
+                } header: {
+                    Text("备注")
+                }
+
+                Section {
+                    TextField("输入标签，用逗号或空格分隔（如：架构 性能）", text: $tagsDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(saving)
+                        .accessibilityLabel("收藏标签")
+
+                    if !parsedTags.isEmpty {
+                        FlowHStack(spacing: 6, lineSpacing: 6) {
+                            ForEach(parsedTags, id: \.self) { tag in
+                                Button {
+                                    removeTag(tag)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("#\(tag)")
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(CompanionPalette.primary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(saving)
+                                .accessibilityLabel("移除标签 \(tag)")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    if !suggestedTags.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("已有标签（点按添加）")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            FlowHStack(spacing: 6, lineSpacing: 6) {
+                                ForEach(suggestedTags, id: \.self) { tag in
+                                    Button {
+                                        appendTag(tag)
+                                    } label: {
+                                        Text("+ #\(tag)")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(CompanionPalette.elevated, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(saving)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("标签（#tags）")
+                } footer: {
+                    Text("支持空格或中英文逗号分隔，最多 12 个标签；保存后可在收藏夹顶部按标签快速筛选。")
+                }
+            }
+            .navigationTitle("编辑备注与标签")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "保存中…" : "保存") {
+                        Task { await submit() }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(saving)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .tint(CompanionPalette.primary)
+        .onAppear {
+            noteDraft = item.note
+            tagsDraft = item.tags.joined(separator: " ")
+        }
+    }
+
+    private func appendTag(_ tag: String) {
+        let next = parsedTags + [tag]
+        tagsDraft = BookmarksSheet.parseTags(next.joined(separator: " ")).joined(separator: " ")
+        Haptics.selection()
+    }
+
+    private func removeTag(_ tag: String) {
+        let next = parsedTags.filter { $0.caseInsensitiveCompare(tag) != .orderedSame }
+        tagsDraft = next.joined(separator: " ")
+        Haptics.selection()
+    }
+
+    private func submit() async {
+        guard !saving else { return }
+        saving = true
+        let ok = await onSave(noteDraft, parsedTags)
+        saving = false
+        if ok { dismiss() }
     }
 }

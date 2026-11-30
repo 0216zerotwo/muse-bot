@@ -768,7 +768,7 @@ struct LibraryScreen: View {
         return date.formatted(.dateTime.month().day())
     }
 
-    fileprivate nonisolated static func formatKnowledgeQuote(title: String, heading: String, content: String) -> String {
+    nonisolated static func formatKnowledgeQuote(title: String, heading: String, content: String) -> String {
         let header = heading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "《\(title)》"
             : "《\(title)》· \(heading.trimmingCharacters(in: .whitespacesAndNewlines))"
@@ -845,7 +845,7 @@ private struct KnowledgeHitDetailSheet: View {
 
 /// Full chunked reader sheet for a Knowledge Vault document (`companion.knowledge.change` `{action: "read", id}`).
 @MainActor
-private struct KnowledgeDocumentReaderSheet: View {
+struct KnowledgeDocumentReaderSheet: View {
     let document: KnowledgeDocument
     var onQuoteAsk: (String, String) -> Void
     @EnvironmentObject private var store: CompanionStore
@@ -915,7 +915,12 @@ private struct KnowledgeDocumentReaderSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .tint(CompanionPalette.primary)
-        .sheet(item: $safari) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(item: $safari) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
+        }
         .task(id: document.id) { await loadDocument() }
     }
 

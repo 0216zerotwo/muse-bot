@@ -261,6 +261,74 @@ struct FollowupsResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Sanitized model provenance metadata attached to an assistant reply (`model_meta`).
+struct MessageModelMeta: Codable, Equatable, Sendable {
+    var model: String
+    var provider: String
+    var modelPreset: String
+    var reasoningEffort: String
+    var fallback: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case model, provider, fallback
+        case modelPreset = "model_preset"
+        case reasoningEffort = "reasoning_effort"
+    }
+
+    var isEmpty: Bool {
+        model.isEmpty && modelPreset.isEmpty && provider.isEmpty
+    }
+
+    /// Compact human-readable badge text (prefer preset name, fallback to short model name).
+    var badgeLabel: String {
+        if !modelPreset.isEmpty { return modelPreset }
+        if !model.isEmpty {
+            let parts = model.split(separator: "/")
+            if let tail = parts.last, !tail.isEmpty { return String(tail) }
+            return model
+        }
+        return provider
+    }
+
+    init(
+        model: String = "",
+        provider: String = "",
+        modelPreset: String = "",
+        reasoningEffort: String = "",
+        fallback: Bool = false
+    ) {
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.provider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.modelPreset = modelPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.reasoningEffort = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.fallback = fallback
+    }
+
+    init?(json: JSONValue) {
+        guard case .object = json, !json.object.isEmpty else { return nil }
+        let meta = MessageModelMeta(
+            model: json["model"].nonemptyString ?? "",
+            provider: json["provider"].nonemptyString ?? "",
+            modelPreset: json["model_preset"].nonemptyString ?? json["modelPreset"].nonemptyString ?? "",
+            reasoningEffort: json["reasoning_effort"].nonemptyString ?? json["reasoningEffort"].nonemptyString ?? "",
+            fallback: json["fallback"].boolValue
+        )
+        guard !meta.isEmpty else { return nil }
+        self = meta
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            model: try container.decodeIfPresent(String.self, forKey: .model) ?? "",
+            provider: try container.decodeIfPresent(String.self, forKey: .provider) ?? "",
+            modelPreset: try container.decodeIfPresent(String.self, forKey: .modelPreset) ?? "",
+            reasoningEffort: try container.decodeIfPresent(String.self, forKey: .reasoningEffort) ?? "",
+            fallback: try container.decodeIfPresent(Bool.self, forKey: .fallback) ?? false
+        )
+    }
+}
+
 struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var role: String
@@ -273,6 +341,7 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var media: [MediaAttachment] = []
     var source: JSONValue?
     var sources: [CitationSource]? = nil
+    var modelMeta: MessageModelMeta? = nil
     var toolEvents: [JSONValue] = []
     var turnId: String?
     var turnPhase: String?
@@ -300,6 +369,7 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         media = (json["media"].array + json["images"].array).map(MediaAttachment.init(json:)).filter { !$0.url.isEmpty }
         source = json["source"] == .null ? nil : json["source"]
         sources = CitationSource.parseList(json["sources"])
+        modelMeta = MessageModelMeta(json: json["modelMeta"] == .null ? json["model_meta"] : json["modelMeta"])
         toolEvents = json["toolEvents"].array
         turnId = json["turnId"].string ?? json["turn_id"].string
         turnPhase = json["turnPhase"].string
@@ -343,7 +413,7 @@ struct GoalState: Codable, Equatable, Sendable {
     }
 }
 
-/// Session summary decoded from `GET /api/sessions` (all Wave 3 metadata fields are Optional for fixture compatibility).
+/// Session summary decoded from `GET /api/sessions` (all Wave 3/7 metadata fields are Optional for fixture compatibility).
 struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
     var key: String
     var title: String?
@@ -357,6 +427,9 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
     var empty: Bool?
     var modelPreset: String?
     var reasoningEffort: String?
+    var systemInstructions: String?
+    var hasInstructions: Bool?
+    var pinnedKnowledgeIds: [String]?
 
     enum CodingKeys: String, CodingKey {
         case key, title, preview, helper, group, pinned, archived, empty
@@ -364,6 +437,9 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         case updatedAt = "updated_at"
         case modelPreset = "model_preset"
         case reasoningEffort = "reasoning_effort"
+        case systemInstructions = "system_instructions"
+        case hasInstructions = "has_instructions"
+        case pinnedKnowledgeIds = "pinned_knowledge_ids"
     }
 
     var id: String {
@@ -375,6 +451,19 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
     var isEmptyChat: Bool {
         if let empty { return empty }
         return (preview ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var hasCustomInstructions: Bool {
+        if let hasInstructions { return hasInstructions }
+        return !(systemInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var resolvedPinnedKnowledgeIds: [String] {
+        pinnedKnowledgeIds ?? []
+    }
+
+    var hasInstructionsOrPinnedKnowledge: Bool {
+        hasCustomInstructions || !resolvedPinnedKnowledgeIds.isEmpty
     }
 
     var displayTitle: String {
@@ -394,7 +483,10 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         archived: Bool? = nil,
         empty: Bool? = nil,
         modelPreset: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        systemInstructions: String? = nil,
+        hasInstructions: Bool? = nil,
+        pinnedKnowledgeIds: [String]? = nil
     ) {
         self.key = key
         self.title = title
@@ -408,6 +500,10 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         self.empty = empty
         self.modelPreset = modelPreset
         self.reasoningEffort = reasoningEffort
+        let cleanInstructions = systemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.systemInstructions = (cleanInstructions?.isEmpty == false) ? cleanInstructions : nil
+        self.hasInstructions = hasInstructions
+        self.pinnedKnowledgeIds = pinnedKnowledgeIds
     }
 
     init(json: JSONValue) {
@@ -415,6 +511,13 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         let archivedFlag: Bool? = json["archived"] == .null ? nil : json["archived"].boolValue
         let emptyFlag: Bool? = json["empty"] == .null ? nil : json["empty"].boolValue
         let groupFlag: Bool? = json["group"] == .null ? nil : json["group"].boolValue
+        let hasInstructionsFlag: Bool? = json["has_instructions"] == .null ? nil : json["has_instructions"].boolValue
+        let pinnedDocs: [String]?
+        if case .array = json["pinned_knowledge_ids"] {
+            pinnedDocs = json["pinned_knowledge_ids"].array.compactMap(\.nonemptyString)
+        } else {
+            pinnedDocs = nil
+        }
         self.init(
             key: json["key"].stringValue,
             title: json["title"].string,
@@ -427,7 +530,10 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
             archived: archivedFlag,
             empty: emptyFlag,
             modelPreset: json["model_preset"].nonemptyString,
-            reasoningEffort: json["reasoning_effort"].nonemptyString
+            reasoningEffort: json["reasoning_effort"].nonemptyString,
+            systemInstructions: json["system_instructions"].nonemptyString,
+            hasInstructions: hasInstructionsFlag,
+            pinnedKnowledgeIds: pinnedDocs
         )
     }
 
@@ -445,6 +551,39 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         empty = try container.decodeIfPresent(Bool.self, forKey: .empty)
         modelPreset = try container.decodeIfPresent(String.self, forKey: .modelPreset)
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        let rawInstructions = try container.decodeIfPresent(String.self, forKey: .systemInstructions)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        systemInstructions = (rawInstructions?.isEmpty == false) ? rawInstructions : nil
+        hasInstructions = try container.decodeIfPresent(Bool.self, forKey: .hasInstructions)
+        pinnedKnowledgeIds = try container.decodeIfPresent([String].self, forKey: .pinnedKnowledgeIds)
+    }
+}
+
+/// One pinned knowledge document summary returned inside `GET /api/sessions/{key}/context`.
+struct PinnedKnowledgeContextItem: Identifiable, Codable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var collection: String
+    var chars: Int
+
+    init(id: String, title: String = "", collection: String = "默认", chars: Int = 0) {
+        self.id = id
+        self.title = title
+        self.collection = collection
+        self.chars = max(0, chars)
+    }
+
+    init(json: JSONValue) {
+        self.init(
+            id: json["id"].nonemptyString ?? "",
+            title: json["title"].nonemptyString ?? "知识库文档",
+            collection: json["collection"].nonemptyString ?? "默认",
+            chars: json["chars"].intValue ?? 0
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init(json: try JSONValue(from: decoder))
     }
 }
 
@@ -460,6 +599,8 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
     var model: String?
     var modelPreset: String?
     var reasoningEffort: String?
+    var systemInstructions: String?
+    var pinnedKnowledge: [PinnedKnowledgeContextItem]?
 
     enum CodingKeys: String, CodingKey {
         case chatId = "chat_id"
@@ -472,6 +613,8 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
         case model
         case modelPreset = "model_preset"
         case reasoningEffort = "reasoning_effort"
+        case systemInstructions = "system_instructions"
+        case pinnedKnowledge = "pinned_knowledge"
     }
 
     var clampedRatio: Double {
@@ -510,7 +653,9 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
         hasSummaryCheckpoint: Bool? = nil,
         model: String? = nil,
         modelPreset: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        systemInstructions: String? = nil,
+        pinnedKnowledge: [PinnedKnowledgeContextItem]? = nil
     ) {
         self.chatId = chatId
         self.estimatedTokens = estimatedTokens
@@ -522,6 +667,9 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
         self.model = model
         self.modelPreset = modelPreset
         self.reasoningEffort = reasoningEffort
+        let cleanInstructions = systemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.systemInstructions = (cleanInstructions?.isEmpty == false) ? cleanInstructions : nil
+        self.pinnedKnowledge = pinnedKnowledge
     }
 
     init(json: JSONValue) {
@@ -529,6 +677,14 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
         let window = json["context_window"].intValue ?? 0
         let ratio = json["usage_ratio"].doubleValue ?? (window > 0 ? Double(estimated) / Double(window) : 0)
         let checkpoint: Bool? = json["has_summary_checkpoint"] == .null ? nil : json["has_summary_checkpoint"].boolValue
+        let pinnedItems: [PinnedKnowledgeContextItem]?
+        if case .array = json["pinned_knowledge"] {
+            pinnedItems = json["pinned_knowledge"].records
+                .map(PinnedKnowledgeContextItem.init(json:))
+                .filter { !$0.id.isEmpty }
+        } else {
+            pinnedItems = nil
+        }
         self.init(
             chatId: json["chat_id"].nonemptyString,
             estimatedTokens: max(0, estimated),
@@ -539,7 +695,9 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
             hasSummaryCheckpoint: checkpoint,
             model: json["model"].nonemptyString,
             modelPreset: json["model_preset"].nonemptyString,
-            reasoningEffort: json["reasoning_effort"].nonemptyString
+            reasoningEffort: json["reasoning_effort"].nonemptyString,
+            systemInstructions: json["system_instructions"].nonemptyString,
+            pinnedKnowledge: pinnedItems
         )
     }
 
@@ -562,6 +720,10 @@ struct ChatContextStatus: Codable, Equatable, Sendable {
         model = try container.decodeIfPresent(String.self, forKey: .model)
         modelPreset = try container.decodeIfPresent(String.self, forKey: .modelPreset)
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        let rawInstructions = try container.decodeIfPresent(String.self, forKey: .systemInstructions)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        systemInstructions = (rawInstructions?.isEmpty == false) ? rawInstructions : nil
+        pinnedKnowledge = try container.decodeIfPresent([PinnedKnowledgeContextItem].self, forKey: .pinnedKnowledge)
     }
 }
 

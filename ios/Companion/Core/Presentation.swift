@@ -158,7 +158,8 @@ enum Presentation {
     static func isVisibleReply(_ message: ChatMessage) -> Bool {
         guard message.role == "assistant", message.kind != "trace", message.activityKind != "model" else { return false }
         let text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !text.hasPrefix("⏳") && (!text.isEmpty || !message.media.isEmpty)
+        let reasoning = (message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.hasPrefix("⏳") && (!text.isEmpty || !message.media.isEmpty || !reasoning.isEmpty)
     }
 
     static func isVisible(_ message: ChatMessage) -> Bool {

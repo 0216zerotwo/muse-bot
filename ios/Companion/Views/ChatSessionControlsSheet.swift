@@ -13,6 +13,7 @@ struct ChatSessionControlsSheet: View {
     @State private var contextStatus: ChatContextStatus?
     @State private var contextError: String?
     @State private var notice: String?
+    @State private var showingInstructions = false
 
     private static let effortOptions: [(value: String, label: String)] = [
         ("default", "默认"),
@@ -49,6 +50,7 @@ struct ChatSessionControlsSheet: View {
                 }
                 presetSection
                 effortSection
+                instructionsSection
                 contextSection
             }
             .scrollContentBackground(.hidden)
@@ -64,10 +66,65 @@ struct ChatSessionControlsSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .tint(CompanionPalette.primary)
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(isPresented: $showingInstructions, onDismiss: {
+                    Task { await refreshContext() }
+                }) {
+                    ChatInstructionsSheet(chatID: chatID)
+                        .environmentObject(store)
+                }
+        }
         .task(id: chatID) {
             syncFromStore()
             await loadInitialData()
         }
+    }
+
+    @ViewBuilder
+    private var instructionsSection: some View {
+        let hasInstructions = summary?.hasCustomInstructions == true || (contextStatus?.systemInstructions?.isEmpty == false)
+        let pinnedCount = max(summary?.resolvedPinnedKnowledgeIds.count ?? 0, contextStatus?.pinnedKnowledge?.count ?? 0)
+        Section {
+            Button {
+                Haptics.selection()
+                showingInstructions = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.body)
+                        .foregroundStyle(CompanionPalette.primary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("会话指令与置顶知识")
+                            .foregroundStyle(.primary)
+                        Text(instructionsSummaryText(hasInstructions: hasInstructions, pinnedCount: pinnedCount))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.connected)
+        } header: {
+            Text("本聊提示词与参考知识")
+        } footer: {
+            Text("可为当前对话配置专属系统指令，并置顶最多 5 篇知识库文档注入上下文。")
+        }
+    }
+
+    private func instructionsSummaryText(hasInstructions: Bool, pinnedCount: Int) -> String {
+        if hasInstructions && pinnedCount > 0 { return "已设专属指令 · 已置顶 \(pinnedCount) 篇知识文档" }
+        if hasInstructions { return "已设专属指令" }
+        if pinnedCount > 0 { return "已置顶 \(pinnedCount) 篇知识文档" }
+        return "未设置，点击配置"
     }
 
     @ViewBuilder

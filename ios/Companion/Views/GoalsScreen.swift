@@ -167,7 +167,8 @@ struct GoalsScreen: View {
                 editInChat: {
                     let name = job["name"].stringValue
                     activeSheet = nil
-                    store.composeDraft("修改定时任务「\(name)」：")
+                    store.openMainChatDraft("修改定时任务「\(name)」：")
+                    Haptics.selection()
                     onChat()
                 }
             )
@@ -231,7 +232,15 @@ struct GoalsScreen: View {
         await jobs.load("/api/webui/automations", store: store)
         await triggers.load("/api/webui/companion/triggers", store: store)
     }
-    private func send(_ text: String) { Task { await store.changeChat(store.mainChatID); if store.send(text: text) { onChat() } } }
+    private func send(_ text: String) {
+        if !store.mainChatID.isEmpty {
+            store.switchChatImmediately(store.mainChatID)
+        }
+        if store.send(text: text) {
+            Haptics.send()
+            onChat()
+        }
+    }
 
     private func goalRow(_ goal: TabRecord) -> some View {
         let steps = goal["steps"].array

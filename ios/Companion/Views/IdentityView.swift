@@ -124,7 +124,7 @@ struct IdentityView: View {
             LookPicker {
                 // 描述一个新形象: to the main chat, where it draws one.
                 activeSheet = nil
-                Task { await toMainChat("把虚拟形象改为") }
+                toMainChat("把虚拟形象改为")
             }
         case .share(let box):
             ShareSheet(items: box.items).presentationDetents([.medium, .large])
@@ -525,12 +525,12 @@ struct IdentityView: View {
     /// 在聊天中编辑: the main chat, with the request started.
     private func editInChat(_ job: JSONValue) {
         activeSheet = nil
-        Task { await toMainChat("修改定时任务「\(job["name"].stringValue)」：") }
+        toMainChat("修改定时任务「\(job["name"].stringValue)」：")
     }
 
-    private func toMainChat(_ draft: String) async {
-        if !store.mainChatID.isEmpty { await store.changeChat(store.mainChatID) }
-        store.composeDraft(draft)
+    private func toMainChat(_ draft: String) {
+        store.openMainChatDraft(draft)
+        Haptics.selection()
         dismiss()
     }
 

@@ -23,6 +23,7 @@ struct CompanionRootView: View {
         case appearance
         case identity
         case sessionControls(String)
+        case chatInstructions(String)
         case bookmarks
         case exportedChat(SharedFile)
 
@@ -32,6 +33,7 @@ struct CompanionRootView: View {
             case .appearance: return "appearance"
             case .identity: return "identity"
             case .sessionControls(let chatID): return "sessionControls-\(chatID)"
+            case .chatInstructions(let chatID): return "chatInstructions-\(chatID)"
             case .bookmarks: return "bookmarks"
             case .exportedChat(let file): return "export-\(file.id.uuidString)"
             }
@@ -124,6 +126,9 @@ struct CompanionRootView: View {
                 .tint(CompanionPalette.primary)
         case .sessionControls(let chatID):
             ChatSessionControlsSheet(chatID: chatID)
+                .environmentObject(store)
+        case .chatInstructions(let chatID):
+            ChatInstructionsSheet(chatID: chatID)
                 .environmentObject(store)
         case .exportedChat(let file):
             ShareSheet(items: [file.url])
@@ -329,70 +334,132 @@ struct CompanionRootView: View {
     private var chatHeaderActions: some View {
         let activeSummary = store.sessionSummary(for: store.currentChatID)
         let hasCustomPreset = (activeSummary?.modelPreset?.isEmpty == false) || (activeSummary?.reasoningEffort?.isEmpty == false)
-        HStack(spacing: 8) {
-            Button {
-                activeSheet = .sessionControls(store.currentChatID)
-                Haptics.selection()
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 18, weight: .medium))
-                        .frame(width: 44, height: 44)
-                        .modifier(FloatingPanel(radius: 22))
-                    if hasCustomPreset {
-                        Circle()
-                            .fill(CompanionPalette.primary)
-                            .frame(width: 8, height: 8)
-                            .offset(x: -7, y: 7)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(!store.connected)
-            .accessibilityLabel("当前会话算力预设")
-
-            Menu {
+        let hasInstructions = activeSummary?.hasCustomInstructions == true
+        let pinnedCount = activeSummary?.resolvedPinnedKnowledgeIds.count ?? 0
+        let hasInstructionsOrPinned = hasInstructions || pinnedCount > 0
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack(spacing: 8) {
                 Button {
                     activeSheet = .sessionControls(store.currentChatID)
                     Haptics.selection()
                 } label: {
-                    Label("切换本聊预设与上下文", systemImage: "cpu")
-                }
-                .disabled(!store.connected)
-
-                Button {
-                    Task { await exportCurrentChat() }
-                } label: {
-                    Label(exportingChat ? "正在导出…" : "导出分享对话", systemImage: "square.and.arrow.up")
-                }
-                .disabled(exportingChat || !store.connected)
-
-                Button {
-                    Haptics.selection()
-                    Task { await store.forkChat(chatId: store.currentChatID) }
-                } label: {
-                    Label("分叉为新旁聊", systemImage: "arrow.triangle.branch")
-                }
-                .disabled(!store.connected)
-
-                if store.currentChatID != store.mainChatID {
-                    Divider()
-                    Button {
-                        sideName = store.sideChats.first { $0.id == store.currentChatID }?.title ?? "新的旁聊"
-                        editSide = true
-                    } label: {
-                        Label("旁聊改名 / 删除", systemImage: "slider.horizontal.3")
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "cpu")
+                            .font(.system(size: 18, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .modifier(FloatingPanel(radius: 22))
+                        if hasCustomPreset {
+                            Circle()
+                                .fill(CompanionPalette.primary)
+                                .frame(width: 8, height: 8)
+                                .offset(x: -7, y: 7)
+                        }
                     }
                 }
-            } label: {
-                Image(systemName: store.currentChatID != store.mainChatID ? "slider.horizontal.3" : "ellipsis")
-                    .font(.system(size: 20))
-                    .frame(width: 44, height: 44)
-                    .modifier(FloatingPanel(radius: 22))
+                .buttonStyle(.plain)
+                .disabled(!store.connected)
+                .accessibilityLabel("当前会话算力预设")
+
+                Menu {
+                    Button {
+                        activeSheet = .sessionControls(store.currentChatID)
+                        Haptics.selection()
+                    } label: {
+                        Label("切换本聊预设与上下文", systemImage: "cpu")
+                    }
+                    .disabled(!store.connected)
+
+                    Button {
+                        activeSheet = .chatInstructions(store.currentChatID)
+                        Haptics.selection()
+                    } label: {
+                        Label(
+                            instructionsMenuTitle(hasInstructions: hasInstructions, pinnedCount: pinnedCount),
+                            systemImage: "doc.text.magnifyingglass"
+                        )
+                    }
+                    .disabled(!store.connected)
+
+                    Button {
+                        Task { await exportCurrentChat() }
+                    } label: {
+                        Label(exportingChat ? "正在导出…" : "导出分享对话", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(exportingChat || !store.connected)
+
+                    Button {
+                        Haptics.selection()
+                        Task { await store.forkChat(chatId: store.currentChatID) }
+                    } label: {
+                        Label("分叉为新旁聊", systemImage: "arrow.triangle.branch")
+                    }
+                    .disabled(!store.connected)
+
+                    if store.currentChatID != store.mainChatID {
+                        Divider()
+                        Button {
+                            sideName = store.sideChats.first { $0.id == store.currentChatID }?.title ?? "新的旁聊"
+                            editSide = true
+                        } label: {
+                            Label("旁聊改名 / 删除", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: store.currentChatID != store.mainChatID ? "slider.horizontal.3" : "ellipsis")
+                            .font(.system(size: 20))
+                            .frame(width: 44, height: 44)
+                            .modifier(FloatingPanel(radius: 22))
+                        if hasInstructionsOrPinned {
+                            Circle()
+                                .fill(CompanionPalette.primary)
+                                .frame(width: 8, height: 8)
+                                .offset(x: -7, y: 7)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.currentChatID != store.mainChatID ? "旁聊设置与导出" : "更多聊天操作")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(store.currentChatID != store.mainChatID ? "旁聊设置与导出" : "更多聊天操作")
+            if hasInstructionsOrPinned {
+                chatInstructionsBadge(hasInstructions: hasInstructions, pinnedCount: pinnedCount)
+            }
         }
+    }
+
+    private func instructionsMenuTitle(hasInstructions: Bool, pinnedCount: Int) -> String {
+        if hasInstructions && pinnedCount > 0 { return "会话指令与置顶知识（指令 · 知识 \(pinnedCount)）" }
+        if pinnedCount > 0 { return "会话指令与置顶知识（已置顶 \(pinnedCount) 篇）" }
+        if hasInstructions { return "会话指令与置顶知识（已设置）" }
+        return "会话指令与置顶知识"
+    }
+
+    private func chatInstructionsBadge(hasInstructions: Bool, pinnedCount: Int) -> some View {
+        let labelText: String = {
+            if hasInstructions && pinnedCount > 0 { return "指令 · 知识 \(pinnedCount)" }
+            if pinnedCount > 0 { return "置顶知识 \(pinnedCount)" }
+            return "专属指令"
+        }()
+        return Button {
+            activeSheet = .chatInstructions(store.currentChatID)
+            Haptics.selection()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: pinnedCount > 0 ? "books.vertical.fill" : "text.alignleft")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(labelText)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(CompanionPalette.primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(CompanionPalette.surface.opacity(0.95), in: Capsule())
+            .overlay(Capsule().strokeBorder(CompanionPalette.primary.opacity(0.35), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(!store.connected)
+        .accessibilityLabel("编辑会话指令与置顶知识：\(labelText)")
     }
 
     private var avatarSize: CGFloat {

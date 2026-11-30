@@ -229,25 +229,30 @@ struct QuickPromptsSettingsPage: View {
 
     private func applyDialogs<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(item: $activeSheet) { sheet in
-                switch sheet {
-                case .create:
-                    QuickPromptEditorSheet(
-                        editing: nil,
-                        reservedCommands: store.reservedSnippetCommands
-                    ) { message in
-                        note = message
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $activeSheet) { sheet in
+                        switch sheet {
+                        case .create:
+                            QuickPromptEditorSheet(
+                                editing: nil,
+                                reservedCommands: store.reservedSnippetCommands
+                            ) { message in
+                                note = message
+                            }
+                            .environmentObject(store)
+                        case .edit(let item):
+                            QuickPromptEditorSheet(
+                                editing: item,
+                                reservedCommands: store.reservedSnippetCommands
+                            ) { message in
+                                note = message
+                            }
+                            .environmentObject(store)
+                        }
                     }
-                    .environmentObject(store)
-                case .edit(let item):
-                    QuickPromptEditorSheet(
-                        editing: item,
-                        reservedCommands: store.reservedSnippetCommands
-                    ) { message in
-                        note = message
-                    }
-                    .environmentObject(store)
-                }
             }
             .confirmationDialog(
                 confirmAction?.title ?? "",
@@ -388,20 +393,32 @@ private struct QuickPromptEditorSheet: View {
                     TextEditor(text: $bodyText)
                         .frame(minHeight: 140)
                         .accessibilityLabel("提示词正文")
-                    Button {
-                        if bodyText.isEmpty || bodyText.hasSuffix("\n") || bodyText.hasSuffix(" ") {
-                            bodyText += "{{input}}"
-                        } else {
-                            bodyText += "\n{{input}}"
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("插入动态变量")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        FlowHStack(spacing: 6, lineSpacing: 6) {
+                            ForEach(ComposerAutocomplete.templateVariables, id: \.token) { entry in
+                                Button {
+                                    insertVariable(entry.token)
+                                } label: {
+                                    Text(entry.token)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(CompanionPalette.primary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("插入变量 \(entry.label)")
+                            }
                         }
-                        Haptics.selection()
-                    } label: {
-                        Label("插入 {{input}} 占位符", systemImage: "curlybraces")
                     }
+                    .padding(.vertical, 2)
                 } header: {
                     Text("提示词内容")
                 } footer: {
-                    Text("支持使用 {{input}} 标记用户输入位置，最多 4000 字。")
+                    Text("支持 {{input}}、{{date}}、{{time}}、{{weekday}}、{{datetime}} 与 {{clipboard}} 动态变量自动展开，最多 4000 字。")
                 }
 
                 if let error {
@@ -432,6 +449,15 @@ private struct QuickPromptEditorSheet: View {
                 bodyText = editing.body
             }
         }
+    }
+
+    private func insertVariable(_ token: String) {
+        if bodyText.isEmpty || bodyText.hasSuffix("\n") || bodyText.hasSuffix(" ") {
+            bodyText += token
+        } else {
+            bodyText += (token == "{{input}}" ? "\n" : " ") + token
+        }
+        Haptics.selection()
     }
 
     private func save() async {

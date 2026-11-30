@@ -535,6 +535,43 @@ extension CompanionStore {
         }
     }
 
+    /// Updates per-chat custom system instructions and pinned knowledge documents (`action: "set_instructions"`).
+    @discardableResult
+    func setChatInstructions(
+        chatId: String,
+        systemInstructions: String?,
+        pinnedKnowledgeIds: [String]
+    ) async -> Bool {
+        guard !chatId.isEmpty, connected else { show(ServiceError.message("连接后再试一次")); return false }
+        let trimmed = (systemInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clampedInstructions = String(trimmed.prefix(4_000))
+        var seen: Set<String> = []
+        let cleanDocIDs: [String] = pinnedKnowledgeIds.compactMap { raw in
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, seen.insert(clean).inserted else { return nil }
+            return clean
+        }
+        let cappedDocIDs = Array(cleanDocIDs.prefix(5))
+        let instructionsValue: JSONValue = clampedInstructions.isEmpty ? .null : .string(clampedInstructions)
+        do {
+            let result = try await requestMutation("companion.chats.change", payload: [
+                "id": .string(chatId),
+                "action": .string("set_instructions"),
+                "system_instructions": instructionsValue,
+                "pinned_knowledge_ids": .array(cappedDocIDs.map(JSONValue.string)),
+            ])
+            if case .array = result["sessions"] {
+                applySessionsPayload(result)
+            } else {
+                await refreshSessions()
+            }
+            return true
+        } catch {
+            show(error)
+            return false
+        }
+    }
+
     /// Pins or unpins a side chat (`action: "pin"`).
     @discardableResult
     func togglePinChat(chatId: String, pinned: Bool) async -> Bool {
@@ -692,6 +729,18 @@ extension CompanionStore {
         }
     }
 
+    /// Clears cached history, incremental baseline, projection (including `closedTurnIDs`),
+    /// follow-up chips, and local disk snapshot so the next `hydrate` fetches clean canonical history.
+    func clearChatHistoryCache(for id: String) {
+        savedEvents.removeValue(forKey: id)
+        historyEvents.removeValue(forKey: id)
+        projections.removeValue(forKey: id)
+        clearFollowupsCache(for: id)
+        if !serverAddress.isEmpty {
+            LocalStore.remove(LocalStore.url("chats", server: serverAddress, name: id))
+        }
+    }
+
     @discardableResult
     func editAndResend(chatId: String, turnId: String, content: String) async -> Bool {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -708,11 +757,7 @@ extension CompanionStore {
                 "turn_id": .string(turnId),
                 "content": .string(trimmed),
             ], timeout: 30)
-            savedEvents.removeValue(forKey: chatId)
-            historyEvents.removeValue(forKey: chatId)
-            projections.removeValue(forKey: chatId)
-            clearFollowupsCache(for: chatId)
-            LocalStore.remove(LocalStore.url("chats", server: serverAddress, name: chatId))
+            clearChatHistoryCache(for: chatId)
             runningChats.insert(chatId)
             publishChat(chatId)
             await hydrate(chatId)
@@ -754,8 +799,10 @@ extension CompanionStore {
             ])
             outbox.removeAll { $0.chatID == id && $0.id == turnID && message.role == "user" }
             persistOutbox()
-            clearFollowupsCache(for: id)
+            clearChatHistoryCache(for: id)
+            publishChat(id)
             await hydrate(id)
+            await refreshSessions()
         } catch { show(error) }
     }
 
@@ -765,16 +812,39 @@ extension CompanionStore {
         return try await api.get("/api/webui/companion/search", query: [URLQueryItem(name: "q", value: words)])["hits"].array
     }
 
-    /// 重新生成: the newest answer again. The server takes the old one out and asks the question
-    /// again under the same turn; the chat is read again, so it shows the question at work.
-    func regenerate(_ message: ChatMessage, chatID: String? = nil) async {
+    /// 重新生成: the newest answer again (optionally overriding model preset/effort for this retry).
+    /// Clears stale projection (`closedTurnIDs`), incremental `savedEvents`, and local cache before
+    /// hydrating so same-turn streaming deltas never collide with the replaced bubble.
+    func regenerate(
+        _ message: ChatMessage,
+        chatID: String? = nil,
+        modelPreset: String? = nil,
+        reasoningEffort: String? = nil,
+        persist: Bool = false
+    ) async {
         let id = chatID ?? currentChatID
         guard let turnID = message.turnId, !turnID.isEmpty, !id.isEmpty, connected, !runningChats.contains(id) else { return }
+        var payload: [String: JSONValue] = [
+            "id": .string(id),
+            "action": .string("regenerate"),
+            "turn_id": .string(turnID),
+        ]
+        if let preset = modelPreset?.trimmingCharacters(in: .whitespacesAndNewlines), !preset.isEmpty {
+            payload["model_preset"] = .string(preset)
+            payload["persist"] = .bool(persist)
+        }
+        if let effort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty, effort != "default" {
+            payload["reasoning_effort"] = .string(effort)
+            if payload["persist"] == nil { payload["persist"] = .bool(persist) }
+        }
         do {
-            _ = try await requestMutation("companion.chats.change", payload: [
-                "id": .string(id), "action": .string("regenerate"), "turn_id": .string(turnID),
-            ])
-            clearFollowupsCache(for: id)
+            let result = try await requestMutation("companion.chats.change", payload: payload, timeout: 30)
+            if case .array = result["sessions"] {
+                applySessionsPayload(result)
+            }
+            clearChatHistoryCache(for: id)
+            runningChats.insert(id)
+            publishChat(id)
             await hydrate(id)
         } catch { show(error) }
     }
