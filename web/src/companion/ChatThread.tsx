@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, ListChecks, ListTree, Quote, Star, Target } from "lucide-react";
+import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, Cpu, ListChecks, ListTree, Quote, Star, Target } from "lucide-react";
 
 import { MarkdownText } from "@/components/MarkdownText";
 import { formatQuotedUserMessage, parseQuotedUserMessage } from "@/lib/user-message-quote";
@@ -10,7 +10,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { EmojiIcon } from "./EmojiIcon";
 import { DraftCard, FileCard } from "./FileCard";
 import { spokenText, type FileDraft } from "./fileKinds";
-import { Pressable, type MessageAction } from "./MessageActions";
+import { Pressable, type MessageAction, type RegenerateModelOption } from "./MessageActions";
 import { SourcesBar } from "./SourcesBar";
 import type { SpeechPlayerStatus } from "./useSpeechPlayer";
 import { usePetScale } from "./appearance";
@@ -30,21 +30,28 @@ function hello(now = new Date()): string {
 export function EmptyThread({
   avatar,
   face,
+  hasHeaderPet = false,
   hint,
   starters,
   onSend,
 }: {
   avatar: string;
   face?: ReactNode;
+  /** When true, the floating MuseHeader already displays the companion pet, so skip a second PetStage. */
+  hasHeaderPet?: boolean;
   hint?: string;
   starters?: ReadonlyArray<{ label: string; prompt: string }>;
   onSend?: (prompt: string) => void;
 }) {
   const petPx = usePetScale();
+  const showPet = !face && !hasHeaderPet;
   return (
-    <div className="c-rise flex min-h-full flex-col items-center justify-center px-6 pb-8 text-center">
-      {face ?? <PetStage value={avatar} size={petPx(120)} />}
-      <h2 className="mt-4 text-[22px] font-semibold">{hello()}</h2>
+    <div
+      data-testid="empty-thread"
+      className="c-rise flex min-h-full flex-col items-center justify-center px-6 pb-8 text-center"
+    >
+      {face ?? (showPet ? <PetStage value={avatar} size={petPx(120)} /> : null)}
+      <h2 className={`${face || showPet ? "mt-4" : "mt-2"} text-[22px] font-semibold`}>{hello()}</h2>
       {hint && <p className="c-muted mt-1.5 max-w-xs text-[14.5px] leading-relaxed">{hint}</p>}
       {starters && starters.length > 0 && onSend && (
         <div className="mt-5 flex max-w-md flex-wrap justify-center gap-2">
@@ -289,18 +296,51 @@ export interface Speaker {
   name?: string;
 }
 
-/** "由 pro 回答"; tapping shows why the router picked it. */
+const REPLY_EFFORT_LABEL: Record<string, string> = {
+  low: "低思考",
+  medium: "中思考",
+  high: "高思考",
+  xhigh: "极高思考",
+  max: "最高思考",
+  adaptive: "自动思考",
+};
+
+/** Restrained model provenance badge under a reply; tapping reveals routing reason or provider/model details. */
 function AnsweredBy({ route }: { route: ReplyRoute }) {
   const [open, setOpen] = useState(false);
+  const effortLabel = route.reasoningEffort ? REPLY_EFFORT_LABEL[route.reasoningEffort] ?? route.reasoningEffort : null;
+  const detailParts: string[] = [];
+  if (route.why) detailParts.push(route.why);
+  if (route.model && route.model !== route.answeredBy) detailParts.push(`模型：${route.model}`);
+  if (route.provider) detailParts.push(`服务商：${route.provider}`);
+  const hasDetails = detailParts.length > 0;
   return (
     <button
       type="button"
-      onClick={() => setOpen((value) => !value)}
-      aria-expanded={open}
-      className="c-muted px-1 text-left text-[12px] leading-snug"
+      data-testid="reply-model-badge"
+      onClick={() => {
+        if (hasDetails) setOpen((value) => !value);
+      }}
+      aria-expanded={hasDetails ? open : undefined}
+      className={`c-muted inline-flex flex-col items-start px-1 text-left text-[11.5px] leading-snug ${
+        hasDetails ? "cursor-pointer hover:opacity-90" : "cursor-default"
+      }`}
     >
-      由 {route.answeredBy} 回答{route.fallback ? "（原模型出错，换了备用）" : ""}
-      {open && route.why && <span className="block">{route.why}</span>}
+      <span className="inline-flex flex-wrap items-center gap-1">
+        <Cpu className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+        <span>由 {route.answeredBy} 回答</span>
+        {effortLabel && <span className="opacity-75">· {effortLabel}</span>}
+        {route.fallback && (
+          <span
+            data-testid="reply-model-fallback"
+            className="rounded-full px-1.5 py-0.5 text-[10.5px] font-medium"
+            style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+          >
+            原模型出错，换了备用
+          </span>
+        )}
+      </span>
+      {open && hasDetails && <span className="mt-0.5 block opacity-85">{detailParts.join(" · ")}</span>}
     </button>
   );
 }
@@ -630,6 +670,8 @@ export const ChatThread = memo(function ChatThread({
   onSend,
   messenger,
   onMessageAction,
+  onRegenerateWithModel,
+  regenerateModels,
   onEditMessage,
   onForkMessage,
   onQuoteSelection,
@@ -661,6 +703,10 @@ export const ChatThread = memo(function ChatThread({
   messenger?: { speaker: (message: UIMessage) => Speaker; me: ReactNode; relay?: Speaker };
   /** Long-press a message: 引用 / 复制 / 删除 / 收藏 (``reply`` is the companion's whole reply). */
   onMessageAction?: (action: MessageAction, message: UIMessage, role: "user" | "reply") => void;
+  /** One-turn compare regenerate with a chosen model preset (or null for default). */
+  onRegenerateWithModel?: (message: UIMessage, modelPreset: string | null) => void;
+  /** Configured model presets shown inside the regenerate model dropdown. */
+  regenerateModels?: ReadonlyArray<RegenerateModelOption>;
   /** Inline edit and resubmit a committed user message. */
   onEditMessage?: (message: UIMessage, content: string) => Promise<void> | void;
   /** Fork a side chat branching up to the target message's turn. */
@@ -956,6 +1002,12 @@ export const ChatThread = memo(function ChatThread({
               bookmarked={replyBookmarked}
               speaking={isSpeakingTarget && speechStatus === "playing"}
               speechLoading={isSpeakingTarget && speechStatus === "loading"}
+              regenerateModels={itemIndex === regenerable ? regenerateModels : undefined}
+              onRegenerateWithModel={
+                itemIndex === regenerable && onRegenerateWithModel
+                  ? (modelPreset) => onRegenerateWithModel(item.message, modelPreset)
+                  : undefined
+              }
               onAction={
                 !onMessageAction && !onForkMessage
                   ? undefined

@@ -99,6 +99,15 @@ export interface ResponseSource {
   fallback?: boolean;
 }
 
+/** Sanitized per-reply model provenance emitted on `stream_end` and persisted assistant `message` events. */
+export interface ModelMeta {
+  model?: string;
+  provider?: string;
+  model_preset?: string;
+  reasoning_effort?: string;
+  fallback?: boolean;
+}
+
 export interface CitationSource {
   id?: number;
   title: string;
@@ -123,6 +132,8 @@ export interface UIMessage {
   content: string;
   /** Invocation-time snapshots, never resolved from today's model presets. */
   responseSources?: ResponseSource[];
+  /** Sanitized model provenance attached to this assistant reply. */
+  modelMeta?: ModelMeta;
   /** Perplexity-style structured citation sources collected during the turn. */
   sources?: CitationSource[];
   kind?: MessageKind;
@@ -474,6 +485,12 @@ export interface ChatSummary {
   modelPreset?: string | null;
   /** Per-session reasoning effort override; null means it follows the preset/provider default. */
   reasoningEffort?: string | null;
+  /** Per-session custom system instructions injected into this chat's prompt context. */
+  systemInstructions?: string | null;
+  /** True when this session has non-empty custom system instructions configured. */
+  hasInstructions?: boolean;
+  /** Knowledge vault document IDs pinned into this chat's prompt context (max 5). */
+  pinnedKnowledgeIds?: string[];
   /** Unix epoch seconds when this session currently has a turn in flight. */
   runStartedAt?: number | null;
   /** Durable recovery state that needs attention after an interrupted turn. */
@@ -1549,6 +1566,8 @@ export type InboundEvent =
       /** Lightweight provenance for proactive assistant messages. */
       source?: UIMessageSource;
       response_sources?: ResponseSource[];
+      /** Sanitized model provenance metadata for this reply. */
+      model_meta?: ModelMeta;
       /** Structured citations collected for this reply. */
       sources?: CitationSource[];
       /** Optional structured payload on progress frames (channel-specific). */
@@ -1577,6 +1596,8 @@ export type InboundEvent =
       /** Lightweight provenance for proactive streamed assistant messages. */
       source?: UIMessageSource;
       response_sources?: ResponseSource[];
+      /** Sanitized model provenance metadata for this streamed reply segment. */
+      model_meta?: ModelMeta;
       /** Structured citations collected for this streamed reply segment. */
       sources?: CitationSource[];
       /** This answer segment ended, but the active agent turn will continue. */

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
 
 import { useSessions } from "@/hooks/useSessions";
 import type { ChatSummary, UIMessage } from "@/lib/types";
@@ -41,6 +42,9 @@ const HelperProfileSheet = lazyScreen(() => import("./muse/Helpers").then((m) =>
 const GroupSheet = lazyScreen(() => import("./muse/Helpers").then((m) => ({ default: m.GroupSheet })));
 const CommandPalette = lazyScreen(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
 const BookmarksSheet = lazyScreen(() => import("./BookmarksSheet").then((m) => ({ default: m.BookmarksSheet })));
+const ChatInstructionsSheet = lazyScreen(() =>
+  import("./ChatInstructionsSheet").then((m) => ({ default: m.ChatInstructionsSheet })),
+);
 
 /** Session summary for the companion chat, even before its first message is persisted. */
 function companionSession(chatId: string, sessions: ChatSummary[]): ChatSummary {
@@ -61,15 +65,19 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
   const { sessions, refresh, createChat } = useSessions();
   const [companion, setCompanion] = useState<CompanionState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   // The settings screen and the page it opened on; null while chatting.
   const [settings, setSettings] = useState<SettingsPage | null>(null);
   const creatingRef = useRef(false);
+  const forkingRef = useRef(false);
+  const chatMutationRef = useRef(false);
   // The sidebar; the tab showing; the side chat (旁聊) open instead of the tabs, if any.
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [tab, setTab] = useState<MuseTab>("chat");
   const [sideChatId, setSideChatId] = useState<string | null>(null);
   // The side chat whose settings (name, delete) are open.
   const [editingChat, setEditingChat] = useState<ChatSummary | null>(null);
+  const [instructionsChat, setInstructionsChat] = useState<ChatSummary | null>(null);
   // Helpers and group chats: whose chat is open decides the header and its settings sheet.
   const [helpersData, setHelpersData] = useState<HelpersPayload | null>(null);
   const [editingHelper, setEditingHelper] = useState<string | null>(null);
@@ -289,23 +297,71 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
 
   const handleForkChat = useCallback(
     async (message: UIMessage) => {
-      if (!shownId) return;
-      const forked = await forkSideChat(client, shownId, message.turnId || undefined);
-      await refresh();
-      if (forked?.chat_id) {
-        setSideChatId(forked.chat_id);
-        setTab("chat");
+      if (!shownId || forkingRef.current) return;
+      forkingRef.current = true;
+      setActionError(null);
+      try {
+        const forked = await forkSideChat(client, shownId, message.turnId || undefined);
+        await refresh();
+        if (forked?.chat_id) {
+          setSideChatId(forked.chat_id);
+          setTab("chat");
+        }
+        androidShell()?.haptic?.("light");
+      } catch (err: unknown) {
+        setActionError(`分叉旁聊失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        forkingRef.current = false;
       }
-      androidShell()?.haptic?.("light");
     },
     [client, refresh, shownId],
+  );
+
+  const handleRenameChat = useCallback(
+    async (id: string, title: string) => {
+      if (chatMutationRef.current) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await changeChat(client, id, "rename", title);
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`重命名旁聊失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh],
+  );
+
+  const handleDeleteChat = useCallback(
+    async (id: string) => {
+      if (chatMutationRef.current) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await changeChat(client, id, "delete");
+        if (id === sideChatId) setSideChatId(null);
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`删除旁聊失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh, sideChatId],
   );
 
   const handleExportChat = useCallback(
     async (targetId?: string, title?: string) => {
       const exportId = targetId || shownId;
       if (!exportId) return;
-      await exportThread(token, exportId, { title: title ?? session?.title ?? companion?.name });
+      setActionError(null);
+      try {
+        await exportThread(token, exportId, { title: title ?? session?.title ?? companion?.name });
+      } catch (err: unknown) {
+        setActionError(`导出对话失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     },
     [companion?.name, session?.title, shownId, token],
   );
@@ -337,6 +393,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
         !settings &&
         !appearance &&
         !editingChat &&
+        !instructionsChat &&
         !editingHelper &&
         !editingGroup
       ) {
@@ -350,9 +407,15 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
         ) {
           return;
         }
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (target?.closest('[data-artifact-pane="true"]') || activeEl?.closest('[data-artifact-pane="true"]')) {
+          return;
+        }
         if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
         event.preventDefault();
-        openTab("chat");
+        // Keep sideChatId intact when pressing "/" inside a side/helper/group chat;
+        // only switch tabs back to "chat" when currently on a non-chat main tab.
+        if (!sideChatId) setTab("chat");
         setComposerFocusRequest((n) => n + 1);
       }
     };
@@ -367,10 +430,11 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
     editingChat,
     editingGroup,
     editingHelper,
+    instructionsChat,
     newSideChat,
-    openTab,
     paletteOpen,
     settings,
+    sideChatId,
   ]);
 
   // A turn can change its look (it drew a new one): pick that up (the library loads the drawing).
@@ -493,8 +557,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
             else setJumpRequest(null);
           }}
           onDeleteChat={(id) => {
-            if (id === sideChatId) setSideChatId(null);
-            void changeChat(client, id, "delete").then(() => refresh());
+            void handleDeleteChat(id);
           }}
           onPinChat={handlePinChat}
           onArchiveChat={handleArchiveChat}
@@ -539,14 +602,27 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
           <SideChatSheet
             chat={editingChat}
             onClose={() => setEditingChat(null)}
-            onRename={(id, title) => void changeChat(client, id, "rename", title).then(() => refresh())}
+            onRename={(id, title) => void handleRenameChat(id, title)}
             onPin={handlePinChat}
             onArchive={handleArchiveChat}
-            onDelete={(id) => {
-              if (id === sideChatId) setSideChatId(null);
-              void changeChat(client, id, "delete").then(() => refresh());
-            }}
+            onDelete={(id) => void handleDeleteChat(id)}
             onExport={(chat) => handleExportChat(chat.chatId, chat.title)}
+            onOpenInstructions={(chat) => setInstructionsChat(chat)}
+          />
+        </LazyBoundary>
+      )}
+      {instructionsChat && (
+        <LazyBoundary onClose={() => setInstructionsChat(null)}>
+          <ChatInstructionsSheet
+            open={Boolean(instructionsChat)}
+            chatId={instructionsChat.chatId}
+            chatTitle={instructionsChat.title || "旁聊"}
+            initialInstructions={instructionsChat.systemInstructions ?? null}
+            initialPinnedIds={instructionsChat.pinnedKnowledgeIds ?? []}
+            onClose={() => setInstructionsChat(null)}
+            onSaved={() => {
+              void refresh();
+            }}
           />
         </LazyBoundary>
       )}
@@ -663,6 +739,23 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
             }}
           />
         </LazyBoundary>
+      )}
+      {actionError && (
+        <div
+          data-testid="shell-action-error"
+          role="alert"
+          className="c-float c-danger fixed left-1/2 top-4 z-50 flex w-[min(92vw,420px)] -translate-x-1/2 items-center gap-2 rounded-2xl py-1.5 pl-4 pr-1.5 text-[13.5px] shadow-lg"
+        >
+          <span className="min-w-0 flex-1">{actionError}</span>
+          <button
+            type="button"
+            aria-label="关闭操作错误提示"
+            onClick={() => setActionError(null)}
+            className="c-pressable grid h-9 w-9 shrink-0 place-items-center rounded-full"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
       )}
     </div>
     </CompanionAvatarContext.Provider>

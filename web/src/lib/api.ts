@@ -205,6 +205,9 @@ export async function listSessions(
     empty?: boolean;
     model_preset?: string | null;
     reasoning_effort?: string | null;
+    system_instructions?: string | null;
+    has_instructions?: boolean;
+    pinned_knowledge_ids?: string[];
     run_started_at?: number | null;
     recovery_state?: RecoveryState | null;
     workspace_scope?: WorkspaceScopePayload | null;
@@ -229,6 +232,15 @@ export async function listSessions(
       preview: s.preview ?? "",
       modelPreset: s.model_preset ?? null,
       ...(s.reasoning_effort !== undefined ? { reasoningEffort: s.reasoning_effort ?? null } : {}),
+      ...(s.system_instructions !== undefined ? { systemInstructions: s.system_instructions ?? null } : {}),
+      ...(s.has_instructions !== undefined ? { hasInstructions: Boolean(s.has_instructions) } : {}),
+      ...(Array.isArray(s.pinned_knowledge_ids)
+        ? {
+            pinnedKnowledgeIds: s.pinned_knowledge_ids.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            ),
+          }
+        : {}),
       ...(s.pinned ? { pinned: true } : {}),
       ...(s.archived ? { archived: true } : {}),
       ...(s.empty !== undefined ? { empty: Boolean(s.empty) } : {}),
@@ -320,6 +332,15 @@ function isCitationSource(value: unknown): boolean {
     && (value.snippet === undefined || typeof value.snippet === "string");
 }
 
+function isModelMeta(value: unknown): boolean {
+  return isRecord(value)
+    && (value.model === undefined || value.model === null || typeof value.model === "string")
+    && (value.provider === undefined || value.provider === null || typeof value.provider === "string")
+    && (value.model_preset === undefined || value.model_preset === null || typeof value.model_preset === "string")
+    && (value.reasoning_effort === undefined || value.reasoning_effort === null || typeof value.reasoning_effort === "string")
+    && (value.fallback === undefined || typeof value.fallback === "boolean");
+}
+
 function isProjectionTraceDetail(value: unknown): boolean {
   return isRecord(value)
     && typeof value.ref === "string"
@@ -380,6 +401,7 @@ function parseThreadProjectionEvent(value: unknown): ThreadProjectionEvent {
       if (value.sources !== undefined && (
         !Array.isArray(value.sources) || !value.sources.every(isCitationSource)
       )) break;
+      if (value.model_meta !== undefined && value.model_meta !== null && !isModelMeta(value.model_meta)) break;
       return value as unknown as ThreadProjectionEvent;
     case "file_edit":
       if (!Array.isArray(value.edits) || !value.edits.every(isProjectionFileEdit)) break;
@@ -393,6 +415,7 @@ function parseThreadProjectionEvent(value: unknown): ThreadProjectionEvent {
       if (value.sources !== undefined && (
         !Array.isArray(value.sources) || !value.sources.every(isCitationSource)
       )) break;
+      if (value.model_meta !== undefined && value.model_meta !== null && !isModelMeta(value.model_meta)) break;
       return value as unknown as ThreadProjectionEvent;
     case "reasoning_end":
       if (value.text !== undefined && typeof value.text !== "string") break;

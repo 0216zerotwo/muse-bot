@@ -477,7 +477,7 @@ export function PetSourceView({
   }
 
   return (
-    <span className="relative inline-block shrink-0" style={{ width: size, height }} {...role}>
+    <span data-pet-view="true" className="relative inline-block shrink-0" style={{ width: size, height }} {...role}>
       {body}
       {animation === "sleeping" && <span className="c-pet-zz absolute -top-1 right-0 text-[12px] font-semibold" aria-hidden="true">z<sup>z</sup></span>}
       {showBadge && animation !== "sleeping" && <Badge animation={animation as ActionAnimation} size={size} />}

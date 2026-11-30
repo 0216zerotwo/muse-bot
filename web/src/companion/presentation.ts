@@ -939,16 +939,34 @@ export interface ReplyRoute {
   why: string | null;
   /** The chosen model failed and a fallback answered instead. */
   fallback: boolean;
+  /** Underlying model id when distinct from preset name. */
+  model?: string | null;
+  /** Provider label when supplied in sanitized model_meta. */
+  provider?: string | null;
+  /** Reasoning effort used for this reply, if any. */
+  reasoningEffort?: string | null;
 }
 
-/** Shown under a reply when the router picked its model or a fallback stepped in. */
+/** Shown under a reply when sanitized model_meta is present, or when the router/fallback acted. */
 export function replyRoute(message: UIMessage, decisions: ReadonlyMap<string, RoutingDecision>): ReplyRoute | null {
   const decision = message.turnId ? decisions.get(message.turnId) : undefined;
   const source = message.responseSources?.at(-1);
-  const fallback = Boolean(source?.fallback);
-  if (!decision && !fallback) return null;
-  const answeredBy = source?.preset || source?.model || decision?.preset;
+  const meta = message.modelMeta;
+  const fallback = Boolean(meta?.fallback || source?.fallback);
+  if (!meta && !decision && !fallback) return null;
+  const answeredBy =
+    meta?.model_preset || meta?.model || source?.preset || source?.model || decision?.preset;
   if (!answeredBy) return null;
   const why = decision ? (decision.reason ? `${decision.rule}：${decision.reason}` : decision.rule) : null;
-  return { answeredBy, why, fallback };
+  const route: ReplyRoute = {
+    answeredBy,
+    why,
+    fallback,
+  };
+  if (meta) {
+    if (meta.model) route.model = meta.model;
+    if (meta.provider) route.provider = meta.provider;
+    if (meta.reasoning_effort) route.reasoningEffort = meta.reasoning_effort;
+  }
+  return route;
 }

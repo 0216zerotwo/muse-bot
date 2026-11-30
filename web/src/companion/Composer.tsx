@@ -13,6 +13,8 @@ import {
   fetchHelpers,
   fetchSkills,
   fetchSnippets,
+  hasClipboardSnippetVar,
+  resolveSnippetTemplate,
   SNIPPETS_CHANGED_EVENT,
   type Helper,
   type PromptSnippet,
@@ -103,8 +105,8 @@ export function Composer({
 }: {
   value: string;
   onChange: (next: string) => void;
-  /** ``spoken``: the text came from voice input (its answer may be read out). */
-  onSend: (text: string, images: SendAttachment[], spoken?: boolean) => void;
+  /** ``spoken``: the text came from voice input (its answer may be read out). Return ``false`` on failure to keep attachments. */
+  onSend: (text: string, images: SendAttachment[], spoken?: boolean) => boolean | void | Promise<boolean | void>;
   onStop: () => void;
   streaming: boolean;
   connected: boolean;
@@ -150,6 +152,11 @@ export function Composer({
   const activeValueDismissed = dismissedValue === value;
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
   const stashedDraftRef = useRef("");
+  const snippetExpandSeqRef = useRef(0);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const [caretPos, setCaretPos] = useState<number | null>(null);
 
   const effectiveCaret = caretPos !== null && caretPos <= value.length ? caretPos : value.length;
@@ -295,19 +302,40 @@ export function Composer({
     const suffixText = afterCaret.trim();
     const draftRemainder = [prefixWithoutToken, suffixText].filter(Boolean).join("\n");
     const hasPlaceholder = /\{\{\s*input\s*\}\}/i.test(preset.text);
+    const hasDynamicVar = /\{\{\s*(?:date|time|weekday|datetime|clipboard)\s*\}\}/i.test(preset.text);
     const usedQuote = !draftRemainder && hasPlaceholder && Boolean(quote?.trim());
     const inputToFill = draftRemainder || (usedQuote ? (quote ?? "").trim() : "");
+
+    const applyExpanded = (nextText: string, cursorStart: number, cursorEnd: number) => {
+      if (usedQuote) onClearQuote?.();
+      setCaretPos(cursorStart);
+      onChangeRef.current(nextText);
+      window.requestAnimationFrame(() => {
+        const box = textareaRef.current;
+        if (!box) return;
+        box.focus();
+        box.setSelectionRange(cursorStart, cursorEnd);
+      });
+    };
+
+    if ((preset.kind === "snippet" || hasPlaceholder || hasDynamicVar) && hasClipboardSnippetVar(preset.text)) {
+      const seq = ++snippetExpandSeqRef.current;
+      void resolveSnippetTemplate(preset.text, inputToFill).then((expanded) => {
+        if (snippetExpandSeqRef.current !== seq) return;
+        applyExpanded(expanded.text, expanded.cursorStart, expanded.cursorEnd);
+      });
+      return;
+    }
 
     let nextText: string;
     let cursorStart: number;
     let cursorEnd: number;
 
-    if (preset.kind === "snippet" || hasPlaceholder) {
+    if (preset.kind === "snippet" || hasPlaceholder || hasDynamicVar) {
       const expanded = expandSnippetTemplate(preset.text, inputToFill);
       nextText = expanded.text;
       cursorStart = expanded.cursorStart;
       cursorEnd = expanded.cursorEnd;
-      if (usedQuote) onClearQuote?.();
     } else if (draftRemainder) {
       nextText = `${preset.text}${preset.text.endsWith("：") || preset.text.endsWith(" ") ? "" : " "}${draftRemainder}`;
       cursorStart = nextText.length;
@@ -318,15 +346,7 @@ export function Composer({
       cursorEnd = nextText.length;
     }
 
-    setCaretPos(cursorStart);
-    onChange(nextText);
-    const applyFocusAndSelection = () => {
-      const box = textareaRef.current;
-      if (!box) return;
-      box.focus();
-      box.setSelectionRange(cursorStart, cursorEnd);
-    };
-    window.requestAnimationFrame(applyFocusAndSelection);
+    applyExpanded(nextText, cursorStart, cursorEnd);
   };
 
   useEffect(() => {
@@ -377,7 +397,8 @@ export function Composer({
     onError: (key) => setNotice(VOICE_ERRORS[key] ?? VOICE_ERRORS.failed),
     onTranscript: (text) => {
       dictated.current = true;
-      onChange(value ? `${value} ${text}` : text);
+      const latest = valueRef.current;
+      onChangeRef.current(latest ? `${latest} ${text}` : text);
     },
     onTranscribeAudio: transcribeAudio,
   });
@@ -388,7 +409,23 @@ export function Composer({
     if (!canSend) return;
     tapHaptic(8);
     androidShell()?.haptic?.("light");
-    onSend(value.trim(), images, dictated.current);
+    const sentImages = images;
+    const result = onSend(value.trim(), sentImages, dictated.current);
+    if (result === false) return;
+    if (result && typeof (result as Promise<boolean | void>).then === "function") {
+      void Promise.resolve(result)
+        .then((ok) => {
+          if (ok === false) return;
+          setImages((current) => current.filter((item) => !sentImages.includes(item)));
+          setNotice(null);
+          setHistoryIndex(null);
+          stashedDraftRef.current = "";
+        })
+        .catch(() => {
+          // Keep selected attachments intact when asynchronous delivery fails.
+        });
+      return;
+    }
     setImages([]);
     setNotice(null);
     setHistoryIndex(null);
@@ -598,6 +635,27 @@ export function Composer({
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) setDragging(false);
   };
+  useEffect(() => {
+    if (!connected) {
+      dragDepthRef.current = 0;
+      setDragging(false);
+    }
+  }, [connected]);
+
+  useEffect(() => {
+    if (!dragging) return;
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setDragging(false);
+    };
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("blur", resetDrag);
+    };
+  }, [dragging]);
+
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     dragDepthRef.current = 0;
     setDragging(false);
@@ -605,7 +663,8 @@ export function Composer({
     const files = event.dataTransfer?.files;
     if (files && files.length > 0) {
       event.preventDefault();
-      event.stopPropagation();
+      // Do not stopPropagation so enclosing CompanionScreen can clear its full-screen drag overlay
+      // while seeing `event.defaultPrevented === true` to avoid duplicate attachment handling.
       void addFiles(files);
     }
   };

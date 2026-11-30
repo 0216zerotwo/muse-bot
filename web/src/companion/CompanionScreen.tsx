@@ -71,6 +71,9 @@ const HelpersScreen = lazyScreen(() => import("./muse/Helpers").then((m) => ({ d
 const TeachSheet = lazyScreen(() => import("./muse/TeachSheet").then((m) => ({ default: m.TeachSheet })));
 const CreationsView = lazyScreen(() => import("./Creations").then((m) => ({ default: m.CreationsView })));
 const ArtifactPane = lazyScreen(() => import("./muse/ArtifactPane").then((m) => ({ default: m.ArtifactPane })));
+const ChatInstructionsSheet = lazyScreen(() =>
+  import("./ChatInstructionsSheet").then((m) => ({ default: m.ChatInstructionsSheet })),
+);
 
 function ArtifactPaneSlot() {
   const ctx = useArtifact();
@@ -393,8 +396,18 @@ export function LiveScreen({
   onReload: () => void;
 }) {
   const { client, token } = useClient();
-  const { messages, isStreaming, goalState, send, stop, transcribeAudio, streamError, dismissStreamError } =
-    useNanobotStream(ready ? chatId : null, initial, pending, onTurnEnd, undefined, historyVersion);
+  const {
+    messages,
+    isStreaming,
+    goalState,
+    send,
+    stop,
+    transcribeAudio,
+    streamError,
+    dismissStreamError,
+    beginTurnRegenerate,
+    forgetLiveTurn,
+  } = useNanobotStream(ready ? chatId : null, initial, pending, onTurnEnd, undefined, historyVersion);
   const speech = useSpeechPlayer({
     token,
     ttsEnabled: Boolean(companion.capabilities?.tts),
@@ -403,6 +416,22 @@ export function LiveScreen({
   const [droppedFiles, setDroppedFiles] = useState<{ files: File[]; seq: number } | null>(null);
   const [screenDragging, setScreenDragging] = useState(false);
   const screenDragDepthRef = useRef(0);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const regeneratingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [localInstructions, setLocalInstructions] = useState<{
+    chatId: string;
+    system_instructions: string | null;
+    pinned_knowledge_ids: string[];
+  } | null>(null);
+  useEffect(() => {
+    setActionError(null);
+    setInstructionsOpen(false);
+  }, [chatId]);
+  useEffect(() => {
+    setLocalInstructions(null);
+  }, [chatId, session?.systemInstructions, session?.pinnedKnowledgeIds]);
 
   /* Stopping a goal: halt the current run, then ask the companion to cancel the goal. */
   const cancelGoalAfterStop = useRef(false);
@@ -744,16 +773,28 @@ export function LiveScreen({
   );
   const petPx = usePetScale();
   const submit = useCallback(
-    (text: string, images: SendAttachment[] = [], spoken = false) => {
+    (text: string, images: SendAttachment[] = [], spoken = false): boolean | Promise<boolean> => {
       jumpGuardUntilRef.current = 0;
       setPinned(true);
-      if (send(text, images.length ? images : undefined, quote ? { quotedContext: quote } : undefined)) {
-        // Asked by voice in the Android app: the answer is read out when it is done (as on iPhone).
-        readNext.current = spoken && (Boolean(companion.capabilities?.tts) || !!androidShell()?.speak) && readsAfterVoice();
-        clearDraft(chatId);
-        onDraft("");
-        setQuote(null);
+      const submitted = send(text, images.length ? images : undefined, quote ? { quotedContext: quote } : undefined);
+      if (!submitted) return false;
+      // Asked by voice in the Android app: the answer is read out when it is done (as on iPhone).
+      readNext.current = spoken && (Boolean(companion.capabilities?.tts) || !!androidShell()?.speak) && readsAfterVoice();
+      if (submitted.delivery && typeof submitted.delivery.then === "function") {
+        return submitted.delivery.then(
+          () => {
+            clearDraft(chatId);
+            onDraft("");
+            setQuote(null);
+            return true;
+          },
+          () => false,
+        );
       }
+      clearDraft(chatId);
+      onDraft("");
+      setQuote(null);
+      return true;
     },
     [chatId, companion.capabilities?.tts, onDraft, send, quote, setPinned, setQuote],
   );
@@ -782,6 +823,26 @@ export function LiveScreen({
       controller.abort();
     };
   }, [ready, token, chatId, bookmarksVersion]);
+
+  const handleRegenerate = useCallback(
+    (message: UIMessage, modelPreset?: string | null) => {
+      if (!message.turnId || regeneratingRef.current) return;
+      regeneratingRef.current = true;
+      setActionError(null);
+      invalidateFollowupsCacheFor(chatId, message.turnId);
+      const rollback = beginTurnRegenerate?.(message.turnId);
+      const options = modelPreset !== undefined ? { model_preset: modelPreset, persist: false } : undefined;
+      void regenerateReply(client, chatId, message.turnId, options)
+        .catch((err: unknown) => {
+          rollback?.();
+          setActionError(`重新生成失败：${err instanceof Error ? err.message : String(err)}`);
+        })
+        .finally(() => {
+          regeneratingRef.current = false;
+        });
+    },
+    [beginTurnRegenerate, chatId, client],
+  );
 
   const onMessageAction = useCallback(
     (action: MessageAction, message: UIMessage, role: "user" | "reply") => {
@@ -834,16 +895,26 @@ export function LiveScreen({
       } else if (action === "speak") {
         void speech.toggle(message.content, message.id);
       } else if (action === "regenerate") {
-        if (message.turnId) {
-          invalidateFollowupsCacheFor(chatId, message.turnId);
-          void regenerateReply(client, chatId, message.turnId).then(onReload).catch(() => undefined);
-        }
+        handleRegenerate(message);
       } else if (action === "delete" && message.turnId) {
+        if (deletingRef.current) return;
+        deletingRef.current = true;
+        setActionError(null);
         invalidateFollowupsCacheFor(chatId, message.turnId);
-        void deleteMessage(client, chatId, message.turnId, role).then(onReload).catch(() => undefined);
+        void deleteMessage(client, chatId, message.turnId, role)
+          .then(() => {
+            forgetLiveTurn?.(message.turnId);
+            onReload();
+          })
+          .catch((err: unknown) => {
+            setActionError(`删除消息失败：${err instanceof Error ? err.message : String(err)}`);
+          })
+          .finally(() => {
+            deletingRef.current = false;
+          });
       }
     },
-    [bookmarkedKeys, chatId, client, companion.name, onBookmarksChanged, onReload, setQuote, sideName, speech],
+    [bookmarkedKeys, chatId, client, companion.name, forgetLiveTurn, handleRegenerate, onBookmarksChanged, onReload, setQuote, sideName, speech],
   );
   const handleEditMessage = useCallback(
     async (message: UIMessage, nextContent: string) => {
@@ -997,6 +1068,29 @@ export function LiveScreen({
     onTab("chat");
     submit(text);
   };
+  useEffect(() => {
+    if (tab !== "chat" || !connected || !ready) {
+      screenDragDepthRef.current = 0;
+      setScreenDragging(false);
+    }
+  }, [tab, connected, ready]);
+
+  useEffect(() => {
+    if (!screenDragging) return;
+    const resetScreenDrag = () => {
+      screenDragDepthRef.current = 0;
+      setScreenDragging(false);
+    };
+    window.addEventListener("dragend", resetScreenDrag);
+    window.addEventListener("drop", resetScreenDrag);
+    window.addEventListener("blur", resetScreenDrag);
+    return () => {
+      window.removeEventListener("dragend", resetScreenDrag);
+      window.removeEventListener("drop", resetScreenDrag);
+      window.removeEventListener("blur", resetScreenDrag);
+    };
+  }, [screenDragging]);
+
   const hasDraggedFiles = (event: DragEvent) =>
     Boolean(event.dataTransfer?.types?.includes("Files") || (event.dataTransfer?.files?.length ?? 0) > 0);
   const onScreenDragEnter = (event: DragEvent<HTMLDivElement>) => {
@@ -1062,10 +1156,27 @@ export function LiveScreen({
     updatedAt: null,
     preview: "",
   };
+  const activeLocalInstructions = localInstructions?.chatId === chatId ? localInstructions : null;
+  const effectiveInstructions =
+    activeLocalInstructions !== null
+      ? activeLocalInstructions.system_instructions
+      : effectiveSession.systemInstructions !== undefined
+        ? effectiveSession.systemInstructions
+        : (contextUsage?.system_instructions ?? null);
+  const effectivePinnedKnowledgeIds =
+    activeLocalInstructions !== null
+      ? activeLocalInstructions.pinned_knowledge_ids
+      : effectiveSession.pinnedKnowledgeIds !== undefined
+        ? effectiveSession.pinnedKnowledgeIds
+        : (contextUsage?.pinned_knowledge?.map((item) => item.id) ?? []);
+  const effectiveHasInstructions =
+    activeLocalInstructions !== null
+      ? Boolean(activeLocalInstructions.system_instructions?.trim())
+      : Boolean(effectiveSession.hasInstructions || effectiveInstructions?.trim());
 
   return (
-    <ViewerProvider>
     <ArtifactProvider onRefine={refineDraft}>
+    <ViewerProvider>
     <div className="flex h-full overflow-hidden">
     <div
       className="relative min-w-0 flex-1 overflow-hidden"
@@ -1083,14 +1194,15 @@ export function LiveScreen({
       >
         <div className="mx-auto min-h-full max-w-2xl">
           {!ready ? null : items.length === 0 && !typing && chatApp ? (
-            <MessengerEmpty face={chatApp.bigFace} title={chatApp.title} hint={chatApp.hint} starters={chatApp.starters} onSend={(text) => submit(text)} />
+            <MessengerEmpty face={chatApp.bigFace} title={chatApp.title} hint={chatApp.hint} starters={chatApp.starters} onSend={(text) => void submit(text)} />
           ) : items.length === 0 && !typing ? (
             <EmptyThread
               avatar={companion.avatar}
               face={sideFace}
+              hasHeaderPet={!sideFace}
               hint={side?.startsWith("群聊") ? "说一件事，大家一起做。@ 谁就交给谁，不 @ 就由我来分派。" : undefined}
               starters={!side ? HOME_STARTERS : undefined}
-              onSend={!side ? (text) => submit(text) : undefined}
+              onSend={!side ? (text) => void submit(text) : undefined}
             />
           ) : (
             <>
@@ -1099,8 +1211,10 @@ export function LiveScreen({
                 typing={typing}
                 routes={routes}
                 onDecide={decide}
-                onSend={(text) => submit(text)}
+                onSend={(text) => void submit(text)}
                 onMessageAction={onMessageAction}
+                onRegenerateWithModel={handleRegenerate}
+                regenerateModels={modelsData?.presets}
                 onEditMessage={!chatApp ? handleEditMessage : undefined}
                 onForkMessage={onForkChat}
                 onQuoteSelection={(selected) => {
@@ -1129,14 +1243,18 @@ export function LiveScreen({
                 turnId={lastCompletedReply?.turnId ?? null}
                 fingerprint={lastCompletedReply?.fingerprint ?? null}
                 enabled={ready && tab === "chat" && !typing && !isStreaming && !chatApp && Boolean(lastCompletedReply?.turnId)}
-                onSelect={(prompt) => submit(prompt)}
+                onSelect={(prompt) => void submit(prompt)}
               />
             </>
           )}
         </div>
       </div>
       {screenDragging && tab === "chat" && (
-        <div className="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-[28px] border-2 border-dashed bg-black/10 backdrop-blur-[2px]" style={{ borderColor: "var(--c-primary)" }}>
+        <div
+          data-testid="screen-drop-overlay"
+          className="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-[28px] border-2 border-dashed bg-black/10 backdrop-blur-[2px]"
+          style={{ borderColor: "var(--c-primary)" }}
+        >
           <div className="c-float rounded-full px-5 py-2.5 text-[14px] font-medium">拖放到这里以上传文件或图片</div>
         </div>
       )}
@@ -1305,6 +1423,23 @@ export function LiveScreen({
               </button>
             </div>
           )}
+          {actionError && tab === "chat" && (
+            <div
+              data-testid="chat-action-error"
+              className="c-float c-danger flex items-center gap-2 rounded-2xl py-1 pl-4 pr-1 text-[13.5px]"
+              role="alert"
+            >
+              <span className="flex-1">{actionError}</span>
+              <button
+                type="button"
+                aria-label="关闭操作错误提示"
+                onClick={() => setActionError(null)}
+                className="c-pressable grid h-10 w-10 place-items-center rounded-full"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {tab === "chat" && speech.status !== "idle" && (
             <div
               role="status"
@@ -1363,7 +1498,10 @@ export function LiveScreen({
                       onSessionChanged?.();
                       setContextTick((n) => n + 1);
                     }}
-                    onCompact={() => submit("/compact")}
+                    onCompact={() => void submit("/compact")}
+                    onOpenInstructions={() => setInstructionsOpen(true)}
+                    hasInstructions={effectiveHasInstructions}
+                    pinnedKnowledgeCount={effectivePinnedKnowledgeIds.length}
                   />
                 ) : groupMembers && groupMembers.length > 0 ? (
                   <div
@@ -1485,10 +1623,31 @@ export function LiveScreen({
           <TeachSheet steps={taught} name={companion.name} onClose={() => setTaught(null)} />
         </LazyBoundary>
       )}
+      {instructionsOpen && !chatApp && (
+        <LazyBoundary onClose={() => setInstructionsOpen(false)}>
+          <ChatInstructionsSheet
+            open={instructionsOpen}
+            chatId={chatId}
+            chatTitle={side ? effectiveSession.title || "旁聊" : companion.name}
+            initialInstructions={effectiveInstructions}
+            initialPinnedIds={effectivePinnedKnowledgeIds}
+            onClose={() => setInstructionsOpen(false)}
+            onSaved={(next) => {
+              setLocalInstructions({
+                chatId,
+                system_instructions: next.system_instructions,
+                pinned_knowledge_ids: next.pinned_knowledge_ids,
+              });
+              onSessionChanged?.();
+              setContextTick((n) => n + 1);
+            }}
+          />
+        </LazyBoundary>
+      )}
     </div>
     <ArtifactPaneSlot />
     </div>
-    </ArtifactProvider>
     </ViewerProvider>
+    </ArtifactProvider>
   );
 }

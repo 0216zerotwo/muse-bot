@@ -8,9 +8,12 @@ import {
   deleteSnippet,
   expandSnippetTemplate,
   fetchSnippets,
+  hasClipboardSnippetVar,
   normalizeSnippetCommand,
   resetDefaultSnippets,
+  resolveSnippetTemplate,
   SNIPPET_COMMAND_RE,
+  SNIPPET_VARIABLES,
   SNIPPETS_CHANGED_EVENT,
   updateSnippet,
   type PromptSnippet,
@@ -92,9 +95,8 @@ function SnippetEditorSheet({
 
   const canSave = Boolean(title.trim() && normalizedCommand && !commandIssue && body.trim() && !busy);
 
-  const insertPlaceholder = () => {
+  const insertPlaceholder = (token = "{{input}}") => {
     const el = bodyRef.current;
-    const token = "{{input}}";
     if (!el) {
       setBody((prev) => (prev ? `${prev}${prev.endsWith(" ") || prev.endsWith("\n") ? "" : " "}${token}` : token));
       return;
@@ -202,12 +204,27 @@ function SnippetEditorSheet({
             <span className="text-[13.5px] font-medium">提示词模板</span>
             <button
               type="button"
-              onClick={insertPlaceholder}
+              onClick={() => insertPlaceholder("{{input}}")}
               className="c-pressable rounded-full px-2.5 py-1 font-mono text-[12px] font-medium"
               style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
             >
               + 插入 {"{{input}}"}
             </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="动态变量快捷插入" data-testid="snippet-var-bar">
+            {SNIPPET_VARIABLES.filter((v) => v.token !== "{{input}}").map((item) => (
+              <button
+                key={item.token}
+                type="button"
+                title={item.hint}
+                onClick={() => insertPlaceholder(item.token)}
+                className="c-pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                style={{ background: "var(--c-fill)" }}
+              >
+                <span className="font-mono" style={{ color: "var(--c-primary)" }}>{item.token}</span>
+                <span className="c-muted">{item.label}</span>
+              </button>
+            ))}
           </div>
           <textarea
             ref={bodyRef}
@@ -220,7 +237,7 @@ function SnippetEditorSheet({
             className="c-card c-focus-ring w-full resize-y rounded-2xl px-3.5 py-3 text-[14.5px] leading-relaxed outline-none"
           />
           <p className="c-muted text-[12px] leading-snug">
-            在模板中写入 <code className="font-mono">{"{{input}}"}</code> 可作为输入占位符：通过 <code className="font-mono">/指令</code> 触发时会自动填入当前草稿并将光标精准定位到该处。
+            支持 <code className="font-mono">{"{{input}}"}</code> 输入定位，以及 <code className="font-mono">{"{{date}}"}</code>、<code className="font-mono">{"{{time}}"}</code>、<code className="font-mono">{"{{weekday}}"}</code>、<code className="font-mono">{"{{datetime}}"}</code>、<code className="font-mono">{"{{clipboard}}"}</code> 动态变量自动展开。
           </p>
         </div>
 
@@ -484,7 +501,13 @@ export function PromptsPanel({ onDraft }: { onDraft?: (text: string) => void }) 
                     {onDraft && (
                       <button
                         type="button"
-                        onClick={() => onDraft(expandSnippetTemplate(snippet.body).text)}
+                        onClick={() => {
+                          if (hasClipboardSnippetVar(snippet.body)) {
+                            void resolveSnippetTemplate(snippet.body).then(({ text }) => onDraft(text));
+                          } else {
+                            onDraft(expandSnippetTemplate(snippet.body).text);
+                          }
+                        }}
                         className="c-pressable inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium"
                         style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
                       >

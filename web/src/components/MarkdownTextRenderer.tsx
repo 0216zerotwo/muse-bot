@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, Download, FileCode2, Globe2, Table2 } from "lucide-react";
+import { downloadTextFile } from "@/companion/fileKinds";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { decodeString } from "micromark-util-decode-string";
 import remarkBreaks from "remark-breaks";
@@ -458,23 +459,7 @@ export function tableMatrixToCsv(headers: string[], rows: string[][]): string {
 }
 
 function triggerCsvDownload(csv: string): void {
-  if (typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
-    return;
-  }
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const href = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = "table.csv";
-  anchor.rel = "noopener";
-  anchor.style.display = "none";
-  document.body.appendChild(anchor);
-  try {
-    anchor.click();
-  } finally {
-    anchor.remove();
-    URL.revokeObjectURL(href);
-  }
+  downloadTextFile(csv, "table.csv", "text/csv;charset=utf-8");
 }
 
 function MarkdownTableCard({

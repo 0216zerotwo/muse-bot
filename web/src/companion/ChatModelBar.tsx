@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Cpu, Gauge, Loader2, Minimize2, Sparkles } from "lucide-react";
+import { BookMarked, Check, ChevronDown, Cpu, Gauge, Loader2, Minimize2, Sparkles } from "lucide-react";
 
 import type { ChatSummary } from "@/lib/types";
 import { useClient } from "@/providers/ClientProvider";
@@ -46,6 +46,9 @@ export function ChatModelBar({
   connected,
   onModelChanged,
   onCompact,
+  onOpenInstructions,
+  hasInstructions: propHasInstructions,
+  pinnedKnowledgeCount: propPinnedKnowledgeCount,
 }: {
   chatId: string;
   session: ChatSummary;
@@ -56,6 +59,12 @@ export function ChatModelBar({
   connected: boolean;
   onModelChanged?: (next: { model_preset: string | null; reasoning_effort: string | null }) => void;
   onCompact?: () => void;
+  /** Opens the lazy ChatInstructionsSheet for this session. */
+  onOpenInstructions?: () => void;
+  /** Overrides session.hasInstructions when local state has saved ahead of /api/sessions refresh. */
+  hasInstructions?: boolean;
+  /** Overrides session.pinnedKnowledgeIds.length when local state has saved ahead of refresh. */
+  pinnedKnowledgeCount?: number;
 }) {
   const { client } = useClient();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -118,8 +127,25 @@ export function ChatModelBar({
       : (models?.default ?? presets[0]?.name ?? null);
   const hasModelPicker = presets.length > 0;
   const hasContextMeter = Boolean(hasMessages && contextUsage && contextUsage.context_window > 0);
+  const hasInstructions =
+    propHasInstructions ??
+    Boolean(session.hasInstructions || session.systemInstructions?.trim() || contextUsage?.system_instructions?.trim());
+  const pinnedKnowledgeCount =
+    propPinnedKnowledgeCount ??
+    (session.pinnedKnowledgeIds?.length ?? contextUsage?.pinned_knowledge?.length ?? 0);
+  const hasInstructionsCapsule = Boolean(onOpenInstructions);
 
-  if (!hasModelPicker && !hasContextMeter) return null;
+  if (!hasModelPicker && !hasContextMeter && !hasInstructionsCapsule) return null;
+
+  const instructionsActive = hasInstructions || pinnedKnowledgeCount > 0;
+  const instructionsLabel =
+    hasInstructions && pinnedKnowledgeCount > 0
+      ? `指令 · 知识 ${pinnedKnowledgeCount}`
+      : hasInstructions
+        ? "指令"
+        : pinnedKnowledgeCount > 0
+          ? `知识 ${pinnedKnowledgeCount}`
+          : "指令";
 
   const isOverridden = Boolean(effectivePreset || effectiveEffort);
   const displayModel = effectivePreset || globalDefault || contextUsage?.model || "默认模型";
@@ -238,6 +264,27 @@ export function ChatModelBar({
             />
           </svg>
           <span>{pct}%</span>
+        </button>
+      )}
+
+      {hasInstructionsCapsule && onOpenInstructions && (
+        <button
+          type="button"
+          onClick={() => {
+            setOpenPopover(null);
+            onOpenInstructions();
+          }}
+          aria-label={`会话指令与置顶知识：${instructionsActive ? instructionsLabel : "未设置"}`}
+          data-testid="chat-instructions-capsule"
+          className="c-pressable inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors"
+          style={
+            instructionsActive
+              ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
+              : { background: "var(--c-fill)", color: "var(--c-text-muted)" }
+          }
+        >
+          <BookMarked className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{instructionsLabel}</span>
         </button>
       )}
 
@@ -393,6 +440,16 @@ export function ChatModelBar({
             >
               已有摘要检查点
             </span>
+          )}
+          {(contextUsage.system_instructions?.trim() || (contextUsage.pinned_knowledge?.length ?? 0) > 0) && (
+            <p className="c-muted mt-1.5 text-[11.5px] leading-snug">
+              {[
+                contextUsage.system_instructions?.trim() ? "已启用本会话专属指令" : null,
+                contextUsage.pinned_knowledge?.length ? `已置顶 ${contextUsage.pinned_knowledge.length} 篇知识文档` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
           )}
 
           {onCompact && (

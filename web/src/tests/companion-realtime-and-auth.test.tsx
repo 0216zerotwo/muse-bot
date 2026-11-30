@@ -10,6 +10,7 @@ import { deriveWsUrl } from "@/lib/bootstrap";
 import { LOCAL_PREFS_STORAGE_KEY } from "@/lib/local-preferences";
 import { NanobotClient } from "@/lib/nanobot-client";
 import type { UIMessage } from "@/lib/types";
+import { webuiThreadCache } from "@/lib/webui-thread-cache";
 import { ClientProvider } from "@/providers/ClientProvider";
 
 const { shellBehavior } = vi.hoisted(() => ({
@@ -292,6 +293,107 @@ describe("useNanobotStream non-destructive history reconciliation & Android noti
       sockets[0].receive({ event: "turn_end", chat_id: "c1", turn_id: "t2" });
     });
     expect(screen.getByTestId("bubbles")).toHaveTextContent("user:讲个笑话|assistant:新的前半段＋后半段");
+    client.close();
+  });
+
+  it("handles same-turn_id regeneration without replay aliasing, survives lagging HTTP snapshots, and rolls back on failure", () => {
+    const sockets: FakeSocket[] = [];
+    const client = new NanobotClient({
+      url: "ws://127.0.0.1:8766/ws",
+      socketFactory: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s as unknown as WebSocket;
+      },
+    });
+    client.connect();
+    sockets[0].open();
+
+    const userMsg: UIMessage = { id: "u1", role: "user", content: "写份报告", turnId: "t1", createdAt: 1 };
+    const oldReply: UIMessage = {
+      id: "a-old",
+      role: "assistant",
+      content: "旧回复",
+      turnId: "t1",
+      modelMeta: { model_preset: "mock-gpt", model: "mock-gpt-4o" },
+      createdAt: 2,
+    };
+
+    webuiThreadCache.set("websocket:c1", {
+      schemaVersion: 1,
+      projection: "events",
+      events: [],
+    });
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <ClientProvider client={client} token="tok">{children}</ClientProvider>
+    );
+
+    const { result, rerender } = renderHook(
+      ({ initial, version }: { initial: UIMessage[]; version: number }) =>
+        useNanobotStream("c1", initial, false, undefined, undefined, version),
+      { initialProps: { initial: [userMsg, oldReply], version: 1 }, wrapper },
+    );
+
+    // First close turn t1 normally so closedTurnIds contains "t1".
+    act(() => {
+      sockets[0].receive({ event: "turn_end", chat_id: "c1", turn_id: "t1" });
+    });
+
+    // 1) Failure path: beginTurnRegenerate removes old reply & clears cache, rollback restores losslessly.
+    let rollbackFailed!: () => void;
+    act(() => {
+      rollbackFailed = result.current.beginTurnRegenerate("t1");
+    });
+    expect(webuiThreadCache.get("websocket:c1")).toBeUndefined();
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.isStreaming).toBe(true);
+
+    act(() => {
+      rollbackFailed();
+    });
+    expect(result.current.messages).toHaveLength(2);
+    expect(result.current.messages[1].content).toBe("旧回复");
+    expect(result.current.isStreaming).toBe(false);
+
+    // 2) Success path with reused turn_id="t1" + fast WS completion BEFORE lagging 1-message HTTP snapshot arrives!
+    act(() => {
+      result.current.beginTurnRegenerate("t1");
+    });
+    expect(result.current.messages).toHaveLength(1);
+
+    act(() => {
+      sockets[0].receive({ event: "delta", chat_id: "c1", turn_id: "t1", turn_phase: "answer", text: "由 mock-pro 重生成的新回复" });
+      sockets[0].receive({
+        event: "stream_end",
+        chat_id: "c1",
+        turn_id: "t1",
+        turn_phase: "answer",
+        model_meta: { model_preset: "mock-pro", model: "mock-gpt-4o-pro", provider: "openai", fallback: false },
+      });
+      sockets[0].receive({ event: "turn_end", chat_id: "c1", turn_id: "t1" });
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.messages).toHaveLength(2);
+    // Reused turn_id stays exact "t1" (no ":replay:" alias) and carries new model_meta
+    expect(result.current.messages[1].turnId).toBe("t1");
+    expect(result.current.messages[1].content).toBe("由 mock-pro 重生成的新回复");
+    expect(result.current.messages[1].modelMeta?.model_preset).toBe("mock-pro");
+
+    // Stale HTTP history snapshot sampled mid-rollback (only [userMsg]) must NOT wipe out completed WS reply!
+    rerender({ initial: [userMsg], version: 2 });
+    expect(result.current.messages).toHaveLength(2);
+    expect(result.current.messages[1].content).toBe("由 mock-pro 重生成的新回复");
+    expect(result.current.messages[1].modelMeta?.model_preset).toBe("mock-pro");
+    expect(result.current.isStreaming).toBe(false);
+
+    // Explicit delete calls forgetLiveTurn("t1") before reloading [userMsg], so deletion takes effect cleanly.
+    act(() => {
+      result.current.forgetLiveTurn("t1");
+    });
+    rerender({ initial: [userMsg], version: 3 });
+    expect(result.current.messages).toHaveLength(1);
     client.close();
   });
 
