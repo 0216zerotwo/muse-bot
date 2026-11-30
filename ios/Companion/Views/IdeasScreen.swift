@@ -52,7 +52,7 @@ struct IdeasScreen: View {
 
             FlowHStack(spacing: 8, lineSpacing: 8) {
                 Button {
-                    Task { await runInMainChat(prompt) }
+                    runInMainChat(prompt)
                 } label: {
                     Text("去做")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -65,7 +65,7 @@ struct IdeasScreen: View {
                 .disabled(resource.busy || !store.connected)
 
                 Button {
-                    Task { await fillComposerDraft(prompt) }
+                    fillComposerDraft(prompt)
                 } label: {
                     Label("填入微调", systemImage: "square.and.pencil")
                         .font(.system(size: 13.5, weight: .medium))
@@ -123,17 +123,18 @@ struct IdeasScreen: View {
         .padding(.vertical, 16)
     }
 
-    private func runInMainChat(_ prompt: String) async {
-        await store.changeChat(store.mainChatID)
+    private func runInMainChat(_ prompt: String) {
+        if !store.mainChatID.isEmpty {
+            store.switchChatImmediately(store.mainChatID)
+        }
         if store.send(text: prompt) {
             Haptics.send()
             onChat()
         }
     }
 
-    private func fillComposerDraft(_ prompt: String) async {
-        await store.changeChat(store.mainChatID)
-        store.composeDraft(prompt)
+    private func fillComposerDraft(_ prompt: String) {
+        store.openMainChatDraft(prompt)
         Haptics.selection()
         onChat()
     }

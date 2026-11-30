@@ -135,21 +135,89 @@ enum ComposerAutocomplete {
         return String(rest)
     }
 
-    /// Expands `{{input}}` placeholder inside a prompt snippet template.
-    static func expandTemplate(_ template: String, input: String = "") -> String {
+    static let templateVariables: [(token: String, label: String)] = [
+        ("{{input}}", "输入内容"),
+        ("{{date}}", "今天日期"),
+        ("{{time}}", "当前时间"),
+        ("{{weekday}}", "星期几"),
+        ("{{datetime}}", "日期时间"),
+        ("{{clipboard}}", "剪贴板"),
+    ]
+
+    static func containsClipboardVariable(_ template: String) -> Bool {
+        template.range(of: "{{clipboard}}", options: .caseInsensitive) != nil
+    }
+
+    /// Expands `{{input}}` and dynamic variables (`{{date}}`, `{{time}}`, `{{weekday}}`,
+    /// `{{datetime}}`, `{{clipboard}}`) in a single pass so substituted text is never re-expanded.
+    static func expandTemplate(
+        _ template: String,
+        input: String = "",
+        now: Date = Date(),
+        timeZone: TimeZone = .current,
+        clipboard: String = ""
+    ) -> String {
         let trimmedInput = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if template.contains("{{input}}") {
-            return template.replacingOccurrences(of: "{{input}}", with: trimmedInput)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .weekday], from: now)
+        let dateText = String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+        let timeText = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+        let dateTimeText = "\(dateText) \(timeText)"
+        let weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
+        let weekdayText = weekdays[max(0, min(6, (comps.weekday ?? 1) - 1))]
+
+        let values: [String: String] = [
+            "input": trimmedInput,
+            "date": dateText,
+            "time": timeText,
+            "weekday": weekdayText,
+            "datetime": dateTimeText,
+            "clipboard": clipboard,
+        ]
+
+        var hasInputPlaceholder = false
+        var expanded = template
+        if let regex = try? NSRegularExpression(
+            pattern: #"\{\{(input|date|time|weekday|datetime|clipboard)\}\}"#,
+            options: [.caseInsensitive]
+        ) {
+            let source = template as NSString
+            let matches = regex.matches(in: template, range: NSRange(location: 0, length: source.length))
+            if !matches.isEmpty {
+                var result = ""
+                var cursor = 0
+                for match in matches {
+                    if match.range.location > cursor {
+                        result += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                    }
+                    let tokenKey = source.substring(with: match.range(at: 1)).lowercased()
+                    if tokenKey == "input" { hasInputPlaceholder = true }
+                    result += values[tokenKey] ?? source.substring(with: match.range)
+                    cursor = match.range.location + match.range.length
+                }
+                if cursor < source.length {
+                    result += source.substring(from: cursor)
+                }
+                expanded = result
+            }
         }
-        guard !trimmedInput.isEmpty else { return template }
-        let separator = template.hasSuffix("\n") || template.hasSuffix(" ") ? "" : "\n"
-        return template + separator + trimmedInput
+
+        guard !hasInputPlaceholder, !trimmedInput.isEmpty else { return expanded }
+        let separator = expanded.hasSuffix("\n") || expanded.hasSuffix(" ") ? "" : "\n"
+        return expanded + separator + trimmedInput
     }
 
     /// Resolves the composer text inserted when tapping a slash suggestion item.
-    static func applySlashItem(_ item: SlashItem, currentInput: String = "") -> String {
+    static func applySlashItem(
+        _ item: SlashItem,
+        currentInput: String = "",
+        now: Date = Date(),
+        timeZone: TimeZone = .current,
+        clipboard: String = ""
+    ) -> String {
         guard item.kind == .prompt else { return item.text }
-        return expandTemplate(item.text, input: currentInput)
+        return expandTemplate(item.text, input: currentInput, now: now, timeZone: timeZone, clipboard: clipboard)
     }
 
     static func matchingSlashItems(

@@ -374,12 +374,10 @@ struct FeedScreen: View {
     }
 
     private func discuss(_ post: TabRecord) {
-        Task {
-            await store.changeChat(store.mainChatID)
-            store.composeDraft(post["prompt"].nonemptyString ?? "关于「\(post.title)」，")
-            onChat()
-            await react(post, action: "discussed")
-        }
+        store.openMainChatDraft(post["prompt"].nonemptyString ?? "关于「\(post.title)」，")
+        Haptics.selection()
+        onChat()
+        Task { await react(post, action: "discussed") }
     }
 
     // Each post's topic, drawn as the web draws it.

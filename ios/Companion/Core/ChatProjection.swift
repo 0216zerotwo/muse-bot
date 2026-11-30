@@ -36,6 +36,7 @@ struct StreamProjection: Sendable {
         }
         let source = event["source"] == .null ? nil : event["source"]
         let incomingSources = CitationSource.parseList(event["sources"])
+        let incomingModelMeta = MessageModelMeta(json: event["model_meta"] == .null ? event["modelMeta"] : event["model_meta"])
 
         switch name {
         case "user_message":
@@ -65,6 +66,7 @@ struct StreamProjection: Sendable {
             if let merged = Self.mergeSources(messages[index].sources, with: incomingSources) {
                 messages[index].sources = merged
             }
+            if let incomingModelMeta { messages[index].modelMeta = incomingModelMeta }
             activeAssistantID = messages[index].id
             closedAssistantIDs.remove(messages[index].id)
             mergeReasoning = false
@@ -85,6 +87,7 @@ struct StreamProjection: Sendable {
                 if let merged = Self.mergeSources(messages[target].sources, with: incomingSources) {
                     messages[target].sources = merged
                 }
+                if let incomingModelMeta { messages[target].modelMeta = incomingModelMeta }
                 activeAssistantID = messages[target].id
             }
             let mergeNext = event["resuming"].boolValue && event["merge_next"].boolValue
@@ -118,23 +121,30 @@ struct StreamProjection: Sendable {
             Self.stamp(&row, event: event, turn: turn, phase: "answer")
             row.source = source
             row.media = media
+            if let inlineReasoning = event["reasoning"].nonemptyString {
+                row.reasoning = inlineReasoning
+            }
             var carriedSources: [CitationSource]? = nil
+            var carriedModelMeta: MessageModelMeta? = nil
             if !independent {
                 let active = activeAssistantID
                 if let active, let draft = messages.first(where: { $0.id == active }) {
                     carriedSources = draft.sources
+                    carriedModelMeta = draft.modelMeta
                 }
                 closeAnswer()
                 if let active { messages.removeAll(where: { $0.id == active }) }
             }
             row.sources = Self.mergeSources(carriedSources, with: incomingSources)
+            row.modelMeta = incomingModelMeta ?? carriedModelMeta
             // A reasoning-only placeholder adopts its final answer instead of duplicating a row.
             if let index = messages.indices.last, messages[index].role == "assistant",
                messages[index].kind != "trace", messages[index].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                messages[index].reasoning != nil, !messages[index].reasoningStreaming, matches(messages[index], turn: turn) {
                 row.id = messages[index].id
-                row.reasoning = messages[index].reasoning
+                row.reasoning = messages[index].reasoning ?? row.reasoning
                 row.sources = Self.mergeSources(messages[index].sources, with: row.sources)
+                row.modelMeta = row.modelMeta ?? messages[index].modelMeta
                 messages[index] = row
             } else { messages.append(row) }
             if !independent && !media.isEmpty { suppressUntilTurnEnd = true }
@@ -152,11 +162,16 @@ struct StreamProjection: Sendable {
 
         case "turn_end":
             suppressUntilTurnEnd = false
-            if let incomingSources,
+            if (incomingSources != nil || incomingModelMeta != nil),
                let targetIdx = messages.indices.last(where: {
                    messages[$0].role == "assistant" && messages[$0].kind != "trace" && matches(messages[$0], turn: turn)
                }) {
-                messages[targetIdx].sources = Self.mergeSources(messages[targetIdx].sources, with: incomingSources)
+                if let incomingSources {
+                    messages[targetIdx].sources = Self.mergeSources(messages[targetIdx].sources, with: incomingSources)
+                }
+                if let incomingModelMeta {
+                    messages[targetIdx].modelMeta = incomingModelMeta
+                }
             }
             for index in messages.indices {
                 messages[index].isStreaming = false

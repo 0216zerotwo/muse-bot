@@ -375,14 +375,24 @@ struct ChatView: View {
                         }
                     }
                     if latest {
-                        let again: (() -> Void)? = canRegenerate(message) ? { Task { await store.regenerate(message, chatID: targetChat) } } : nil
+                        let again: ((String?) -> Void)? = canRegenerate(message) ? { preset in
+                            followupSuggestions = []
+                            Task { await store.regenerate(message, chatID: targetChat, modelPreset: preset, persist: false) }
+                        } : nil
                         let toggleBookmark: (() -> Void)? = (store.connected && !(message.turnId ?? "").isEmpty)
                             ? {
                                 Haptics.selection()
                                 Task { _ = await store.toggleBookmark(chatID: targetChat, message: message, speaker: speakerName) }
                             }
                             : nil
-                        ReplyActions(store: store, message: message, bookmarked: bookmarked, toggleBookmark: toggleBookmark, regenerate: again)
+                        ReplyActions(
+                            store: store,
+                            message: message,
+                            bookmarked: bookmarked,
+                            modelPresets: store.availableModelPresets,
+                            toggleBookmark: toggleBookmark,
+                            regenerate: again
+                        )
                     }
                 }.padding(.top, -6)
             }
@@ -413,6 +423,7 @@ struct ChatView: View {
             .onChange(of: chatMessages.last?.id) { _, _ in followIfNeeded(proxy) }
             // A reply growing stays pinned to the bottom, without an animation for every chunk.
             .onChange(of: chatMessages.last?.content) { _, _ in followIfNeeded(proxy, animated: false) }
+            .onChange(of: chatMessages.last?.reasoning) { _, _ in followIfNeeded(proxy, animated: false) }
             .onChange(of: chatApprovals) { _, _ in followIfNeeded(proxy) }
             .onChange(of: chatGoal) { _, _ in followIfNeeded(proxy) }
             .onChange(of: chatLoadingHistory) { _, loading in
@@ -552,6 +563,7 @@ struct ChatView: View {
             }
         case .citation(let context):
             CitationSourcesSheet(context: context)
+                .environmentObject(store)
         }
     }
 
@@ -758,7 +770,10 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(slashes) { item in
                         Button {
-                            text = ComposerAutocomplete.applySlashItem(item)
+                            let clipboardText = ComposerAutocomplete.containsClipboardVariable(item.text)
+                                ? (UIPasteboard.general.string ?? "")
+                                : ""
+                            text = ComposerAutocomplete.applySlashItem(item, clipboard: clipboardText)
                             Haptics.selection()
                             Task { @MainActor in focused = true }
                         } label: {
@@ -1406,11 +1421,18 @@ private struct MessageRow: View, Equatable {
                         ForEach(media) { attachment in
                             AttachmentView(item: attachment, baseURL: store.baseURL) { onMedia(attachment) }
                         }
-                        if bookmarked {
-                            Label("已收藏", systemImage: "bookmark.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(CompanionPalette.primary)
-                                .padding(.horizontal, 4)
+                        if (!isUser && message.modelMeta != nil) || bookmarked {
+                            HStack(spacing: 8) {
+                                if !isUser, let meta = message.modelMeta, !meta.isEmpty {
+                                    ModelProvenancePill(meta: meta)
+                                }
+                                if bookmarked {
+                                    Label("已收藏", systemImage: "bookmark.fill")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(CompanionPalette.primary)
+                                        .padding(.horizontal, 4)
+                                }
+                            }
                         }
                         if ["queued", "pending", "sending"].contains(message.deliveryStatus ?? "") {
                             Label("等待发送", systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
@@ -1496,6 +1518,10 @@ private struct MessageRow: View, Equatable {
 
     private var replyContent: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let reasoning = message.reasoning,
+               !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ReasoningDisclosureView(reasoning: reasoning, streaming: message.reasoningStreaming)
+            }
             let blocks = ReplyContent.blocks(message.content, streaming: message.isStreaming)
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 switch block {
@@ -1619,14 +1645,15 @@ private struct TaskChip: View {
     }
 }
 
-/// Under the newest reply: copy it, read it out, ask again (as ChatGPT and Claude show them).
+/// Under the newest reply: copy it, read it out, ask again (or switch model preset on long press).
 @MainActor
 private struct ReplyActions: View {
     let store: CompanionStore
     let message: ChatMessage
     var bookmarked: Bool = false
+    var modelPresets: [String] = []
     var toggleBookmark: (() -> Void)? = nil
-    var regenerate: (() -> Void)?
+    var regenerate: ((String?) -> Void)?
     @ObservedObject private var reader = ReadAloud.shared
     @State private var copied = false
 
@@ -1665,10 +1692,61 @@ private struct ReplyActions: View {
                 }
             }
             if let regenerate {
-                action("arrow.clockwise", "重新生成") { Haptics.selection(); regenerate() }
+                regenerateControl(regenerate)
             }
         }
         .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func regenerateControl(_ perform: @escaping (String?) -> Void) -> some View {
+        if modelPresets.isEmpty {
+            action("arrow.clockwise", "重新生成") {
+                Haptics.selection()
+                perform(nil)
+            }
+        } else {
+            Menu {
+                Button {
+                    Haptics.selection()
+                    perform(nil)
+                } label: {
+                    Label("用当前模型重试", systemImage: "arrow.clockwise")
+                }
+                Divider()
+                Section("换个模型重新生成") {
+                    ForEach(modelPresets, id: \.self) { preset in
+                        let isCurrent = message.modelMeta?.modelPreset == preset
+                        Button {
+                            Haptics.selection()
+                            perform(preset)
+                        } label: {
+                            if isCurrent {
+                                Label(preset, systemImage: "checkmark")
+                            } else {
+                                Text(preset)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 38, minHeight: 30)
+                .contentShape(Rectangle())
+            } primaryAction: {
+                Haptics.selection()
+                perform(nil)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("重新生成")
+            .accessibilityHint("轻点立即重试，长按可换个模型重新生成")
+        }
     }
 
     private func action(_ icon: String, _ label: String, perform: @escaping () -> Void) -> some View {
@@ -1866,62 +1944,17 @@ private struct CitationSheetContext: Identifiable {
 @MainActor
 private struct CitationSourcesSheet: View {
     let context: CitationSheetContext
+    @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @State private var readingDocument: KnowledgeDocument?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(context.sources) { source in
-                        let focused = context.focusedID == source.id
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .top, spacing: 8) {
-                                Text("\(source.id)")
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundStyle(CompanionPalette.primaryText)
-                                    .frame(width: 22, height: 22)
-                                    .background(CompanionPalette.primary, in: Circle())
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.title.isEmpty ? source.displayDomain : source.title)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    HStack(spacing: 6) {
-                                        Label(source.isKnowledge ? "个人知识库" : source.displayDomain,
-                                              systemImage: source.isKnowledge ? "books.vertical.fill" : "globe")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if let url = source.webURL {
-                                    Button {
-                                        openURL(url)
-                                    } label: {
-                                        Image(systemName: "arrow.up.right.square")
-                                            .font(.system(size: 16))
-                                            .frame(width: 34, height: 34)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(CompanionPalette.primary)
-                                    .accessibilityLabel("打开网页 \(source.title)")
-                                }
-                            }
-                            if !source.snippet.isEmpty {
-                                Text(source.snippet)
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16)
-                                .strokeBorder(focused ? CompanionPalette.primary : CompanionPalette.border, lineWidth: focused ? 1.5 : 1)
-                        )
+                        citationCard(source)
                     }
                 }
                 .padding(16)
@@ -1937,6 +1970,107 @@ private struct CitationSourcesSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .tint(CompanionPalette.primary)
+        .background {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .sheet(item: $readingDocument) { doc in
+                    KnowledgeDocumentReaderSheet(document: doc) { prompt, quote in
+                        store.composeDraft(prompt, quote: quote)
+                        dismiss()
+                    }
+                    .environmentObject(store)
+                }
+        }
+    }
+
+    private func citationCard(_ source: CitationSource) -> some View {
+        let focused = context.focusedID == source.id
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(source.id)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(CompanionPalette.primaryText)
+                    .frame(width: 22, height: 22)
+                    .background(CompanionPalette.primary, in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(source.title.isEmpty ? source.displayDomain : source.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Label(source.isKnowledge ? "个人知识库" : source.displayDomain,
+                              systemImage: source.isKnowledge ? "books.vertical.fill" : "globe")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                if let url = source.webURL {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 16))
+                            .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(CompanionPalette.primary)
+                    .accessibilityLabel("打开网页 \(source.title)")
+                }
+            }
+            if !source.snippet.isEmpty {
+                Text(source.snippet)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let docID = source.knowledgeDocID {
+                HStack(spacing: 10) {
+                    Button {
+                        Haptics.selection()
+                        let title = source.title.isEmpty ? "知识库文档" : source.title
+                        readingDocument = KnowledgeDocument(id: docID, title: title, filename: title)
+                    } label: {
+                        Label("阅读知识库原文", systemImage: "books.vertical.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CompanionPalette.primaryText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(CompanionPalette.primary, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.connected)
+                    .accessibilityLabel("阅读知识库原文 \(source.title)")
+
+                    if !source.snippet.isEmpty {
+                        Button {
+                            let title = source.title.isEmpty ? "知识库文档" : source.title
+                            let quote = LibraryScreen.formatKnowledgeQuote(title: title, heading: "", content: source.snippet)
+                            store.composeDraft("请结合知识库《\(title)》的这段内容展开说明：", quote: quote)
+                            Haptics.selection()
+                            dismiss()
+                        } label: {
+                            Label("引用追问", systemImage: "quote.bubble")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CompanionPalette.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(CompanionPalette.primary.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(focused ? CompanionPalette.primary : CompanionPalette.border, lineWidth: focused ? 1.5 : 1)
+        )
     }
 }
 

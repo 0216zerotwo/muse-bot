@@ -3,6 +3,36 @@ import Foundation
 
 @MainActor
 extension CompanionStore {
+    /// Immediately switches `currentChatID` and publishes cached messages without waiting on
+    /// network round-trips; attaches and refreshes history/approvals asynchronously in the background.
+    func switchChatImmediately(_ id: String, forceHistory: Bool = false) {
+        guard !id.isEmpty else { return }
+        let target = id
+        currentChatID = target
+        approvals = approvalsByChat[target] ?? []
+        knownChats.insert(target)
+        publishCurrent()
+        guard connected else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.write(.object(["type": .string("attach"), "chat_id": .string(target)]))
+            if forceHistory || self.needsHistoryRefresh.contains(target) || self.projections[target] == nil || !self.runningChats.contains(target) {
+                await self.hydrate(target)
+            }
+            if self.currentChatID == target {
+                await self.refreshApprovals(for: target)
+            }
+        }
+    }
+
+    /// Switches to the main chat synchronously, fills the composer draft, and refreshes history asynchronously.
+    func openMainChatDraft(_ text: String, quote: String? = nil) {
+        if !mainChatID.isEmpty {
+            switchChatImmediately(mainChatID)
+        }
+        composeDraft(text, quote: quote)
+    }
+
     func changeChat(_ id: String, forceHistory: Bool = false) async {
         guard !id.isEmpty else { return }
         currentChatID = id

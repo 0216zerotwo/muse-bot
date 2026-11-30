@@ -869,8 +869,13 @@ struct PromptSnippetItem: Identifiable, Codable, Equatable, Sendable {
         commandValidationError(raw, reserved: reserved) == nil
     }
 
-    nonisolated func expandedBody(input: String = "") -> String {
-        ComposerAutocomplete.expandTemplate(body, input: input)
+    nonisolated func expandedBody(
+        input: String = "",
+        now: Date = Date(),
+        timeZone: TimeZone = .current,
+        clipboard: String = ""
+    ) -> String {
+        ComposerAutocomplete.expandTemplate(body, input: input, now: now, timeZone: timeZone, clipboard: clipboard)
     }
 
     init(
