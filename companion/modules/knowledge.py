@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import logging
 import mimetypes
+import os
 import random
 import re
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -266,6 +269,16 @@ def _tx_on(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         conn.execute("COMMIT")
 
 
+def _secure_db_files(db_path: Path) -> None:
+    if os.name == "nt":
+        return
+    for cand in (db_path, db_path.with_name(f"{db_path.name}-wal"), db_path.with_name(f"{db_path.name}-shm")):
+        with contextlib.suppress(OSError):
+            st = os.lstat(cand)
+            if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode):
+                os.chmod(cand, 0o600)
+
+
 @contextmanager
 def _open_db(home: Path | str | None = None) -> Iterator[tuple[sqlite3.Connection, str]]:
     db_path = knowledge_db_path(home)
@@ -292,6 +305,7 @@ def _open_db(home: Path | str | None = None) -> Iterator[tuple[sqlite3.Connectio
                     time.sleep(random.uniform(0.01, 0.05))
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
+            _secure_db_files(db_path)
             with _tx_on(conn):
                 for stmt in _SCHEMA_SQL.strip().split(";"):
                     if stmt.strip():
@@ -301,10 +315,12 @@ def _open_db(home: Path | str | None = None) -> Iterator[tuple[sqlite3.Connectio
                     conn.execute("ALTER TABLE kb_documents ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''")
                 tokenizer = _ensure_fts_table(conn)
                 conn.execute(_FTS_DELETE_TRIGGER_SQL.strip())
+            _secure_db_files(db_path)
             yield conn, tokenizer
         finally:
             with contextlib.suppress(Exception):
                 conn.close()
+            _secure_db_files(db_path)
 
 
 def _decode_text_bytes(data: bytes) -> str:
@@ -1600,8 +1616,51 @@ def get_document(doc_id: str, *, home: Path | str | None = None) -> dict[str, An
     }
 
 
+def _cleanup_deleted_doc_refs(doc_id: str, *, home: Path | str | None = None) -> None:
+    """Remove dangling ``doc_id`` references from per-chat ``pinned_knowledge_ids`` in ``chats.json``."""
+    from . import helpers
+    from .fs_atomic import atomic_write_json
+    from .paths import get_webui_dir
+
+    webui_dir = (Path(home).expanduser() / "companion") if home is not None else get_webui_dir()
+    chats_path = webui_dir / "chats.json"
+    handled_chats_file = False
+
+    adapter = getattr(helpers, "_adapter", None)
+    store = getattr(adapter, "store", None) if adapter is not None else None
+    if store is not None and callable(getattr(store, "remove_pinned_knowledge", None)):
+        index_path = getattr(store, "_index", None)
+        if index_path is not None and Path(index_path).resolve(strict=False) == chats_path.resolve(strict=False):
+            handled_chats_file = True
+            with contextlib.suppress(Exception):
+                store.remove_pinned_knowledge(doc_id)
+
+    if not handled_chats_file and chats_path.is_file():
+        try:
+            raw = json.loads(chats_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            changed = False
+            for meta in raw.values():
+                if not isinstance(meta, dict):
+                    continue
+                pinned = meta.get("pinned_knowledge_ids")
+                if not isinstance(pinned, list):
+                    continue
+                kept = [str(x).strip() for x in pinned if str(x).strip() and str(x).strip() != doc_id]
+                if kept != pinned:
+                    if kept:
+                        meta["pinned_knowledge_ids"] = kept
+                    else:
+                        meta.pop("pinned_knowledge_ids", None)
+                    changed = True
+            if changed:
+                atomic_write_json(chats_path, raw)
+
+
 def delete_document(doc_id: str, *, home: Path | str | None = None) -> None:
-    """Delete a document and cascade-clean `kb_chunks` and `kb_chunks_fts`."""
+    """Delete a document and cascade-clean `kb_chunks`, `kb_chunks_fts`, and pinned chat refs."""
     clean_id = str(doc_id or "").strip()
     if not clean_id:
         raise ValueError("缺少文档 ID")
@@ -1614,6 +1673,7 @@ def delete_document(doc_id: str, *, home: Path | str | None = None) -> None:
             cur = conn.execute("DELETE FROM kb_documents WHERE id = ?", (clean_id,))
             if cur.rowcount == 0:
                 raise ValueError("找不到这篇知识库文档")
+    _cleanup_deleted_doc_refs(clean_id, home=home)
 
 
 __all__ = [

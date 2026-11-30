@@ -334,6 +334,10 @@ class PromptAssembler:
                 checkpoint = row.get("summary_checkpoint")
         if checkpoint and str(checkpoint).strip():
             sections.append(f"## Conversation Summary Checkpoint\n{str(checkpoint).strip()}")
+        if chat_id:
+            with contextlib.suppress(Exception):
+                from companion.modules.chat_context import build_chat_extra_sections
+                sections.extend(s for s in build_chat_extra_sections(chat_id, home=home) if s and s.strip())
         sections.extend(str(extra).strip() for extra in extra_sections if extra and str(extra).strip())
         return "\n\n".join(sections)
 

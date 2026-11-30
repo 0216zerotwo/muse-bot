@@ -107,6 +107,8 @@ class ChatTurnEngine(AgentEngine):
         self._assembler = PromptAssembler()
         self._compactor = ContextCompactor()
         self._actors: dict[str, Any] = {}
+        self._store_override_chats: set[str] = set()
+        self._child_turn_locks: dict[str, asyncio.Lock] = {}
         self._goal_controller: Any = None
 
         resolved_approvals = approvals if approvals is not None else getattr(sink, "approvals", None)
@@ -254,6 +256,13 @@ class ChatTurnEngine(AgentEngine):
             prepared = await describe_images_if_blind(messages, chat_vision=chat_vision, config=cfg)
             effort = cand.get("reasoning_effort") if "reasoning_effort" in cand and cand.get("reasoning_effort") is not None else runtime.get("reasoning_effort")
             reasoning_config = _build_reasoning_config(effort)
+            if actor is not None:
+                with contextlib.suppress(Exception):
+                    from companion.modules.models import build_model_meta
+                    actor._last_model_meta = build_model_meta(
+                        model=runtime.get("model"), provider=runtime.get("provider"),
+                        model_preset=cand.get("preset") or "", reasoning_effort=effort or "", fallback=idx > 0,
+                    )
             transport = create_transport(
                 api_mode=str(runtime.get("api_mode") or "chat_completions"),
                 base_url=str(runtime.get("base_url") or ""),
@@ -323,6 +332,8 @@ class ChatTurnEngine(AgentEngine):
 
     async def _cleanup_desk_actor(self, desk_chat_id: str) -> None:
         self._actors.pop(desk_chat_id, None)
+        self._store_override_chats.discard(desk_chat_id)
+        self._child_turn_locks.pop(desk_chat_id, None)
         if self._db is not None and callable(getattr(self._db, "get_active_session", None)):
             sess = self._db.get_active_session(desk_chat_id, source="companion")
             if sess and sess.get("id") and callable(getattr(self._db, "update_session", None)):
@@ -331,28 +342,30 @@ class ChatTurnEngine(AgentEngine):
     async def _run_child_actor_turn(
         self, *, chat_id: str, prompt: str, turn_id: str, ctx: Any = None, model_override: Optional[dict[str, Any]] = None
     ) -> str:
-        actor = self.get_actor(chat_id)
-        prev_facing, prev_kind, prev_helper_id = actor.facing_chat_id, actor.actor_kind, actor.helper_id
-        prev_toolsets, prev_override = actor.enabled_toolsets, actor._model_override
-        try:
-            actor.max_iterations = self._configured_max_turns()
-            if ctx is not None:
-                kind = getattr(ctx, "actor_kind", prev_kind)
-                actor.actor_kind = kind
-                is_cron = kind == "cron" or str(chat_id).startswith("cron:")
-                raw_facing = str(getattr(ctx, "facing_chat_id", "") or "")
-                actor.facing_chat_id = ("" if raw_facing.startswith("cron:") else raw_facing) if is_cron else (raw_facing or chat_id)
-                actor.helper_id = getattr(ctx, "helper_id", prev_helper_id)
-                actor.enabled_toolsets = tuple(getattr(ctx, "enabled_toolsets", ()) or ())
-            actor.set_model_override(model_override)
-            await actor.submit(prompt, turn_id, emit_user_message=False)
-            await actor.wait_idle()
-        finally:
-            actor.facing_chat_id = prev_facing
-            actor.actor_kind = prev_kind
-            actor.helper_id = prev_helper_id
-            actor.enabled_toolsets = prev_toolsets
-            actor.set_model_override(prev_override)
+        lock = self._child_turn_locks.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            actor = self.get_actor(chat_id)
+            prev_facing, prev_kind, prev_helper_id = actor.facing_chat_id, actor.actor_kind, actor.helper_id
+            prev_toolsets, prev_override = actor.enabled_toolsets, actor._model_override
+            try:
+                actor.max_iterations = self._configured_max_turns()
+                if ctx is not None:
+                    kind = getattr(ctx, "actor_kind", prev_kind)
+                    actor.actor_kind = kind
+                    is_cron = kind == "cron" or str(chat_id).startswith("cron:")
+                    raw_facing = str(getattr(ctx, "facing_chat_id", "") or "")
+                    actor.facing_chat_id = ("" if raw_facing.startswith("cron:") else raw_facing) if is_cron else (raw_facing or chat_id)
+                    actor.helper_id = getattr(ctx, "helper_id", prev_helper_id)
+                    actor.enabled_toolsets = tuple(getattr(ctx, "enabled_toolsets", ()) or ())
+                actor.set_model_override(model_override)
+                await actor.submit(prompt, turn_id, emit_user_message=False)
+                await actor.wait_idle()
+            finally:
+                actor.facing_chat_id = prev_facing
+                actor.actor_kind = prev_kind
+                actor.helper_id = prev_helper_id
+                actor.enabled_toolsets = prev_toolsets
+                actor.set_model_override(prev_override)
         events = self._sink.store_events(chat_id)
         return "\n\n".join(
             str(e.get("text") or "").strip()
@@ -406,12 +419,20 @@ class ChatTurnEngine(AgentEngine):
                 from companion.modules.models import resolve_sink_session_override
                 ok, ov = resolve_sink_session_override(self._sink, actor.chat_id)
                 if not ok:
+                    if actor.chat_id in self._store_override_chats:
+                        self._store_override_chats.discard(actor.chat_id)
+                        actor.set_model_override(None)
+                        actor.context_window = 128_000
                     return
+            if ov is not None:
+                self._store_override_chats.add(actor.chat_id)
+            else:
+                self._store_override_chats.discard(actor.chat_id)
         actor.set_model_override(ov)
         ctx = ov.get("context_length") if isinstance(ov, dict) else None
         if isinstance(ctx, int) and ctx > 0:
             actor.context_window = ctx
-        elif ov is None and not from_store:
+        elif ov is None:
             actor.context_window = 128_000
 
     def _refresh_actor_settings(self, actor: Any) -> None:
@@ -427,8 +448,14 @@ class ChatTurnEngine(AgentEngine):
             self._apply_model_override(actor, None)
             if kind == "companion":
                 self._apply_model_override(actor, None, from_store=True)
-        elif kind == "companion" and actor._model_override is None:
+        elif kind == "companion" and (actor._model_override is None or actor.chat_id in self._store_override_chats):
             self._apply_model_override(actor, None, from_store=True)
+
+    def invalidate_model_caches(self) -> None:
+        for actor in list(self._actors.values()):
+            if getattr(actor, "active_turn_id", None) is None and getattr(actor, "_phase", "idle") == "idle":
+                if getattr(actor, "actor_kind", "") == "helper" or actor.chat_id in self._store_override_chats:
+                    self._refresh_actor_settings(actor)
 
     def get_actor(self, chat_id: str) -> Any:
         from .helpers_orch import resolve_helper_model_override
@@ -502,14 +529,18 @@ class ChatTurnEngine(AgentEngine):
     async def renew_session(self, chat_id: str) -> bool:
         return await self.get_actor(chat_id).renew_session(silent=True)
 
-    def set_session_model_override(self, chat_id: str, override: Optional[dict[str, Any]]) -> None:
+    def set_session_model_override(self, chat_id: str, override: Optional[dict[str, Any]], *, from_store: bool = False) -> None:
+        if from_store and override is not None:
+            self._store_override_chats.add(chat_id)
+        else:
+            self._store_override_chats.discard(chat_id)
         self._apply_model_override(self.get_actor(chat_id), override)
 
-    async def regenerate(self, chat_id: str, turn_id: str) -> str:
+    async def regenerate(self, chat_id: str, turn_id: str, **kw: Any) -> str:
         actor = self.get_actor(chat_id)
         self._refresh_actor_settings(actor)
         actor.facing_chat_id = self.helper_orchestrator.facing_chat(chat_id) or chat_id
-        return await actor.regenerate(turn_id)
+        return await actor.regenerate(turn_id, **kw)
 
     async def delete_turn(self, chat_id: str, turn_id: str, *, role: Optional[str] = None) -> int:
         from .turn_actor import CANCELLED_TOOL_RESULT
@@ -547,6 +578,8 @@ class ChatTurnEngine(AgentEngine):
 
     async def delete_chat(self, chat_id: str) -> None:
         self.helper_orchestrator.evict_helper_lock(chat_id)
+        self._store_override_chats.discard(chat_id)
+        self._child_turn_locks.pop(chat_id, None)
         actor = self._actors.pop(chat_id, None)
         if actor is not None:
             if getattr(actor, "_renew_timer", None) is not None:

@@ -123,7 +123,7 @@ if [ "$WITH_DATA" -eq 1 ]; then
   D="$B/data"
   mkdir -p "$D"
   chmod 700 "$D"
-  for item in .env SOUL.md auth.json memories skills sessions cron/jobs.json channel_directory.json projects.db vault; do
+  for item in .env SOUL.md auth.json memories skills sessions cron/jobs.json channel_directory.json vault; do
     [ -e "$H/$item" ] || continue
     mkdir -p "$D/$(dirname "$item")"
     cp -r "$H/$item" "$D/$item"
@@ -135,6 +135,7 @@ if [ "$WITH_DATA" -eq 1 ]; then
       --exclude='companion/devices.json' \
       --exclude='companion/stt/pylib' \
       --exclude='companion/attachments' \
+      --exclude='companion/uploads' \
       --exclude='companion/tmp' \
       --exclude='__pycache__' \
       --exclude='*.pyc' \
@@ -142,7 +143,7 @@ if [ "$WITH_DATA" -eq 1 ]; then
   fi
   # 对话与知识库数据库：先拷贝至临时目录（含可能存在的 -wal/-shm）再调用 sqlite3.backup，
   # 绝不触碰源文件字节，且服务运行中也能同时获得一致快照
-  for db_name in muse.db state.db knowledge.db bookmarks.db; do
+  for db_name in muse.db state.db knowledge.db bookmarks.db projects.db; do
     if [ -f "$H/$db_name" ]; then
       "$PY" -I - "$H/$db_name" "$D/$db_name" <<'PYEOF'
 import shutil, sqlite3, sys, tempfile

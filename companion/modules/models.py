@@ -435,6 +435,7 @@ def update_models(changes: dict[str, Any]) -> dict[str, Any]:
                 data["media"][kind]["active"] = name
         _write_json(_models_path(), data)
     apply_to_hermes()
+    invalidate_session_model_caches()
     return models_payload()
 
 
@@ -567,6 +568,7 @@ def add_preset(values: dict[str, Any]) -> dict[str, Any]:
                 data["media"][kind]["active"] = name
         _write_json(_models_path(), data)
     apply_to_hermes()
+    invalidate_session_model_caches()
     return {**models_payload(), "added": name}
 
 
@@ -594,7 +596,11 @@ def _cleanup_deleted_preset_refs(name: str) -> None:
                     set_ov = getattr(engine, "set_session_model_override", None)
                     if callable(set_ov) and cid in (getattr(engine, "_actors", None) or {}):
                         with contextlib.suppress(Exception):
-                            set_ov(cid, resolve_session_override(store.meta(cid)))
+                            resolved_ov = resolve_session_override(store.meta(cid))
+                            try:
+                                set_ov(cid, resolved_ov, from_store=True)
+                            except TypeError:
+                                set_ov(cid, resolved_ov)
     if not handled_chats_file and chats_path.is_file():
         raw = _read_json(chats_path, None)
         if isinstance(raw, dict):
@@ -638,6 +644,7 @@ def remove_preset(name: str) -> dict[str, Any]:
             _write_json(_health_path(), health)
     _cleanup_deleted_preset_refs(name)
     apply_to_hermes()
+    invalidate_session_model_caches()
     return models_payload()
 
 
@@ -858,6 +865,101 @@ def resolve_sink_session_override(sink: Any, chat_id: str) -> tuple[bool, Option
         return (True, resolve_session_override(meta))
     except Exception:
         return (True, None)
+
+
+MODEL_META_KEYS = ("model", "provider", "model_preset", "reasoning_effort", "fallback")
+
+
+def sanitize_model_meta(raw: Any) -> Optional[dict[str, Any]]:
+    """Strip any sensitive keys (e.g. api_key/base_url) and normalize the 5-key ``model_meta`` payload."""
+    if not isinstance(raw, dict):
+        return None
+    clean_model = str(raw.get("model") or "").strip()
+    clean_provider = str(raw.get("provider") or "").strip()
+    clean_preset = str(raw.get("model_preset") or "").strip()
+    clean_effort = str(raw.get("reasoning_effort") or "").strip().lower()
+    if not (clean_model or clean_provider or clean_preset):
+        return None
+    return {
+        "model": clean_model,
+        "provider": clean_provider,
+        "model_preset": clean_preset,
+        "reasoning_effort": clean_effort,
+        "fallback": bool(raw.get("fallback", False)),
+    }
+
+
+def build_model_meta(
+    *,
+    model: Any = "",
+    provider: Any = "",
+    model_preset: Any = "",
+    reasoning_effort: Any = "",
+    fallback: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Construct sanitized ``model_meta`` for stream_end, ChatStore messages, and MuseDB extra_json."""
+    clean_model = str(model or "").strip()
+    clean_provider = str(provider or "").strip()
+    clean_preset = str(model_preset or "").strip()
+    clean_effort = str(reasoning_effort or "").strip().lower()
+    if not clean_preset and (clean_model or clean_provider):
+        with contextlib.suppress(Exception):
+            data = read_models() or {}
+            presets = data.get("presets") if isinstance(data.get("presets"), dict) else {}
+            active = None if fallback else chat_preset(data)
+            if active and active in presets:
+                p = presets[active]
+                if (not clean_model or p.get("model") == clean_model) and (
+                    not clean_provider or runtime_provider(active, p) == clean_provider or p.get("provider") == clean_provider
+                ):
+                    clean_preset = active
+            if not clean_preset:
+                clean_preset = next(
+                    (
+                        n for n, p in presets.items()
+                        if isinstance(p, dict)
+                        and p.get("model") == clean_model
+                        and (not clean_provider or runtime_provider(n, p) == clean_provider)
+                    ),
+                    "",
+                ) or next(
+                    (n for n, p in presets.items() if isinstance(p, dict) and p.get("model") == clean_model),
+                    "",
+                )
+    return sanitize_model_meta({
+        "model": clean_model,
+        "provider": clean_provider,
+        "model_preset": clean_preset,
+        "reasoning_effort": clean_effort,
+        "fallback": bool(fallback),
+    })
+
+
+def resolve_actor_model_meta(actor: Any) -> Optional[dict[str, Any]]:
+    """Build sanitized ``model_meta`` from ``actor._last_model_meta`` or its active override/runtime names."""
+    raw = getattr(actor, "_last_model_meta", None)
+    if isinstance(raw, dict):
+        return sanitize_model_meta(raw)
+    ov = getattr(actor, "_model_override", None) or {}
+    return build_model_meta(
+        model=ov.get("model") or getattr(actor, "model_name", ""),
+        provider=ov.get("provider") or getattr(actor, "provider_name", ""),
+        model_preset=ov.get("preset") or "",
+        reasoning_effort=ov.get("reasoning_effort") or "",
+        fallback=False,
+    )
+
+
+def invalidate_session_model_caches() -> None:
+    """Refresh cached store/helper overrides on active idle actors after model config hot-reloads."""
+    with contextlib.suppress(Exception):
+        from . import helpers
+
+        adapter = getattr(helpers, "_adapter", None)
+        engine = (getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)) if adapter is not None else None
+        inv_fn = getattr(engine, "invalidate_model_caches", None) if engine is not None else None
+        if callable(inv_fn):
+            inv_fn()
 
 
 def _apply_presets(config: dict[str, Any], data: dict[str, Any]) -> None:

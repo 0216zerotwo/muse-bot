@@ -464,8 +464,8 @@ class NativeCompanionAdapter(ChatSink):
     async def submit_internal(self, chat_id: str, text: str) -> str:
         return await self._engine.submit_internal(chat_id, text)
 
-    async def regenerate(self, chat_id: str, turn_id: str) -> None:
-        await self._engine.regenerate(chat_id, turn_id)
+    async def regenerate(self, chat_id: str, turn_id: str, **kw: Any) -> str:
+        return await self._engine.regenerate(chat_id, turn_id, **kw)
 
     async def delete_turn(self, chat_id: str, turn_id: str, role: Optional[str] = None) -> int:
         fn = getattr(self._engine, "delete_turn", None)

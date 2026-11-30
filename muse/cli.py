@@ -27,27 +27,19 @@ from .paths import bind_muse_home, get_muse_home, get_repo_root, reset_muse_home
 
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
 _SECRET_REL_PATHS = (
-    ".env",
-    "auth.json",
-    "muse.db",
-    "companion/media.key",
-    "companion/devices.json",
-    "companion/vapid_private.pem",
+    ".env", "auth.json", "muse.db", "state.db", "knowledge.db", "bookmarks.db",
+    "companion/media.key", "companion/devices.json", "companion/triggers.json",
+    "companion/vault-keys.json", "companion/approval-grants.json", "companion/vapid_private.pem",
 )
 _PACK_DATA_ITEMS = (
-    ".env",
-    "SOUL.md",
-    "auth.json",
-    "memories",
-    "skills",
-    "sessions",
-    "cron/jobs.json",
-    "channel_directory.json",
-    "projects.db",
-    "vault",
+    ".env", "SOUL.md", "auth.json", "memories", "skills", "sessions",
+    "cron/jobs.json", "channel_directory.json", "vault",
 )
-_COMPANION_PACK_EXCLUDES = frozenset({"mcp", "devices.json", "attachments", "tmp", "__pycache__"})
-_PACK_SECRET_NAMES = frozenset({".env", "auth.json", "muse.db", "state.db", "knowledge.db", "bookmarks.db", "media.key", "vapid_private.pem"})
+_COMPANION_PACK_EXCLUDES = frozenset({"mcp", "devices.json", "attachments", "uploads", "tmp", "__pycache__"})
+_PACK_SECRET_NAMES = frozenset({
+    ".env", "auth.json", "muse.db", "state.db", "knowledge.db", "bookmarks.db", "projects.db",
+    "media.key", "vapid_private.pem",
+})
 
 
 # ── Pure-Python `musebot pack` helpers ───────────────────────────────────────
@@ -287,7 +279,7 @@ def pack_server_bundle(
                     )
 
                 with tempfile.TemporaryDirectory(prefix="muse-pack-db-") as db_tmp:
-                    for db_name in ("muse.db", "state.db", "knowledge.db", "bookmarks.db"):
+                    for db_name in ("muse.db", "state.db", "knowledge.db", "bookmarks.db", "projects.db"):
                         src_db = data_home / db_name
                         if src_db.is_file():
                             dst_db = Path(db_tmp) / db_name
@@ -502,6 +494,7 @@ def run_doctor(*, home: Optional[Path] = None, repo_root: Optional[Path] = None,
     sqlite_info = _probe_sqlite_trigram()
     db_info = _probe_muse_db(data_home)
     kb_info = _probe_muse_db(data_home, "knowledge.db")
+    bm_info = _probe_muse_db(data_home, "bookmarks.db")
     perms_info = _probe_permissions(data_home)
 
     chromium = _find_chromium()
@@ -525,6 +518,7 @@ def run_doctor(*, home: Optional[Path] = None, repo_root: Optional[Path] = None,
         "sqlite": sqlite_info,
         "database": db_info,
         "knowledge_db": kb_info,
+        "bookmarks_db": bm_info,
         "permissions": perms_info,
         "browser": {"chromium": chromium, "playwright_runner": playwright_cmd, "ok": bool(chromium and playwright_cmd)},
         "voice": {"ffmpeg": ffmpeg_bin, "sensevoice_ready": sensevoice_ready},
@@ -533,7 +527,12 @@ def run_doctor(*, home: Optional[Path] = None, repo_root: Optional[Path] = None,
     }
     if clean_legacy:
         checks["clean_legacy"] = _clean_legacy_artifacts(root, data_home, db_info)
-    checks["ok"] = bool(checks["python"]["ok"] and sqlite_info["ok"] and perms_info["ok"] and (not kb_info["exists"] or kb_info["healthy"]))
+    checks["ok"] = bool(
+        checks["python"]["ok"] and sqlite_info["ok"] and perms_info["ok"]
+        and (not db_info["exists"] or db_info["healthy"])
+        and (not kb_info["exists"] or kb_info["healthy"])
+        and (not bm_info["exists"] or bm_info["healthy"])
+    )
     return checks
 
 
@@ -621,6 +620,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  muse.db : exists={db['exists']} healthy={db['healthy']} ({db['detail']})")
         if report.get("knowledge_db", {}).get("exists"):
             print(f"  know.db : healthy={report['knowledge_db']['healthy']} ({report['knowledge_db']['detail']})")
+        if report.get("bookmarks_db", {}).get("exists"):
+            print(f"  book.db : healthy={report['bookmarks_db']['healthy']} ({report['bookmarks_db']['detail']})")
         print(f"  Perms   : {'OK' if report['permissions']['ok'] else report['permissions']['insecure_files']}")
         print(f"  Browser : chromium={bool(report['browser']['chromium'])} runner={bool(report['browser']['playwright_runner'])}")
         print(f"  Voice   : ffmpeg={bool(report['voice']['ffmpeg'])} sensevoice={report['voice']['sensevoice_ready']}")

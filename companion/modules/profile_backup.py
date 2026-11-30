@@ -12,7 +12,9 @@ Security architecture:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import inspect
 import json
 import re
 import time
@@ -33,6 +35,7 @@ from . import (
     bookmarks,
     companion_state,
     feed,
+    followups,
     helpers,
     memory,
     memory_tidy,
@@ -849,12 +852,50 @@ def _preview_or_apply_skills(
     return imported, warnings
 
 
+def _cleanup_deleted_chats_sync(adapter: Any, chat_ids: Sequence[str], *, store: Any = None) -> None:
+    """Clean up followups, in-memory actors, active DB sessions, goals, and unreferenced media."""
+    clean_ids = [str(cid) for cid in chat_ids if cid]
+    if not clean_ids:
+        return
+    for cid in clean_ids:
+        with contextlib.suppress(Exception):
+            followups.invalidate_followups(cid)
+    if adapter is not None:
+        engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
+        del_chat_fn = getattr(adapter, "delete_chat", None) or getattr(engine, "delete_chat", None)
+        if callable(del_chat_fn):
+            loop = getattr(adapter, "loop", None)
+            running_loop = None
+            with contextlib.suppress(RuntimeError):
+                running_loop = asyncio.get_running_loop()
+            for cid in clean_ids:
+                with contextlib.suppress(Exception):
+                    if running_loop is not None:
+                        res = del_chat_fn(cid)
+                        if inspect.isawaitable(res):
+                            running_loop.create_task(res)
+                    elif loop is not None and callable(getattr(loop, "is_running", None)) and loop.is_running():
+                        res = del_chat_fn(cid)
+                        if inspect.isawaitable(res):
+                            asyncio.run_coroutine_threadsafe(res, loop).result(timeout=5.0)
+                    else:
+                        res = del_chat_fn(cid)
+                        if inspect.isawaitable(res):
+                            asyncio.run(res)
+        prune_fn = getattr(getattr(adapter, "media", None), "prune_unreferenced", None)
+        eff_store = store if store is not None else getattr(adapter, "store", None)
+        if callable(prune_fn) and eff_store is not None:
+            with contextlib.suppress(Exception):
+                prune_fn(eff_store)
+
+
 def _preview_or_apply_helpers(
     sec_data: Any,
     *,
     mode: str,
     apply: bool,
     store: Any = None,
+    adapter: Any = None,
 ) -> tuple[int, list[str]]:
     warnings: list[str] = []
     if not isinstance(sec_data, list):
@@ -929,9 +970,12 @@ def _preview_or_apply_helpers(
 
     if mode == "replace":
         wanted_names = {c["name"] for c in candidates}
+        deleted_chats: list[str] = []
         for existing in list(helpers.all_helpers()):
             if existing.get("name") not in wanted_names:
-                helpers.delete(store, existing["id"])
+                deleted_chats.extend(helpers.delete(store, existing["id"]) or ())
+        if deleted_chats:
+            _cleanup_deleted_chats_sync(adapter, deleted_chats, store=store)
 
     imported = 0
     for cand in candidates:
@@ -1331,7 +1375,7 @@ def import_profile(
 
     if "helpers" in selected:
         cnt, w = _preview_or_apply_helpers(
-            sanitized_sections["helpers"], mode=mode, apply=is_apply, store=store
+            sanitized_sections["helpers"], mode=mode, apply=is_apply, store=store, adapter=adapter
         )
         result_counts["helpers"] = cnt
         warnings.extend(w)

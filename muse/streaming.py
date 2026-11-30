@@ -308,6 +308,7 @@ class DraftSegmentStreamer:
     async def close_segment(
         self, *, final_raw: Optional[str] = None, for_tools: bool = False,
         sources: Optional[Sequence[dict[str, Any]]] = None,
+        model_meta: Optional[dict[str, Any]] = None,
     ) -> tuple[str, list[str]]:
         """Close draft: WS `stream_end` (`persist=False`) + `append_store()` ONLY (no duplicate WS `message`)."""
         await self.close_reasoning()
@@ -318,6 +319,8 @@ class DraftSegmentStreamer:
         raw_sources = sources if sources is not None else ([] if for_tools else get_turn_citations())
         src_list = [dict(item) for item in raw_sources if isinstance(item, dict)]
         src_extra: dict[str, Any] = {"sources": src_list} if src_list else {}
+        if isinstance(model_meta, dict) and model_meta:
+            src_extra["model_meta"] = dict(model_meta)
 
         if stream_id is not None:
             if final_text:

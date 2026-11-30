@@ -603,6 +603,9 @@ async def _knowledge_change(adapter: "CompanionAdapter", payload: dict[str, Any]
             await asyncio.to_thread(knowledge.delete_document, doc_id)
         except ValueError as exc:
             raise ApiError(404, str(exc)) from None
+        if hasattr(adapter.store, "remove_pinned_knowledge"):
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(adapter.store.remove_pinned_knowledge, doc_id)
         return await asyncio.to_thread(knowledge.list_knowledge, collection=list_collection)
     if action == "update":
         doc_id = str(payload.get("id") or "").strip()
@@ -794,15 +797,22 @@ async def _models_add(adapter: "CompanionAdapter", payload: dict[str, Any]) -> A
 
 
 async def _cleanup_deleted_chats(adapter: "CompanionAdapter", chat_ids: list[str]) -> None:
-    """Release in-memory actors, followups caches, and active DB sessions for deleted chats."""
+    """Release in-memory actors, followups caches, active DB sessions, and orphan media for deleted chats."""
     engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
     del_chat_fn = getattr(adapter, "delete_chat", None) or getattr(engine, "delete_chat", None)
+    cleaned = False
     for cid in chat_ids:
         if not cid:
             continue
+        cleaned = True
         followups.invalidate_followups(cid)
         if callable(del_chat_fn):
             await del_chat_fn(cid)
+    if cleaned:
+        prune_fn = getattr(getattr(adapter, "media", None), "prune_unreferenced", None)
+        if callable(prune_fn):
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(prune_fn, adapter.store)
 
 
 async def _helpers_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
@@ -933,8 +943,14 @@ async def _feed_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> 
     raise ApiError(400, "不支持的动态操作")
 
 
+CHATS_CHANGE_ACTIONS: frozenset[str] = frozenset({
+    "rename", "delete", "delete_message", "regenerate", "fork", "edit_message",
+    "set_model", "set_instructions", "pin", "archive", "prune_empty",
+})
+
+
 async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
-    """Manage chats: pin/archive/prune/rename/delete side chats, set per-chat model, fork, edit, regenerate, or delete messages."""
+    """Manage chats: pin/archive/prune/rename/delete side chats, set per-chat model/instructions, fork, edit, regenerate, or delete messages."""
     chat_id, action = str(payload.get("id") or ""), payload.get("action")
     if action == "prune_empty":
         protected: set[str] = set(getattr(adapter, "_turns", {}).keys())
@@ -957,13 +973,13 @@ async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) ->
 
     if action == "delete" and chat_id and not await asyncio.to_thread(adapter.store.exists, chat_id):
         return {"sessions": await asyncio.to_thread(adapter.store.list)}  # already gone (deleted on another device, say)
-    valid_actions = {
-        "rename", "delete", "delete_message", "regenerate", "fork", "edit_message", "set_model", "pin", "archive",
-    }
+    valid_actions = CHATS_CHANGE_ACTIONS - {"prune_empty"}
     if action not in valid_actions or not chat_id:
         raise ApiError(400, "找不到这个对话，或操作类型不正确")
     if not await asyncio.to_thread(adapter.store.exists, chat_id):
-        status = 404 if action in {"fork", "edit_message", "delete_message", "set_model", "pin", "archive"} else 400
+        status = 404 if action in {
+            "fork", "edit_message", "delete_message", "set_model", "set_instructions", "pin", "archive"
+        } else 400
         raise ApiError(status, "找不到这个对话" if status == 404 else "找不到这个对话，或操作类型不正确")
     if action == "fork":
         turn_id = str(payload.get("turn_id") or payload.get("up_to_turn_id") or "").strip() or None
@@ -988,12 +1004,74 @@ async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) ->
         except ValueError as exc:
             raise ApiError(getattr(exc, "status", 400), str(exc)) from None
     if action == "regenerate":  # 重新生成 the last answer
+        has_preset = "model_preset" in payload
+        has_effort = "reasoning_effort" in payload
+        raw_preset = payload.get("model_preset")
+        raw_effort = payload.get("reasoning_effort")
+        persist = payload.get("persist", False)
+        if has_preset and raw_preset is not None and not isinstance(raw_preset, str):
+            raise ApiError(400, "模型预设格式不正确")
+        if has_effort and raw_effort is not None and not isinstance(raw_effort, str):
+            raise ApiError(400, "思考强度格式不正确")
+        if not isinstance(persist, bool):
+            raise ApiError(400, "persist 参数格式不正确")
+        preset_val = raw_preset.strip() or None if isinstance(raw_preset, str) else None
+        effort_val = raw_effort.strip().lower() or None if isinstance(raw_effort, str) else None
+        meta_before = await asyncio.to_thread(adapter.store.meta, chat_id)
+        eff_preset = preset_val if has_preset else (str(meta_before.get("model_preset") or "").strip() or None)
+        eff_effort = (
+            effort_val
+            if has_effort
+            else (None if has_preset else (str(meta_before.get("reasoning_effort") or "").strip().lower() or None))
+        )
+        override: Optional[dict[str, Any]] = None
+        if has_preset or has_effort:
+            try:
+                override = await asyncio.to_thread(
+                    models.resolve_session_override,
+                    {"model_preset": eff_preset, "reasoning_effort": eff_effort},
+                )
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from None
+        temp_override = (override if override is not None else {}) if (has_preset or has_effort) else None
+        raw_turn_id = str(payload.get("turn_id") or "")
         try:
-            await adapter.regenerate(chat_id, str(payload.get("turn_id") or ""))
+            if has_preset or has_effort:
+                try:
+                    used_tid = await adapter.regenerate(
+                        chat_id,
+                        raw_turn_id,
+                        model_override=temp_override,
+                        persist_override=persist,
+                    )
+                except TypeError:
+                    used_tid = await adapter.regenerate(chat_id, raw_turn_id)
+            else:
+                used_tid = await adapter.regenerate(chat_id, raw_turn_id)
         except ValueError as exc:
             raise ApiError(409, str(exc)) from None
+        if persist and (has_preset or has_effort):
+            await asyncio.to_thread(
+                adapter.store.set_model_override,
+                chat_id,
+                model_preset=eff_preset,
+                reasoning_effort=eff_effort,
+            )
+            engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
+            set_ov_fn = getattr(engine, "set_session_model_override", None)
+            if callable(set_ov_fn):
+                try:
+                    set_ov_fn(chat_id, override, from_store=True)
+                except TypeError:
+                    set_ov_fn(chat_id, override)
         followups.invalidate_followups(chat_id)
-        return {"sessions": await asyncio.to_thread(adapter.store.list)}
+        res_effort = (override or {}).get("reasoning_effort") if (has_preset or has_effort) and override else eff_effort
+        return {
+            "sessions": await asyncio.to_thread(adapter.store.list),
+            "turn_id": used_tid or raw_turn_id,
+            "model_preset": eff_preset,
+            "reasoning_effort": res_effort,
+        }
     if action == "delete_message":
         try:
             result = await chat_branch.delete_message(
@@ -1033,12 +1111,59 @@ async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) ->
         engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
         set_ov_fn = getattr(engine, "set_session_model_override", None)
         if callable(set_ov_fn):
-            set_ov_fn(chat_id, override)
+            try:
+                set_ov_fn(chat_id, override, from_store=True)
+            except TypeError:
+                set_ov_fn(chat_id, override)
         return {
             "sessions": await asyncio.to_thread(adapter.store.list),
             "chat_id": chat_id,
             "model_preset": preset_val,
             "reasoning_effort": effort_val,
+        }
+    if action == "set_instructions":
+        has_inst = "system_instructions" in payload or "system_prompt" in payload
+        raw_inst = payload.get("system_instructions") if "system_instructions" in payload else payload.get("system_prompt")
+        has_kb = "pinned_knowledge_ids" in payload
+        raw_kb = payload.get("pinned_knowledge_ids")
+        if has_inst and raw_inst is not None and not isinstance(raw_inst, str):
+            raise ApiError(400, "自定义指令格式不正确")
+        if has_kb and raw_kb is not None and not isinstance(raw_kb, list):
+            raise ApiError(400, "置顶知识库文档列表格式不正确")
+        if has_kb and isinstance(raw_kb, list):
+            cleaned_ids: list[str] = []
+            seen_ids: set[str] = set()
+            for item in raw_kb:
+                if item is None:
+                    continue
+                if not isinstance(item, str):
+                    raise ApiError(400, "置顶知识库文档 ID 格式不正确")
+                doc_id = item.strip()
+                if doc_id and doc_id not in seen_ids:
+                    seen_ids.add(doc_id)
+                    cleaned_ids.append(doc_id)
+            if len(cleaned_ids) > 5:
+                raise ApiError(400, "每个对话最多置顶 5 篇知识库文档")
+            for doc_id in cleaned_ids:
+                try:
+                    await asyncio.to_thread(knowledge.get_document, doc_id)
+                except ValueError:
+                    raise ApiError(400, f"找不到置顶的知识库文档：{doc_id}") from None
+            raw_kb = cleaned_ids
+        try:
+            kw: dict[str, Any] = {}
+            if has_inst:
+                kw["system_instructions"] = raw_inst
+            if has_kb:
+                kw["pinned_knowledge_ids"] = raw_kb
+            saved = await asyncio.to_thread(adapter.store.set_instructions, chat_id, **kw)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {
+            "sessions": await asyncio.to_thread(adapter.store.list),
+            "chat_id": chat_id,
+            "system_instructions": saved["system_instructions"],
+            "pinned_knowledge_ids": saved["pinned_knowledge_ids"],
         }
     if action == "pin":
         pinned = payload.get("pinned")

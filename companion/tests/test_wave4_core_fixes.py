@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import os
 import shutil
 import sqlite3
 import tarfile
@@ -536,12 +537,15 @@ class CliPackAndDoctorKnowledgeBookmarksTest(unittest.TestCase):
             (web_dist / "companion.html").write_text("<html>Muse</html>", encoding="utf-8")
 
             for db_name, tag in (("knowledge.db", "kb-wal"), ("bookmarks.db", "bm-wal")):
-                conn = sqlite3.connect(str(home / db_name))
+                db_file = home / db_name
+                conn = sqlite3.connect(str(db_file))
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("CREATE TABLE items (v TEXT)")
                 conn.execute("INSERT INTO items VALUES (?)", (tag,))
                 conn.commit()
                 conn.close()
+                if os.name == "posix":
+                    os.chmod(db_file, 0o600)
 
             archive = tmp / "priv.tar.gz"
             muse_cli.pack_server_bundle(
