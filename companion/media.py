@@ -18,9 +18,10 @@ import os
 import re
 import secrets
 import shutil
+import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .modules import net_safety, secrets_guard
 
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 _SAFE_NAME = re.compile(r"[^\w.\-一-鿿]+")
 _DOWNLOAD_LIMIT = 200 * 1024 * 1024
 MEDIA_PREFIX = "/api/media"
+_MEDIA_URL_RE = re.compile(r"/api/media/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)")
 
 
 def _b64(data: bytes) -> str:
@@ -132,6 +134,75 @@ class MediaStore:
         """The file a signed URL names, or None when the signature or path is wrong."""
         rel = self.verify(MEDIA_PREFIX, sig, payload)
         return child_file(self.root, rel) if rel else None
+
+    def _collect_referenced_media(self, store: Any) -> set[str]:
+        chat_ids: list[str] = []
+        seen_cids: set[str] = set()
+        read_idx = getattr(store, "_read_index", None)
+        if callable(read_idx):
+            for cid in (read_idx() or {}).keys():
+                s = str(cid)
+                if s and s not in seen_cids:
+                    seen_cids.add(s)
+                    chat_ids.append(s)
+        else:
+            for row in (store.list() or ()):
+                if isinstance(row, dict):
+                    cid = str(row.get("key") or "").removeprefix("websocket:")
+                    if cid and cid not in seen_cids:
+                        seen_cids.add(cid)
+                        chat_ids.append(cid)
+        transcripts_dir = getattr(store, "_transcripts", None)
+        if isinstance(transcripts_dir, Path) and transcripts_dir.is_dir():
+            with contextlib.suppress(OSError):
+                for p in transcripts_dir.glob("*.jsonl"):
+                    if p.stem and p.stem not in seen_cids:
+                        seen_cids.add(p.stem)
+                        chat_ids.append(p.stem)
+
+        referenced: set[str] = set()
+        for cid in chat_ids:
+            with contextlib.suppress(Exception):
+                for ev in store.events(cid) or ():
+                    if not isinstance(ev, dict):
+                        continue
+                    for item in ev.get("media_urls") or ():
+                        if isinstance(item, dict) and (url := str(item.get("url") or "")):
+                            if m := _MEDIA_URL_RE.search(url):
+                                if rel := self.verify(MEDIA_PREFIX, m.group(1), m.group(2)):
+                                    referenced.add(rel)
+                                    referenced.add(Path(rel).name)
+                    txt = ev.get("text")
+                    if isinstance(txt, str) and MEDIA_PREFIX in txt:
+                        for m in _MEDIA_URL_RE.finditer(txt):
+                            if rel := self.verify(MEDIA_PREFIX, m.group(1), m.group(2)):
+                                referenced.add(rel)
+                                referenced.add(Path(rel).name)
+        return referenced
+
+    def prune_unreferenced(self, store: Any, *, min_age_seconds: float = 60.0) -> list[str]:
+        """Remove unreferenced files in ``media/`` older than ``min_age_seconds``, keeping fork-shared items."""
+        if store is None or not self.root.is_dir():
+            return []
+        referenced = self._collect_referenced_media(store)
+        cutoff = time.time() - max(0.0, float(min_age_seconds))
+        removed: list[str] = []
+        with contextlib.suppress(OSError):
+            for entry in sorted(self.root.iterdir()):
+                if entry.name.startswith(".") or entry.is_symlink() or not entry.is_file():
+                    continue
+                if entry.name in referenced:
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if min_age_seconds > 0 and st.st_mtime > cutoff:
+                    continue
+                with contextlib.suppress(OSError):
+                    entry.unlink()
+                    removed.append(entry.name)
+        return removed
 
 
 def child_file(root: Path, rel: str) -> Optional[Path]:

@@ -32,6 +32,9 @@ TRANSCRIPT_SCHEMA_VERSION = 1
 # The turn that may still be at work keeps everything (its document is shown as it is written).
 _ARGUMENT_CHARS = 400
 _RESULT_CHARS = 300
+MAX_SYSTEM_INSTRUCTIONS_CHARS = 4000
+MAX_PINNED_KNOWLEDGE_DOCS = 5
+_UNSET = object()
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -213,6 +216,12 @@ class ChatStore:
                 if q and q not in title.casefold() and q not in preview.casefold():
                     continue
                 is_pinned = bool(meta.get("pinned"))
+                sys_inst = str(meta.get("system_instructions") or "").strip() or None
+                pinned_kb = [
+                    str(doc_id).strip()
+                    for doc_id in (meta.get("pinned_knowledge_ids") or ())
+                    if isinstance(doc_id, str) and doc_id.strip()
+                ][:MAX_PINNED_KNOWLEDGE_DOCS]
                 row: dict[str, Any] = {
                     "key": session_key(chat_id),
                     "created_at": meta.get("created_at"),
@@ -222,6 +231,9 @@ class ChatStore:
                     "pinned": is_pinned,
                     "archived": is_archived,
                     "empty": self._is_empty_chat_locked(chat_id, meta),
+                    "system_instructions": sys_inst,
+                    "has_instructions": bool(sys_inst),
+                    "pinned_knowledge_ids": pinned_kb,
                     # A helper's working chat (see modules.helpers): not one of the user's side chats.
                     **({"helper": meta["helper"]} if meta.get("helper") else {}),
                     **({"group": True} if meta.get("group") else {}),
@@ -277,6 +289,14 @@ class ChatStore:
                 entry["model_preset"] = str(src_meta["model_preset"])
             if src_meta.get("reasoning_effort"):
                 entry["reasoning_effort"] = str(src_meta["reasoning_effort"])
+            if src_meta.get("system_instructions"):
+                entry["system_instructions"] = str(src_meta["system_instructions"])
+            if src_meta.get("pinned_knowledge_ids"):
+                entry["pinned_knowledge_ids"] = [
+                    str(doc_id).strip()
+                    for doc_id in src_meta["pinned_knowledge_ids"]
+                    if isinstance(doc_id, str) and doc_id.strip()
+                ][:MAX_PINNED_KNOWLEDGE_DOCS]
             index[new_chat_id] = entry
             self._write_index(index)
         return new_chat_id
@@ -392,6 +412,97 @@ class ChatStore:
         effort = str(reasoning_effort or "").strip().lower() or None
         self.update_meta(chat_id, model_preset=preset, reasoning_effort=effort)
         return {"model_preset": preset, "reasoning_effort": effort}
+
+    def set_instructions(
+        self,
+        chat_id: str,
+        *,
+        system_instructions: Any = _UNSET,
+        pinned_knowledge_ids: Any = _UNSET,
+    ) -> dict[str, Any]:
+        """Partially update per-chat ``system_instructions`` and/or ``pinned_knowledge_ids``."""
+        eff_inst: Any = _UNSET
+        if system_instructions is not _UNSET:
+            if system_instructions is None:
+                eff_inst = None
+            elif not isinstance(system_instructions, str):
+                raise ValueError("自定义指令格式不正确")
+            else:
+                clean = system_instructions.strip()
+                if len(clean) > MAX_SYSTEM_INSTRUCTIONS_CHARS:
+                    raise ValueError(f"自定义指令最多 {MAX_SYSTEM_INSTRUCTIONS_CHARS} 个字符")
+                eff_inst = clean or None
+
+        eff_kb: Any = _UNSET
+        if pinned_knowledge_ids is not _UNSET:
+            if pinned_knowledge_ids is None:
+                eff_kb = []
+            elif not isinstance(pinned_knowledge_ids, (list, tuple)):
+                raise ValueError("置顶知识库文档列表格式不正确")
+            else:
+                deduped: list[str] = []
+                seen: set[str] = set()
+                for item in pinned_knowledge_ids:
+                    if item is None:
+                        continue
+                    if not isinstance(item, str):
+                        raise ValueError("置顶知识库文档 ID 格式不正确")
+                    doc_id = item.strip()
+                    if doc_id and doc_id not in seen:
+                        seen.add(doc_id)
+                        deduped.append(doc_id)
+                if len(deduped) > MAX_PINNED_KNOWLEDGE_DOCS:
+                    raise ValueError(f"每个对话最多置顶 {MAX_PINNED_KNOWLEDGE_DOCS} 篇知识库文档")
+                eff_kb = deduped
+
+        with self._lock:
+            index = self._read_index()
+            if chat_id not in index:
+                raise ValueError("找不到这个对话")
+            meta = index[chat_id]
+            if eff_inst is not _UNSET:
+                if eff_inst is None:
+                    meta.pop("system_instructions", None)
+                else:
+                    meta["system_instructions"] = eff_inst
+            if eff_kb is not _UNSET:
+                if eff_kb:
+                    meta["pinned_knowledge_ids"] = eff_kb
+                else:
+                    meta.pop("pinned_knowledge_ids", None)
+            self._write_index(index)
+            cur_inst = str(meta.get("system_instructions") or "").strip() or None
+            cur_kb = [
+                str(x).strip()
+                for x in (meta.get("pinned_knowledge_ids") or ())
+                if isinstance(x, str) and x.strip()
+            ][:MAX_PINNED_KNOWLEDGE_DOCS]
+            return {"system_instructions": cur_inst, "pinned_knowledge_ids": cur_kb}
+
+    def remove_pinned_knowledge(self, doc_id: str) -> int:
+        """Remove a deleted knowledge ``doc_id`` from all chats' ``pinned_knowledge_ids``."""
+        target = str(doc_id or "").strip()
+        if not target:
+            return 0
+        updated = 0
+        with self._lock:
+            index = self._read_index()
+            for meta in index.values():
+                if not isinstance(meta, dict):
+                    continue
+                pinned = meta.get("pinned_knowledge_ids")
+                if not isinstance(pinned, list):
+                    continue
+                kept = [str(x).strip() for x in pinned if isinstance(x, str) and x.strip() and x.strip() != target]
+                if kept != pinned:
+                    if kept:
+                        meta["pinned_knowledge_ids"] = kept
+                    else:
+                        meta.pop("pinned_knowledge_ids", None)
+                    updated += 1
+            if updated:
+                self._write_index(index)
+        return updated
 
     def prune_empty(self, protected_ids: Optional[set[str]] = None) -> list[str]:
         """Atomically delete unpinned empty side chats outside ``protected_ids`` and return removed IDs."""

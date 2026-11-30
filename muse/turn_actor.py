@@ -9,7 +9,7 @@ import logging
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -51,6 +51,8 @@ class InboundMessage:
     files: list[tuple[str, str]] = field(default_factory=list)
     internal: bool = False
     is_retry: bool = False
+    model_override: Optional[dict[str, Any]] = None
+    persist_override: bool = False
 
 
 @dataclass(slots=True)
@@ -129,6 +131,7 @@ class ChatTurnActor:
         self._completed_tool_ids: set[str] = set()
         self._streamer: Optional[DraftSegmentStreamer] = None
         self._model_override: Optional[dict[str, Any]] = None
+        self._last_model_meta: Optional[dict[str, Any]] = None
         self._renew_timer: Optional[asyncio.TimerHandle] = None
         self._idle_event = asyncio.Event()
         self._idle_event.set()
@@ -477,7 +480,9 @@ class ChatTurnActor:
     async def submit_internal(self, text: str) -> str:
         return await self.submit(text, uuid.uuid4().hex, internal=True, emit_user_message=False)
 
-    async def regenerate(self, turn_id: str) -> str:
+    async def regenerate(
+        self, turn_id: str, *, model_override: Optional[dict[str, Any]] = None, persist_override: bool = False
+    ) -> str:
         """重新生成: rollback `turn_id` in `ChatStore` & `muse.db` and re-run reusing `turn_id`."""
         if self.active_turn_id is not None or self._phase != "idle":
             raise ValueError("还在回复，等它说完再重新生成")
@@ -502,7 +507,10 @@ class ChatTurnActor:
         if not orig_text:
             active_rows = self.db.get_messages(session_id, active_only=True)
             orig_text = next((str(r.get("content") or "") for r in reversed(active_rows) if r.get("role") in ("user", "tool") and r.get("content")), "")
-        self._launch_turn(InboundMessage(text=orig_text, turn_id=turn_id, is_retry=True))
+        self._launch_turn(InboundMessage(
+            text=orig_text, turn_id=turn_id, is_retry=True,
+            model_override=dict(model_override) if model_override is not None else None, persist_override=bool(persist_override),
+        ))
         return turn_id
 
     async def _begin_slash_confirm(self, command: str, turn_id: str) -> None:
@@ -587,9 +595,25 @@ class ChatTurnActor:
         self._phase = "llm"
         self._runner_task = asyncio.get_running_loop().create_task(self._run_turn_wrapper(msg))
 
+    @contextlib.contextmanager
+    def _temp_model_scope(self, msg: InboundMessage) -> Iterator[None]:
+        if msg.model_override is None:
+            yield
+            return
+        prev_ov, prev_win = self._model_override, self.context_window
+        self._model_override = dict(msg.model_override) if msg.model_override else None
+        ctx_len = (self._model_override or {}).get("context_length")
+        self.context_window = ctx_len if isinstance(ctx_len, int) and ctx_len > 0 else (128_000 if msg.model_override == {} else prev_win)
+        try:
+            yield
+        finally:
+            if not msg.persist_override:
+                self._model_override, self.context_window = prev_ov, prev_win
+
     async def _run_turn_wrapper(self, msg: InboundMessage) -> None:
         try:
-            await self._execute_turn(msg)
+            with self._temp_model_scope(msg):
+                await self._execute_turn(msg)
         finally:
             self._runner_task = self._cancel_scope = self._streamer = None
             self._active_tool_calls, self._completed_tool_ids, self._phase = [], set(), "idle"
@@ -693,13 +717,13 @@ class ChatTurnActor:
                     )
 
                     if not tool_calls:
-                        final_text, media = await streamer.close_segment(final_raw=raw_text, for_tools=False, sources=turn_sources or None)
+                        final_text, media = await streamer.close_segment(final_raw=raw_text, for_tools=False, sources=turn_sources or None, model_meta=msg_extra.get("model_meta"))
                         await streamer.flush_media(media, reply_context=final_text)
                         last_final_text = final_text or raw_text
                         self._flush_deferred_proactive(session_id)
                         break
 
-                    pre_text, media = await streamer.close_segment(final_raw=raw_text, for_tools=True)
+                    pre_text, media = await streamer.close_segment(final_raw=raw_text, for_tools=True, model_meta=msg_extra.get("model_meta"))
                     await streamer.flush_media(media, reply_context=pre_text)
                     self._phase, self._active_tool_calls, self._completed_tool_ids = "tools", list(tool_calls), set()
                     clarify_files_b: list[tuple[str, str]] = []
@@ -898,11 +922,17 @@ class ChatTurnActor:
         finally:
             self._overflow_retried = False
 
+    def _resolve_turn_model_meta(self) -> Optional[dict[str, Any]]:
+        with contextlib.suppress(Exception):
+            from companion.modules.models import resolve_actor_model_meta
+            return resolve_actor_model_meta(self)
+        return None
+
     async def _consume_llm_stream(
         self, messages: list[dict[str, Any]], turn_id: str, streamer: DraftSegmentStreamer, scope: CancelScope,
     ) -> tuple[str, list[dict[str, Any]], dict[str, Any], Any]:
         raw_parts, reasoning_parts, tool_calls, thinking_blocks, encrypted_items = [], [], [], [], []
-        msg_extra_content, usage = None, None
+        msg_extra_content, usage, self._last_model_meta = None, None, None
         async for ev in self.stream_llm(messages=messages, model_override=self._model_override, cancel_scope=scope):
             scope.check()
             etype = type(ev).__name__
@@ -944,6 +974,7 @@ class ChatTurnActor:
             ("extra_content", msg_extra_content),
             ("reasoning_details", thinking_blocks or None),
             ("codex_reasoning_items", encrypted_items or None),
+            ("model_meta", self._resolve_turn_model_meta()),
         )
         return "".join(raw_parts), tool_calls, {k: v for k, v in raw_extra if v is not None}, usage
 

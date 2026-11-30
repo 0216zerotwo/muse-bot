@@ -442,6 +442,10 @@ async def delete_message(
     if callable(del_turn_fn):
         await del_turn_fn(chat_id, eff_turn, role=role)
     await asyncio.to_thread(_cleanup_deleted_turn_db, adapter, chat_id, eff_turn)
+    prune_fn = getattr(getattr(adapter, "media", None), "prune_unreferenced", None)
+    if callable(prune_fn):
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(prune_fn, adapter.store)
     return {"sessions": await asyncio.to_thread(adapter.store.list)}
 
 
@@ -596,6 +600,10 @@ async def edit_and_resubmit(
 
     await asyncio.to_thread(adapter.store.replace_events, chat_id, kept_events)
     await asyncio.to_thread(_truncate_muse_db_for_edit, adapter, chat_id, eff_turn, kept_turn_ids)
+    prune_fn = getattr(getattr(adapter, "media", None), "prune_unreferenced", None)
+    if callable(prune_fn):
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(prune_fn, adapter.store)
 
     new_turn_id = uuid.uuid4().hex
     submit_fn = getattr(adapter, "submit", None)

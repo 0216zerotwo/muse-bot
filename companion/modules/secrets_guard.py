@@ -11,6 +11,8 @@ and self-modifying ``musebot`` / ``hermes`` commands.
 from __future__ import annotations
 
 import contextlib
+import ntpath
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -90,6 +92,44 @@ def _without_http_urls(text: str) -> str:
     return _HTTP_URL.sub(" ", text) if ("http://" in text.lower() or "https://" in text.lower()) else text
 
 
+_SHELL_SPLIT_RE = re.compile(r"[^\s'\"`()<>|;&=]+")
+
+
+def _expand_variants(raw: str) -> list[str]:
+    """Return ``raw`` plus env-var-expanded variants aligned with ``muse/tools/files.py``."""
+    variants = [raw]
+    expanded = os.path.expandvars(raw)
+    if expanded != raw:
+        variants.append(expanded)
+    if os.name != "nt" and "%" in raw:
+        nt_expanded = ntpath.expandvars(raw)
+        if nt_expanded != raw and nt_expanded not in variants:
+            variants.append(nt_expanded)
+            if "\\" in nt_expanded:
+                variants.append(nt_expanded.replace("\\", "/"))
+    return variants
+
+
+def _resolve_expanded_path(text: str) -> Path:
+    expanded = os.path.expandvars(os.path.expanduser(text))
+    if expanded != text:
+        expanded = os.path.expanduser(expanded)
+    if os.name != "nt" and "%" in expanded:
+        nt_expanded = ntpath.expandvars(expanded)
+        if nt_expanded != expanded:
+            expanded = os.path.expanduser(nt_expanded.replace("\\", "/"))
+    return Path(expanded).resolve()
+
+
+def _path_candidates(text: str) -> list[str]:
+    out = [text]
+    if any(ch in text for ch in (" ", "\t", '"', "'", "=", "<", ">", "|", ";", "&", "(", ")")):
+        for tok in _SHELL_SPLIT_RE.findall(text):
+            if tok != text and ("/" in tok or "\\" in tok) and len(tok) <= 1024:
+                out.append(tok)
+    return out
+
+
 def is_secret_path(path_or_text: str | Path) -> bool:
     """True when ``path_or_text`` names or resolves to a protected secret file or directory."""
     raw = str(path_or_text or "").strip()
@@ -104,53 +144,71 @@ def is_secret_path(path_or_text: str | Path) -> bool:
         return True
     if "\n" in raw or "\r" in raw or len(raw) > 1024:
         return False
-    with contextlib.suppress(OSError, RuntimeError, ValueError):
-        resolved = Path(raw).expanduser().resolve()
-        if _PROTECTED.search(str(resolved)) or _PROTECTED.search(resolved.as_posix()):
+    homes = _candidate_homes()
+    for variant in _expand_variants(raw):
+        v_lower = variant.lower()
+        if v_lower.startswith("file://"):
             return True
-        for home in _candidate_homes():
-            protected_roots = (
-                home / ".env",
-                home / "muse.db",
-                home / "muse.db-wal",
-                home / "muse.db-shm",
-                home / "state.db",
-                home / "state.db-wal",
-                home / "state.db-shm",
-                home / "auth.json",
-                home / "vault",
-                home / "companion" / "media.key",
-                home / "companion" / "devices.json",
-                home / "companion" / "triggers.json",
-                home / "companion" / "vault-keys.json",
-                home / "companion" / "approval-grants.json",
-                home / "companion" / "approvals",
-                home / "companion" / "push",
-                home / "companion" / "mcp" / "browser" / "browser-profile",
-            )
-            for target in protected_roots:
-                if resolved == target or target in resolved.parents:
+        if v_lower.startswith(_URL_SCHEMES):
+            continue
+        if "\n" in variant or "\r" in variant or len(variant) > 1024:
+            continue
+        if _PROTECTED.search(_without_http_urls(variant)):
+            return True
+        for p_text in _path_candidates(variant):
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                resolved = _resolve_expanded_path(p_text)
+                if _PROTECTED.search(str(resolved)) or _PROTECTED.search(resolved.as_posix()):
                     return True
+                for home in homes:
+                    protected_roots = (
+                        home / ".env",
+                        home / "muse.db",
+                        home / "muse.db-wal",
+                        home / "muse.db-shm",
+                        home / "state.db",
+                        home / "state.db-wal",
+                        home / "state.db-shm",
+                        home / "auth.json",
+                        home / "vault",
+                        home / "companion" / "media.key",
+                        home / "companion" / "devices.json",
+                        home / "companion" / "triggers.json",
+                        home / "companion" / "vault-keys.json",
+                        home / "companion" / "approval-grants.json",
+                        home / "companion" / "approvals",
+                        home / "companion" / "push",
+                        home / "companion" / "mcp" / "browser" / "browser-profile",
+                    )
+                    for target in protected_roots:
+                        if resolved == target or target in resolved.parents:
+                            return True
     return False
 
 
 def _targets_protected_config(texts: list[str]) -> bool:
     homes = _candidate_homes()
-    if not homes:
-        return False
     for text in texts:
         raw = text.strip()
         if not raw or "\n" in raw or "\r" in raw or len(raw) > 1024:
             continue
-        if "config.yaml" not in raw and "plugins" not in raw:
-            continue
-        with contextlib.suppress(OSError, RuntimeError, ValueError):
-            resolved = Path(raw).expanduser().resolve()
-            for home in homes:
-                config_file = home / "config.yaml"
-                plugins_dir = home / "plugins"
-                if resolved == config_file or plugins_dir == resolved or plugins_dir in resolved.parents:
-                    return True
+        for variant in _expand_variants(raw):
+            if "\n" in variant or "\r" in variant or len(variant) > 1024:
+                continue
+            if _SELF_CHANGE.search(_without_http_urls(variant)):
+                return True
+            if not homes or ("config.yaml" not in variant and "plugins" not in variant):
+                continue
+            for p_text in _path_candidates(variant):
+                if "config.yaml" not in p_text and "plugins" not in p_text:
+                    continue
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
+                    resolved = _resolve_expanded_path(p_text)
+                    for home in homes:
+                        config_file = home / "config.yaml"
+                        plugins_dir = home / "plugins"
+                        if resolved == config_file or plugins_dir == resolved or plugins_dir in resolved.parents:
+                            return True
     return False
 
 

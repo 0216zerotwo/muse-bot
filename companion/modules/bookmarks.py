@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import random
 import re
 import sqlite3
+import stat
 import threading
 import time
 import uuid
@@ -250,6 +252,16 @@ def _tx_on(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         conn.execute("COMMIT")
 
 
+def _secure_db_files(db_path: Path) -> None:
+    if os.name == "nt":
+        return
+    for cand in (db_path, db_path.with_name(f"{db_path.name}-wal"), db_path.with_name(f"{db_path.name}-shm")):
+        with contextlib.suppress(OSError):
+            st = os.lstat(cand)
+            if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode):
+                os.chmod(cand, 0o600)
+
+
 @contextmanager
 def _open_db(home: Path | str | None = None) -> Iterator[tuple[sqlite3.Connection, str]]:
     db_path = bookmarks_db_path(home)
@@ -276,16 +288,19 @@ def _open_db(home: Path | str | None = None) -> Iterator[tuple[sqlite3.Connectio
                     time.sleep(random.uniform(0.01, 0.05))
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
+            _secure_db_files(db_path)
             with _tx_on(conn):
                 for stmt in _SCHEMA_SQL.strip().split(";"):
                     if stmt.strip():
                         conn.execute(stmt.strip())
                 tokenizer = _ensure_fts_table(conn)
                 conn.execute(_FTS_DELETE_TRIGGER_SQL.strip())
+            _secure_db_files(db_path)
             yield conn, tokenizer
         finally:
             with contextlib.suppress(Exception):
                 conn.close()
+            _secure_db_files(db_path)
 
 
 def _extract_query_terms(query: str) -> tuple[list[str], list[str]]:

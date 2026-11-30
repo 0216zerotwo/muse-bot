@@ -135,6 +135,20 @@ EXPECTED_MUTATIONS: frozenset[str] = frozenset({
     "settings.mcp.tools",
 })
 
+EXPECTED_CHATS_CHANGE_ACTIONS: frozenset[str] = frozenset({
+    "archive",
+    "delete",
+    "delete_message",
+    "edit_message",
+    "fork",
+    "pin",
+    "prune_empty",
+    "regenerate",
+    "rename",
+    "set_instructions",
+    "set_model",
+})
+
 FORBIDDEN_LEGACY_IMPORTS: frozenset[str] = frozenset({
     "hermes",
     "hermes_cli",
@@ -274,10 +288,31 @@ class WireAndSeamContractTest(unittest.TestCase):
         pkg = _companion_pkg()
         server_mod = importlib.import_module(f"{pkg}.server")
         self.assertEqual(frozenset(server_mod.MUTATIONS.keys()), EXPECTED_MUTATIONS)
+        self.assertEqual(server_mod.CHATS_CHANGE_ACTIONS, EXPECTED_CHATS_CHANGE_ACTIONS)
         for name, handler in server_mod.MUTATIONS.items():
             with self.subTest(mutation=name):
                 self.assertTrue(callable(handler))
                 self.assertTrue(inspect.iscoroutinefunction(handler))
+
+    def test_sessions_summary_exposes_wave7_instructions_and_context_fields(self):
+        folder = temp_dir("companion-w7-wire-")
+        server_mod, adapter = _make_stub_adapter(folder, with_web_dist=True)
+        chat_id = adapter.store.create()
+        adapter.store.set_instructions(chat_id, system_instructions="简明扼要")
+        app = server_mod.build_app(adapter)
+
+        with TestClient(app, client=("127.0.0.1", 51234), base_url="http://127.0.0.1:8766") as client:
+            boot = client.get("/webui/bootstrap").json()
+            headers = {"Authorization": f"Bearer {boot['api_token']}"}
+            sessions = client.get("/api/sessions", headers=headers).json()["sessions"]
+            row = next(s for s in sessions if s["key"] == f"websocket:{chat_id}")
+            self.assertEqual(row["system_instructions"], "简明扼要")
+            self.assertTrue(row["has_instructions"])
+            self.assertEqual(row["pinned_knowledge_ids"], [])
+
+            ctx = client.get(f"/api/sessions/websocket:{chat_id}/context", headers=headers).json()
+            self.assertEqual(ctx["system_instructions"], "简明扼要")
+            self.assertEqual(ctx["pinned_knowledge"], [])
 
     def test_bootstrap_and_thread_etag_304_wire_invariants(self):
         folder = temp_dir("companion-etag-")
