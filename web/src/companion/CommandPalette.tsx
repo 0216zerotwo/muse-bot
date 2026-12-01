@@ -37,6 +37,7 @@ import {
   type SearchScope,
 } from "./companion-api";
 import { TABS, type MuseTab } from "./muse/Shell";
+import type { ExportFormat } from "./exportThread";
 import { useBackKey, useDialogFocus } from "./Screen";
 import type { SettingsPage } from "./Settings";
 
@@ -60,7 +61,7 @@ export interface CommandPaletteProps {
   onPruneEmptyChats?: () => void;
   emptySideChatCount?: number;
   onOpenMemory: () => void;
-  onExportChat: () => void;
+  onExportChat: (format?: ExportFormat) => void;
   onUsePrompt?: (text: string) => void;
   onToggleTheme?: () => void;
   onJumpToHit: (hit: ChatSearchHit) => void;
@@ -539,18 +540,44 @@ export function CommandPalette({
       });
     }
     if (canExport) {
-      items.push({
-        id: "action:export",
-        section: "快捷操作",
-        label: "导出当前对话",
-        detail: `${activeChatTitle || "当前对话"} · Markdown`,
-        keywords: "导出 对话 export markdown md 分享",
-        icon: <Download className="h-4 w-4" aria-hidden="true" />,
-        run: () => {
-          onClose();
-          onExportChat();
+      items.push(
+        {
+          id: "action:export",
+          section: "快捷操作",
+          label: "导出当前对话",
+          detail: `${activeChatTitle || "当前对话"} · Markdown`,
+          keywords: "导出 对话 export markdown md 分享",
+          icon: <Download className="h-4 w-4" aria-hidden="true" />,
+          run: () => {
+            onClose();
+            onExportChat();
+          },
         },
-      });
+        {
+          id: "action:export-html",
+          section: "快捷操作",
+          label: "导出离线网页 (.html)",
+          detail: `${activeChatTitle || "当前对话"} · 单文件离线 HTML`,
+          keywords: "导出 离线 网页 export html report 分享",
+          icon: <Download className="h-4 w-4" aria-hidden="true" />,
+          run: () => {
+            onClose();
+            onExportChat("html");
+          },
+        },
+        {
+          id: "action:export-json",
+          section: "快捷操作",
+          label: "导出结构化数据 (.json)",
+          detail: `${activeChatTitle || "当前对话"} · JSON`,
+          keywords: "导出 对话 export json 数据 备份",
+          icon: <Download className="h-4 w-4" aria-hidden="true" />,
+          run: () => {
+            onClose();
+            onExportChat("json");
+          },
+        },
+      );
     }
     items.push({
       id: "action:theme",

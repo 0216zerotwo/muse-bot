@@ -27,6 +27,7 @@ import {
   fetchKnowledge,
   ingestKnowledgeUrl,
   readKnowledgeDocument,
+  updateKnowledgeContent,
   updateKnowledgeDocument,
   uploadKnowledgeFile,
   type KnowledgeDocument,
@@ -180,23 +181,56 @@ export function KnowledgeVault({
   const [readerDetail, setReaderDetail] = useState<KnowledgeDocumentDetail | null>(null);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
+  const [editingContent, setEditingContent] = useState(false);
+  const [contentTitleDraft, setContentTitleDraft] = useState("");
+  const [contentCollectionDraft, setContentCollectionDraft] = useState("");
+  const [contentBodyDraft, setContentBodyDraft] = useState("");
+  const [savingContent, setSavingContent] = useState(false);
+  const [contentEditError, setContentEditError] = useState<string | null>(null);
+  const [contentSavedNotice, setContentSavedNotice] = useState<string | null>(null);
+  const readerSeqRef = useRef(0);
+
+  const closeDocumentReader = useCallback(() => {
+    readerSeqRef.current += 1;
+    setReaderDoc(null);
+    setReaderDetail(null);
+    setReaderLoading(false);
+    setReaderError(null);
+    setEditingContent(false);
+    setContentEditError(null);
+    setContentSavedNotice(null);
+  }, []);
 
   const openDocumentReader = useCallback(
     async (doc: KnowledgeDocument) => {
+      const seq = ++readerSeqRef.current;
       setReaderDoc(doc);
       setReaderDetail(null);
       setReaderLoading(true);
       setReaderError(null);
+      setEditingContent(false);
+      setContentEditError(null);
+      setContentSavedNotice(null);
       try {
         const detail = await readKnowledgeDocument(client, doc.id);
+        if (seq !== readerSeqRef.current) return;
         setReaderDetail(detail);
+        if (detail.document) setReaderDoc(detail.document);
       } catch (err: unknown) {
+        if (seq !== readerSeqRef.current) return;
         setReaderError(err instanceof Error ? err.message : String(err));
       } finally {
-        setReaderLoading(false);
+        if (seq === readerSeqRef.current) setReaderLoading(false);
       }
     },
     [client],
+  );
+
+  useEffect(
+    () => () => {
+      readerSeqRef.current += 1;
+    },
+    [],
   );
 
   const copySnippet = useCallback((key: string, text: string) => {
@@ -433,10 +467,111 @@ export function KnowledgeVault({
       const next = await deleteKnowledgeDocument(client, docId, collection || undefined);
       applyListUpdate(next);
       setConfirmDeleteId(null);
+      if (readerDoc?.id === docId) {
+        closeDocumentReader();
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const readerIsEditable =
+    readerDetail !== null && (readerDetail.editable ?? readerDetail.document?.editable) !== false;
+
+  const startContentEdit = () => {
+    if (!readerDoc || !readerDetail || !readerIsEditable) return;
+    const rawBody =
+      typeof readerDetail.content === "string"
+        ? readerDetail.content
+        : typeof readerDetail.document?.content === "string"
+          ? readerDetail.document.content
+          : readerDetail.chunks.map((chunk) => chunk.content).join("\n\n");
+    setContentTitleDraft(readerDetail.document?.title ?? readerDoc.title);
+    setContentCollectionDraft(readerDetail.document?.collection ?? readerDoc.collection);
+    setContentBodyDraft(rawBody);
+    setContentEditError(null);
+    setContentSavedNotice(null);
+    setEditingContent(true);
+  };
+
+  const submitContentEdit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!readerDoc || savingContent) return;
+    const nextBody = contentBodyDraft.trim();
+    if (!nextBody) {
+      setContentEditError("正文内容不能为空");
+      return;
+    }
+    const seq = ++readerSeqRef.current;
+    setSavingContent(true);
+    setContentEditError(null);
+    try {
+      const targetId = readerDoc.id;
+      const nextTitle = contentTitleDraft.trim() || readerDoc.title;
+      const nextCollection = contentCollectionDraft.trim() || readerDoc.collection;
+      const res = await updateKnowledgeContent(
+        client,
+        targetId,
+        {
+          content: contentBodyDraft,
+          title: nextTitle,
+          collection: nextCollection,
+        },
+        collection || undefined,
+      );
+      if (seq !== readerSeqRef.current) return;
+      applyListUpdate(res, res.document?.collection ?? nextCollection);
+      const updatedDoc = res.document ?? { ...readerDoc, title: nextTitle, collection: nextCollection };
+      setReaderDoc(updatedDoc);
+      if (Array.isArray(res.chunks)) {
+        const nextContent =
+          typeof res.content === "string"
+            ? res.content
+            : typeof res.document?.content === "string"
+              ? res.document.content
+              : contentBodyDraft;
+        const nextEditable =
+          res.editable ?? res.document?.editable ?? readerDetail?.editable ?? readerDetail?.document?.editable;
+        setReaderDetail({
+          document: updatedDoc,
+          chunks: res.chunks,
+          content: nextContent,
+          editable: nextEditable,
+        });
+      } else {
+        try {
+          const fresh = await readKnowledgeDocument(client, updatedDoc.id);
+          if (seq === readerSeqRef.current) {
+            setReaderDetail(fresh);
+            if (fresh.document) setReaderDoc(fresh.document);
+          }
+        } catch {
+          // Keep optimistic content if refresh read transiently fails.
+          setReaderDetail((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  document: updatedDoc,
+                  content: contentBodyDraft,
+                }
+              : prev,
+          );
+        }
+      }
+      if (seq === readerSeqRef.current) {
+        setEditingContent(false);
+        setContentSavedNotice("已保存修改并重新分块索引");
+      }
+    } catch (err: unknown) {
+      if (seq === readerSeqRef.current) {
+        setContentEditError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (seq === readerSeqRef.current) {
+        setSavingContent(false);
+      }
     }
   };
 
@@ -972,7 +1107,7 @@ export function KnowledgeVault({
 
       <MuseSheet
         open={readerDoc !== null}
-        onClose={() => setReaderDoc(null)}
+        onClose={closeDocumentReader}
         title={readerDoc?.title ?? "知识库文档"}
       >
         {readerDoc && (
@@ -993,8 +1128,31 @@ export function KnowledgeVault({
               <span>{readerDoc.filename}</span>
               <span>· {readerDetail?.chunks.length ?? readerDoc.chunk_count} 个分块</span>
               <span>· {fileSize(readerDoc.size_bytes)}</span>
+              {!readerLoading && !readerError && readerIsEditable && !editingContent && (
+                <button
+                  type="button"
+                  data-testid="knowledge-edit-content-btn"
+                  onClick={startContentEdit}
+                  className="c-pressable ml-auto inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold"
+                  style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  编辑正文
+                </button>
+              )}
             </div>
-            {isWebDocument(readerDoc) && (() => {
+            {contentSavedNotice && !editingContent && (
+              <div
+                role="status"
+                data-testid="knowledge-content-saved-notice"
+                className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[12.5px]"
+                style={{ background: "var(--c-fill)" }}
+              >
+                <Check className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-online)" }} aria-hidden="true" />
+                <span>{contentSavedNotice}</span>
+              </div>
+            )}
+            {isWebDocument(readerDoc) && !editingContent && (() => {
               const readerSourceUrl = safeExternalHttpUrl(readerDetail?.document.source_ref ?? readerDoc.source_ref);
               if (!readerSourceUrl) return null;
               return (
@@ -1026,7 +1184,88 @@ export function KnowledgeVault({
               );
             })()}
 
-            {readerLoading ? (
+            {editingContent ? (
+              <form
+                onSubmit={(e) => void submitContentEdit(e)}
+                data-testid="knowledge-content-editor"
+                className="flex flex-col gap-2.5"
+              >
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <label className="flex min-w-0 flex-[1.5] flex-col gap-1">
+                    <span className="c-muted text-[11.5px]">文档标题</span>
+                    <input
+                      type="text"
+                      value={contentTitleDraft}
+                      onChange={(e) => setContentTitleDraft(e.target.value)}
+                      disabled={savingContent}
+                      aria-label="编辑知识库正文标题"
+                      className="min-h-9 rounded-xl px-3 text-[13.5px] outline-none"
+                      style={{ background: "var(--c-fill)" }}
+                    />
+                  </label>
+                  <label className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="c-muted text-[11.5px]">分组</span>
+                    <input
+                      type="text"
+                      value={contentCollectionDraft}
+                      onChange={(e) => setContentCollectionDraft(e.target.value)}
+                      disabled={savingContent}
+                      list="kb-collection-suggestions"
+                      aria-label="编辑知识库正文分组"
+                      className="min-h-9 rounded-xl px-3 text-[13.5px] outline-none"
+                      style={{ background: "var(--c-fill)" }}
+                    />
+                  </label>
+                </div>
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="c-muted text-[11.5px]">文档正文（保存后自动重切分并更新全文检索）</span>
+                    <span className="c-muted text-[11px] tabular-nums">{contentBodyDraft.length} 字</span>
+                  </div>
+                  <textarea
+                    value={contentBodyDraft}
+                    onChange={(e) => {
+                      setContentBodyDraft(e.target.value);
+                      if (contentEditError) setContentEditError(null);
+                    }}
+                    rows={12}
+                    disabled={savingContent}
+                    aria-label="编辑知识库文档正文"
+                    data-testid="knowledge-content-textarea"
+                    className="c-card w-full resize-y rounded-2xl px-3.5 py-3 font-mono text-[13px] leading-relaxed outline-none ring-1 ring-[var(--c-border)] focus:ring-2 focus:ring-[var(--c-primary)]"
+                  />
+                </label>
+                {contentEditError && (
+                  <p className="c-danger flex items-center gap-1.5 text-[12.5px]" role="alert">
+                    <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {contentEditError}
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingContent}
+                    onClick={() => {
+                      setEditingContent(false);
+                      setContentEditError(null);
+                    }}
+                    className="c-pressable min-h-9 rounded-full px-4 text-[13px]"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="knowledge-save-content-btn"
+                    disabled={savingContent || !contentBodyDraft.trim()}
+                    className="c-primary inline-flex min-h-9 items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold disabled:opacity-50"
+                  >
+                    {savingContent && <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+                    {savingContent ? "保存并索引中…" : "保存并重索引"}
+                  </button>
+                </div>
+              </form>
+            ) : readerLoading ? (
               <div className="flex items-center justify-center gap-2 py-10 text-[13.5px] c-muted" role="status">
                 <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 正在加载全文分块…
@@ -1087,7 +1326,7 @@ export function KnowledgeVault({
                             type="button"
                             onClick={() => {
                               const quote = formatKnowledgeQuote(readerDoc.title, chunk.heading, chunk.content);
-                              setReaderDoc(null);
+                              closeDocumentReader();
                               onQuoteToAsk(quote, `结合「${readerDoc.title}」的这段内容，`);
                             }}
                             className="c-primary inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold"

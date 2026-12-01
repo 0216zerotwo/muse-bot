@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, Cpu, ListChecks, ListTree, Quote, Star, Target } from "lucide-react";
+import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, Cpu, ListChecks, ListTree, Quote, Sparkles, Star, Target } from "lucide-react";
 
 import { MarkdownText } from "@/components/MarkdownText";
 import { formatQuotedUserMessage, parseQuotedUserMessage } from "@/lib/user-message-quote";
@@ -345,6 +345,85 @@ function AnsweredBy({ route }: { route: ReplyRoute }) {
   );
 }
 
+/** Collapsible thinking disclosure rendered above an assistant reply when `message.reasoning` is present. */
+export function ReasoningBlock({
+  reasoning,
+  streaming = false,
+}: {
+  reasoning: string;
+  streaming?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trimmed = reasoning.trim();
+  if (!trimmed) return null;
+
+  const flatPreview = trimmed.replace(/\s+/g, " ");
+  const livePreview = flatPreview.length > 110 ? `…${flatPreview.slice(-110)}` : flatPreview;
+
+  return (
+    <div
+      data-testid="reasoning-block"
+      data-reasoning-streaming={streaming ? "true" : "false"}
+      className="c-card mb-0.5 flex max-w-[85%] flex-col overflow-hidden rounded-2xl border text-[12.5px]"
+      style={{
+        borderColor: "var(--c-border)",
+        background: "color-mix(in srgb, var(--c-fill) 55%, var(--c-surface))",
+      }}
+    >
+      <button
+        type="button"
+        data-testid="reasoning-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="c-pressable flex w-full items-center gap-2 px-3 py-2 text-left"
+      >
+        {streaming ? (
+          <span
+            data-testid="reasoning-pulse"
+            className="h-2 w-2 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
+            style={{ background: "var(--c-primary)" }}
+            aria-hidden="true"
+          />
+        ) : (
+          <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
+        )}
+        <span className="min-w-0 flex-1 truncate font-medium">
+          {streaming
+            ? "正在深度思考…"
+            : expanded
+              ? "已深度思考 · 点击收起"
+              : "已深度思考 · 点击展开"}
+        </span>
+        <span className="c-muted shrink-0 text-[11px] tabular-nums">{trimmed.length} 字</span>
+        <ChevronDown
+          className={`c-muted h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {streaming && !expanded && (
+        <p
+          data-testid="reasoning-live-preview"
+          className="c-muted line-clamp-2 border-t px-3 py-1.5 text-[12px] leading-relaxed"
+          style={{ borderColor: "var(--c-border)" }}
+        >
+          {livePreview}
+        </p>
+      )}
+
+      {expanded && (
+        <div
+          data-testid="reasoning-content"
+          className="c-muted max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t px-3 py-2.5 text-[12.5px] leading-relaxed"
+          style={{ borderColor: "var(--c-border)" }}
+        >
+          {trimmed}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Under a reply that took steps: how many and how long; a tap lists them (as 做过的事 does). */
 function TaskChip({ task }: { task: TurnTask }) {
   const [open, setOpen] = useState(false);
@@ -497,6 +576,9 @@ function ReplyTurn({
             {message.source?.label || "主动消息"}
           </span>
         )
+      )}
+      {message.reasoning?.trim() && (
+        <ReasoningBlock reasoning={message.reasoning} streaming={Boolean(message.reasoningStreaming)} />
       )}
       {showLongControls && (
         <div

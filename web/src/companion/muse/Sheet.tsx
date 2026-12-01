@@ -27,8 +27,8 @@ export function MuseSheet({
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useSheetDrag(panel, onClose, open);
-  useBackKey(onClose, open);
-  useDialogFocus(panel, open);
+  const screenId = useBackKey(onClose, open);
+  useDialogFocus(panel, open, screenId);
 
   if (!open) return null;
   return createPortal(

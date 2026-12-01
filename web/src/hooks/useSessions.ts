@@ -6,13 +6,14 @@ import {
   deleteSession as apiDeleteSession,
   fetchSessionAutomations,
   fetchWebuiThread,
-  listSessions,
+  listSessionsWithFolders,
 } from "@/lib/api";
 import { hasPendingAgentActivity } from "@/lib/activity-timeline";
 import { projectThreadEvents } from "@/lib/thread-event-projection";
 import { webuiThreadCache } from "@/lib/webui-thread-cache";
 import { readReloadSessions, writeReloadCache } from "@/lib/reload-cache";
 import type {
+  ChatFolder,
   ChatSummary,
   SessionAutomationJob,
   SessionDeleteResult,
@@ -201,6 +202,7 @@ function cachedHistoryState(
 /** Sidebar state: fetches the full session list and exposes create / delete actions. */
 export function useSessions(): {
   sessions: ChatSummary[];
+  folders: ChatFolder[];
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
@@ -217,6 +219,7 @@ export function useSessions(): {
 } {
   const { client, token } = useClient();
   const [sessions, setSessions] = useState<ChatSummary[]>(readReloadSessions);
+  const [folders, setFolders] = useState<ChatFolder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const tokenRef = useRef(token);
@@ -238,7 +241,7 @@ export function useSessions(): {
         while (refreshPendingRef.current) {
           refreshPendingRef.current = false;
           try {
-            const rows = await listSessions(tokenRef.current);
+            const { sessions: rows, folders: nextFolders } = await listSessionsWithFolders(tokenRef.current);
             const serverKeys = new Set(rows.map((row) => row.key));
             setSessions((prev) => {
               const byKey = new Map(prev.map((row) => [row.key, row]));
@@ -255,6 +258,7 @@ export function useSessions(): {
               ];
               return next.length === prev.length && next.every((row, index) => row === prev[index]) ? prev : next;
             });
+            setFolders((prev) => (JSON.stringify(prev) === JSON.stringify(nextFolders) ? prev : nextFolders));
             for (const key of Array.from(optimisticKeysRef.current)) {
               if (serverKeys.has(key)) optimisticKeysRef.current.delete(key);
             }
@@ -370,6 +374,7 @@ export function useSessions(): {
 
   return {
     sessions,
+    folders,
     loading,
     error,
     refresh,

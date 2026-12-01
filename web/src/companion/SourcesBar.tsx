@@ -1,6 +1,7 @@
 import { BookOpen, ExternalLink, Globe } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 
+import { KnowledgePreviewContext, parseKnowledgeHref } from "@/components/WebLink";
 import type { CitationSource } from "@/lib/types";
 
 import { MuseSheet } from "./muse/Sheet";
@@ -9,6 +10,10 @@ const MAX_INLINE_CHIPS = 4;
 
 export function isKnowledgeSource(source: CitationSource): boolean {
   return source.url.startsWith("#knowledge:") || (source.domain?.startsWith("知识库") ?? false);
+}
+
+export function knowledgeSourceDocId(source: CitationSource): string | null {
+  return parseKnowledgeHref(source.url);
 }
 
 export function isSafeHttpUrl(url: string): boolean {
@@ -34,9 +39,18 @@ function sourceBadgeNumber(source: CitationSource, index: number): number {
 
 /**
  * Perplexity-style compact source citation pills rendered under a reply,
- * paired with a full details drawer grouped by Knowledge Vault vs Web sources.
+ * paired with a full details drawer grouped by Knowledge Vault vs Web sources
+ * and one-click preview of `#knowledge:<docId>` original chunks.
  */
-export function SourcesBar({ sources }: { sources: CitationSource[] }) {
+export function SourcesBar({
+  sources,
+  onOpenKnowledgeDoc,
+}: {
+  sources: CitationSource[];
+  onOpenKnowledgeDoc?: (docId: string, title?: string) => void;
+}) {
+  const contextOpenKnowledge = useContext(KnowledgePreviewContext);
+  const openKnowledge = onOpenKnowledgeDoc ?? contextOpenKnowledge;
   const [sheetOpen, setSheetOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
 
@@ -72,6 +86,7 @@ export function SourcesBar({ sources }: { sources: CitationSource[] }) {
             const num = sourceBadgeNumber(source, index);
             const domain = sourceDomainLabel(source);
             const safeUrl = isSafeHttpUrl(source.url) ? source.url : null;
+            const docId = knowledge ? knowledgeSourceDocId(source) : null;
             const focused = focusedIndex === index;
             return (
               <li
@@ -105,6 +120,20 @@ export function SourcesBar({ sources }: { sources: CitationSource[] }) {
                           <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         </a>
                       )}
+                      {docId && openKnowledge && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSheetOpen(false);
+                            openKnowledge(docId, source.title);
+                          }}
+                          className="ml-auto inline-flex shrink-0 items-center gap-1 text-[12px] font-medium hover:underline"
+                          style={{ color: "var(--c-primary)" }}
+                        >
+                          <BookOpen className="h-3 w-3" aria-hidden="true" />
+                          查看原文分块
+                        </button>
+                      )}
                     </div>
                     <p className="mt-0.5 text-[14px] font-medium leading-snug">{source.title}</p>
                     {source.snippet && (
@@ -125,6 +154,7 @@ export function SourcesBar({ sources }: { sources: CitationSource[] }) {
       {inlineSources.map((source, index) => {
         const num = sourceBadgeNumber(source, index);
         const domain = sourceDomainLabel(source);
+        const docId = knowledgeSourceDocId(source);
         const pillClass =
           "c-card c-pressable inline-flex max-w-[180px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] leading-none transition-transform active:scale-95 motion-reduce:transition-none";
         const content = (
@@ -162,7 +192,13 @@ export function SourcesBar({ sources }: { sources: CitationSource[] }) {
             type="button"
             title={source.title}
             aria-label={`[${num}] ${domain}：${source.title}`}
-            onClick={() => openDetails(index)}
+            onClick={() => {
+              if (docId && openKnowledge) {
+                openKnowledge(docId, source.title);
+              } else {
+                openDetails(index);
+              }
+            }}
             className={pillClass}
           >
             {content}

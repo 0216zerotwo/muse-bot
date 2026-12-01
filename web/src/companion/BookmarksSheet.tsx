@@ -6,8 +6,10 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Hash,
   Loader2,
   Pencil,
+  Plus,
   Search,
   Star,
   StarOff,
@@ -27,6 +29,35 @@ import { MuseSheet } from "./muse/Sheet";
 import { dayLabel } from "./presentation";
 
 const SEARCH_DEBOUNCE_MS = 200;
+const MAX_TAGS_PER_BOOKMARK = 12;
+const MAX_TAG_LENGTH = 32;
+
+function normalizeTagToken(raw: string): string {
+  return raw.replace(/^#+/, "").replace(/\s+/g, " ").trim().slice(0, MAX_TAG_LENGTH);
+}
+
+function appendTags(existing: string[], rawInput: string): string[] {
+  const parts = rawInput
+    .split(/[,，\n]+/)
+    .map(normalizeTagToken)
+    .filter(Boolean);
+  if (parts.length === 0) return existing;
+  const next = [...existing];
+  const seen = new Set(next.map((t) => t.toLowerCase()));
+  for (const part of parts) {
+    if (next.length >= MAX_TAGS_PER_BOOKMARK) break;
+    const key = part.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      next.push(part);
+    }
+  }
+  return next;
+}
+
+function sameTags(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((val, idx) => val === b[idx]);
+}
 
 export interface BookmarksSheetProps {
   open: boolean;
@@ -39,7 +70,7 @@ export interface BookmarksSheetProps {
 
 /**
  * Lazy-loaded cross-session starred messages drawer/sheet.
- * Supports live search, editable personal notes, snapshot copying, un-starring,
+ * Supports live search, #tag filtering & editing, editable personal notes, snapshot copying, un-starring,
  * and cross-session jump back to the original turn (with graceful deleted-chat fallback).
  */
 export function BookmarksSheet({
@@ -50,6 +81,8 @@ export function BookmarksSheet({
 }: BookmarksSheetProps) {
   const { client, token } = useClient();
   const [bookmarks, setBookmarks] = useState<MessageBookmark[]>([]);
+  const [availableTags, setAvailableTags] = useState<string[]>([]);
+  const [selectedTag, setSelectedTag] = useState("");
   const [loading, setLoading] = useState(false);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +90,8 @@ export function BookmarksSheet({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const [tagsDraft, setTagsDraft] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -68,18 +103,30 @@ export function BookmarksSheet({
   const copyTimerRef = useRef<number | null>(null);
 
   const runFetch = useCallback(
-    (q: string) => {
+    (q: string, tag: string) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const trimmed = q.trim();
-      if (trimmed) setSearching(true);
+      if (trimmed || tag) setSearching(true);
       else setLoading((prev) => prev || bookmarks.length === 0);
 
-      fetchBookmarks(token, { query: trimmed || undefined, limit: 100, signal: controller.signal })
+      fetchBookmarks(token, {
+        query: trimmed || undefined,
+        tag: tag || undefined,
+        limit: 100,
+        signal: controller.signal,
+      })
         .then((payload) => {
           if (controller.signal.aborted) return;
-          setBookmarks(payload.bookmarks ?? []);
+          const rows = payload.bookmarks ?? [];
+          setBookmarks(rows);
+          if (Array.isArray(payload.tags)) {
+            setAvailableTags(payload.tags);
+          } else if (!tag && !trimmed) {
+            const derived = Array.from(new Set(rows.flatMap((row) => row.tags ?? []))).sort();
+            setAvailableTags(derived);
+          }
           setError(null);
         })
         .catch((err: unknown) => {
@@ -101,16 +148,19 @@ export function BookmarksSheet({
     if (!open) {
       abortRef.current?.abort();
       setQuery("");
+      setSelectedTag("");
       setEditingId(null);
       setNoteDraft("");
+      setTagsDraft([]);
+      setTagInput("");
       setActionError(null);
       setDeletedNoticeId(null);
       return;
     }
     const delay = query.trim() ? SEARCH_DEBOUNCE_MS : 0;
-    const timer = window.setTimeout(() => runFetch(query), delay);
+    const timer = window.setTimeout(() => runFetch(query, selectedTag), delay);
     return () => window.clearTimeout(timer);
-  }, [open, query, runFetch]);
+  }, [open, query, selectedTag, runFetch]);
 
   useEffect(
     () => () => {
@@ -135,7 +185,19 @@ export function BookmarksSheet({
   const startEditNote = (item: MessageBookmark) => {
     setEditingId(item.id);
     setNoteDraft(item.note || "");
+    setTagsDraft(Array.isArray(item.tags) ? [...item.tags] : []);
+    setTagInput("");
     setActionError(null);
+  };
+
+  const commitTagInput = () => {
+    if (!tagInput.trim()) return;
+    setTagsDraft((prev) => appendTags(prev, tagInput));
+    setTagInput("");
+  };
+
+  const removeDraftTag = (tagToRemove: string) => {
+    setTagsDraft((prev) => prev.filter((t) => t !== tagToRemove));
   };
 
   const saveNote = async (item: MessageBookmark) => {
@@ -144,15 +206,38 @@ export function BookmarksSheet({
     setActionError(null);
     try {
       const nextNote = noteDraft.trim();
-      const res = await updateBookmark(client, item.id, { note: nextNote });
-      if (Array.isArray(res.bookmarks) && !query.trim()) {
+      const finalTags = tagInput.trim() ? appendTags(tagsDraft, tagInput) : tagsDraft;
+      const originalTags = Array.isArray(item.tags) ? item.tags : [];
+      const tagsChanged = !sameTags(finalTags, originalTags);
+      const changes: { note?: string; tags?: string[] } = { note: nextNote };
+      if (tagsChanged) changes.tags = finalTags;
+
+      const res = await updateBookmark(client, item.id, changes);
+      if (Array.isArray(res.tags)) {
+        setAvailableTags(res.tags);
+      } else if (tagsChanged) {
+        setAvailableTags((prev) => Array.from(new Set([...prev, ...finalTags])).sort());
+      }
+      if (Array.isArray(res.bookmarks) && !query.trim() && !selectedTag) {
         setBookmarks(res.bookmarks);
       } else {
         setBookmarks((prev) =>
-          prev.map((row) => (row.id === item.id ? { ...row, note: nextNote, updated_at_ms: Date.now() } : row)),
+          prev
+            .map((row) =>
+              row.id === item.id
+                ? {
+                    ...row,
+                    note: nextNote,
+                    tags: tagsChanged ? finalTags : row.tags,
+                    updated_at_ms: Date.now(),
+                  }
+                : row,
+            )
+            .filter((row) => !selectedTag || (row.tags ?? []).includes(selectedTag)),
         );
       }
       setEditingId(null);
+      setTagInput("");
       onBookmarksChanged?.();
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -167,7 +252,10 @@ export function BookmarksSheet({
     setActionError(null);
     try {
       const res = await removeBookmark(client, { id: item.id });
-      if (Array.isArray(res.bookmarks) && !query.trim()) {
+      if (Array.isArray(res.tags)) {
+        setAvailableTags(res.tags);
+      }
+      if (Array.isArray(res.bookmarks) && !query.trim() && !selectedTag) {
         setBookmarks(res.bookmarks);
       } else {
         setBookmarks((prev) => prev.filter((row) => row.id !== item.id));
@@ -201,6 +289,9 @@ export function BookmarksSheet({
   };
 
   const trimmedQuery = query.trim();
+  const visibleTags = selectedTag && !availableTags.includes(selectedTag)
+    ? [selectedTag, ...availableTags]
+    : availableTags;
 
   return (
     <MuseSheet open={open} onClose={onClose} title="我的收藏">
@@ -213,7 +304,7 @@ export function BookmarksSheet({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="搜索收藏消息"
-            placeholder="搜索收藏正文、备注或对话标题…"
+            placeholder="搜索收藏正文、备注、标签或对话标题…"
             className="c-card min-h-10 w-full rounded-full pl-10 pr-10 text-[14px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
           />
           {searching ? (
@@ -232,6 +323,52 @@ export function BookmarksSheet({
             </button>
           ) : null}
         </div>
+
+        {/* #tags filter pills */}
+        {visibleTags.length > 0 && (
+          <div
+            data-testid="bookmark-tag-filter"
+            role="tablist"
+            aria-label="按标签筛选收藏"
+            className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedTag === ""}
+              onClick={() => setSelectedTag("")}
+              className="c-pressable min-h-8 shrink-0 rounded-full px-3 text-[12px] font-medium"
+              style={
+                selectedTag === ""
+                  ? { background: "var(--c-text)", color: "var(--c-bg)" }
+                  : { background: "var(--c-fill)", color: "var(--c-text)" }
+              }
+            >
+              全部
+            </button>
+            {visibleTags.map((tag) => {
+              const active = selectedTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedTag(active ? "" : tag)}
+                  className="c-pressable inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-full px-3 text-[12px] font-medium"
+                  style={
+                    active
+                      ? { background: "var(--c-primary)", color: "#fff" }
+                      : { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
+                  }
+                >
+                  <Hash className="h-3 w-3 opacity-80" aria-hidden="true" />
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {actionError && (
           <div className="c-card flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-[12.5px] c-danger" role="alert">
@@ -253,7 +390,7 @@ export function BookmarksSheet({
             <span className="c-danger min-w-0 flex-1 text-[13px]">读取收藏失败：{error}</span>
             <button
               type="button"
-              onClick={() => runFetch(query)}
+              onClick={() => runFetch(query, selectedTag)}
               className="c-pressable shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
               style={{ background: "var(--c-fill)" }}
             >
@@ -269,11 +406,15 @@ export function BookmarksSheet({
           <div className="c-card flex flex-col items-center gap-1.5 rounded-2xl px-5 py-9 text-center">
             <Star className="c-muted h-7 w-7 opacity-60" aria-hidden="true" />
             <p className="text-[15px] font-medium">
-              {trimmedQuery ? `没有找到与「${trimmedQuery}」相关的收藏` : "还没有收藏的消息"}
+              {selectedTag
+                ? `标签 #${selectedTag} 下暂无收藏`
+                : trimmedQuery
+                  ? `没有找到与「${trimmedQuery}」相关的收藏`
+                  : "还没有收藏的消息"}
             </p>
             <p className="c-muted max-w-xs text-[13px] leading-relaxed">
-              {trimmedQuery
-                ? "试试换个关键词，或清空搜索查看全部收藏。"
+              {selectedTag || trimmedQuery
+                ? "试试切换标签或清空搜索条件查看全部收藏。"
                 : "悬停或长按任意聊天消息，点星标即可跨会话沉淀重要回答与方案。"}
             </p>
           </div>
@@ -287,6 +428,7 @@ export function BookmarksSheet({
               const isCopied = copiedId === item.id;
               const isRemoving = removingId === item.id;
               const when = dayLabel(item.message_at_ms || item.created_at_ms);
+              const itemTags = Array.isArray(item.tags) ? item.tags : [];
 
               return (
                 <li
@@ -362,7 +504,24 @@ export function BookmarksSheet({
                     </div>
                   )}
 
-                  {/* Editable note */}
+                  {/* Read-only #tags badges */}
+                  {!isEditing && itemTags.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5" aria-label="收藏标签">
+                      {itemTags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setSelectedTag(selectedTag === tag ? "" : tag)}
+                          className="c-pressable inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium"
+                          style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                        >
+                          #{tag}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Editable note & tags */}
                   {isEditing ? (
                     <div className="flex flex-col gap-2 rounded-xl p-2.5" style={{ background: "var(--c-fill)" }}>
                       <input
@@ -384,6 +543,67 @@ export function BookmarksSheet({
                         autoFocus
                         className="min-h-9 w-full rounded-xl bg-transparent px-2 text-[13px] outline-none ring-1 ring-[var(--c-border)] focus:ring-2 focus:ring-[var(--c-primary)]"
                       />
+
+                      <div data-testid="bookmark-tags-editor" className="flex flex-col gap-1.5">
+                        {tagsDraft.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {tagsDraft.map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center gap-1 rounded-full py-0.5 pl-2 pr-1 text-[11.5px] font-medium"
+                                style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                              >
+                                #{tag}
+                                <button
+                                  type="button"
+                                  aria-label={`删除标签 ${tag}`}
+                                  onClick={() => removeDraftTag(tag)}
+                                  className="grid h-4 w-4 place-items-center rounded-full hover:bg-black/10"
+                                >
+                                  <X className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={tagInput}
+                            onChange={(e) => setTagInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.key === "Enter" || e.key === "," || e.key === "，") && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                commitTagInput();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setEditingId(null);
+                              }
+                            }}
+                            disabled={tagsDraft.length >= MAX_TAGS_PER_BOOKMARK}
+                            maxLength={64}
+                            aria-label="添加收藏标签"
+                            placeholder={
+                              tagsDraft.length >= MAX_TAGS_PER_BOOKMARK
+                                ? `最多 ${MAX_TAGS_PER_BOOKMARK} 个标签`
+                                : "添加标签（如 架构、灵感），回车添加…"
+                            }
+                            className="min-h-8 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-[12.5px] outline-none ring-1 ring-[var(--c-border)] focus:ring-2 focus:ring-[var(--c-primary)] disabled:opacity-50"
+                          />
+                          <button
+                            type="button"
+                            disabled={!tagInput.trim() || tagsDraft.length >= MAX_TAGS_PER_BOOKMARK}
+                            onClick={commitTagInput}
+                            aria-label="添加标签"
+                            className="c-pressable inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-full px-2.5 text-[12px] font-medium disabled:opacity-45"
+                            style={{ background: "var(--c-surface)" }}
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            添加
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"

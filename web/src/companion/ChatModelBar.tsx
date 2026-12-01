@@ -92,15 +92,19 @@ export function ChatModelBar({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // Intercept in capture phase with preventDefault + stopImmediatePropagation so
+        // dismissing this popover never bubbles through to close ArtifactPane or outer sheets.
+        event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation();
         setOpenPopover(null);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [openPopover]);
 

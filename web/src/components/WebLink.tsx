@@ -9,16 +9,59 @@ import { currentWebPreviewRestriction, parseWebLink } from "@/lib/web-preview";
 import { cn } from "@/lib/utils";
 
 export const WebPreviewContext = createContext<((url: string) => void) | undefined>(undefined);
+export const KnowledgePreviewContext = createContext<((docId: string, label?: string) => void) | undefined>(undefined);
+
+/** Parse a `#knowledge:<docId>` citation href and return the decoded document id, or null. */
+export function parseKnowledgeHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (!trimmed.startsWith("#knowledge:")) return null;
+  const raw = trimmed.slice("#knowledge:".length).split(/[?#]/, 1)[0].trim();
+  if (!raw) return null;
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded || null;
+  } catch {
+    return raw;
+  }
+}
 
 const itemClassName = `${floatingItemClassName} ${floatingItemFocusClassName} cursor-default`;
 
 export function WebLink({ href = "", children, ...props }: ComponentPropsWithoutRef<"a">) {
+  const openKnowledge = useContext(KnowledgePreviewContext);
+  const knowledgeDocId = parseKnowledgeHref(href);
+  if (knowledgeDocId) {
+    const { target: _target, rel: _rel, onClick, ...safeProps } = props;
+    void _target;
+    void _rel;
+    return (
+      <a
+        {...safeProps}
+        href={href}
+        data-knowledge-ref={knowledgeDocId}
+        onClick={(event) => {
+          event.preventDefault();
+          onClick?.(event);
+          const label = event.currentTarget.textContent?.trim() || undefined;
+          openKnowledge?.(knowledgeDocId, label);
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
   const url = parseWebLink(href);
   if (url) return <WebsiteLink key={href} {...props} href={href}>{children}</WebsiteLink>;
+  if (href.startsWith("#")) {
+    const { target: _target, rel: _rel, ...anchorProps } = props;
+    void _target;
+    void _rel;
+    return <a {...anchorProps} href={href}>{children}</a>;
+  }
   // Keep the renderer's relative media/document and mail links unchanged.
   const relative = !/^[a-z][a-z\d+.-]*:/i.test(href)
     && !href.includes("\\") && !Array.from(href).some((char) => char.charCodeAt(0) < 32);
-  return relative || /^(mailto:|tel:|#)/i.test(href)
+  return relative || /^(mailto:|tel:)/i.test(href)
     ? <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a> : <>{children}</>;
 }
 

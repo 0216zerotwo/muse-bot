@@ -154,17 +154,19 @@ function LiveCodeEditor({
       </div>
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div
-          ref={gutterRef}
-          aria-hidden="true"
-          data-testid="artifact-line-numbers"
-          className="c-muted shrink-0 select-none overflow-hidden border-r border-om-border px-2.5 py-3 text-right font-mono text-[12px] leading-[1.6] tabular-nums"
-          style={{ background: "color-mix(in srgb, var(--c-fill) 45%, transparent)", minWidth: "2.75rem" }}
-        >
-          {Array.from({ length: lineCount }, (_, i) => (
-            <div key={i + 1}>{i + 1}</div>
-          ))}
-        </div>
+        {!wrap && (
+          <div
+            ref={gutterRef}
+            aria-hidden="true"
+            data-testid="artifact-line-numbers"
+            className="c-muted shrink-0 select-none overflow-hidden border-r border-om-border px-2.5 py-3 text-right font-mono text-[12.5px] leading-[1.6] tabular-nums"
+            style={{ background: "color-mix(in srgb, var(--c-fill) 45%, transparent)", minWidth: "2.75rem" }}
+          >
+            {Array.from({ length: lineCount }, (_, i) => (
+              <div key={i + 1}>{i + 1}</div>
+            ))}
+          </div>
+        )}
         <textarea
           ref={textareaRef}
           value={value}
@@ -175,6 +177,7 @@ function LiveCodeEditor({
               gutterRef.current.scrollTop = event.currentTarget.scrollTop;
             }
           }}
+          wrap={wrap ? "soft" : "off"}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
@@ -182,7 +185,7 @@ function LiveCodeEditor({
           data-testid="artifact-code-editor"
           className={cn(
             "min-h-0 flex-1 resize-none bg-transparent px-3 py-3 font-mono text-[12.5px] leading-[1.6] text-om-fg outline-none",
-            wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre overflow-x-auto",
+            wrap ? "whitespace-pre-wrap break-words overflow-x-hidden" : "whitespace-pre overflow-x-auto",
           )}
         />
       </div>
@@ -295,7 +298,7 @@ function ArtifactPaneContent({
   const [savedId, setSavedId] = useState<string | null>(() => artifact.creationId ?? null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
-  const [wrapSource, setWrapSource] = useState(true);
+  const [wrapSource, setWrapSource] = useState(false);
   const [copied, setCopied] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
   const copyTimerRef = useRef<number | null>(null);
@@ -307,10 +310,10 @@ function ArtifactPaneContent({
     [],
   );
 
-  useBackKey(() => {
+  const screenId = useBackKey(() => {
     if (!historyOpen) onClose();
   });
-  useDialogFocus(panelRef, !isDesktop && !historyOpen);
+  useDialogFocus(panelRef, !isDesktop && !historyOpen, screenId);
 
   const latestCreationIdRef = useRef(artifact.creationId ?? null);
   latestCreationIdRef.current = artifact.creationId ?? null;

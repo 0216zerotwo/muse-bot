@@ -251,11 +251,25 @@ export function downloadTextFile(content: string, filename: string, mime = "text
   document.body.appendChild(anchor);
   try {
     anchor.click();
+    return true;
+  } catch {
+    return false;
   } finally {
     anchor.remove();
-    URL.revokeObjectURL(href);
+    // Defer ObjectURL revocation so Safari/Firefox asynchronous download handlers finish reading the blob.
+    const revoke = () => {
+      try {
+        URL.revokeObjectURL(href);
+      } catch {
+        // Ignore cleanup errors in mocked environments.
+      }
+    };
+    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+      window.setTimeout(revoke, 1_500);
+    } else {
+      setTimeout(revoke, 1_500);
+    }
   }
-  return true;
 }
 
 /** The mark on its icon: "PDF", "MD", "XLSX" (four letters at most). */

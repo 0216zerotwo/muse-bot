@@ -36,6 +36,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WEB_DIST = REPO_ROOT / "web" / "dist"
 PLACEHOLDER_API_KEY = "sk-test-placeholder"
 
+MOCK_REASONING_TEXT = (
+    "先检查前端富文本表格、KaTeX 公式、C++ 代码块与 Mermaid 渲染链路，"
+    "再确认深度思考过程会在刷新后持久保留并默认折叠。"
+)
+
 RICH_MARKDOWN_REPLY = """## 全栈联调验证报告
 
 以下是流式富文本渲染与交互联调结果：
@@ -184,6 +189,9 @@ class _MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
         created = int(time.time())
 
         if not stream:
+            assistant_message: dict[str, Any] = {"role": "assistant", "content": reply_text}
+            if reply_text == RICH_MARKDOWN_REPLY:
+                assistant_message["reasoning_content"] = MOCK_REASONING_TEXT
             self._send_json(
                 {
                     "id": "chatcmpl-mock-e2e",
@@ -193,7 +201,7 @@ class _MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": reply_text},
+                            "message": assistant_message,
                             "finish_reason": "stop",
                         }
                     ],
@@ -208,11 +216,30 @@ class _MockOpenAIHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
+        is_first_delta = True
+        if reply_text == RICH_MARKDOWN_REPLY:
+            for piece in _split_chunks(MOCK_REASONING_TEXT, size=24):
+                r_delta: dict[str, Any] = {"reasoning_content": piece}
+                if is_first_delta:
+                    r_delta["role"] = "assistant"
+                    is_first_delta = False
+                frame = {
+                    "id": "chatcmpl-mock-stream",
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": r_delta, "finish_reason": None}],
+                }
+                self.wfile.write(f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                time.sleep(0.01)
+
         chunks = _split_chunks(reply_text)
-        for index, piece in enumerate(chunks):
+        for piece in chunks:
             delta: dict[str, Any] = {"content": piece}
-            if index == 0:
+            if is_first_delta:
                 delta["role"] = "assistant"
+                is_first_delta = False
             frame = {
                 "id": "chatcmpl-mock-stream",
                 "object": "chat.completion.chunk",
@@ -548,6 +575,27 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             mermaid_svg.wait_for(state="visible", timeout=15_000)
             assert (mermaid_svg.inner_html() or "").strip(), "Expected non-empty Mermaid SVG"
 
+            # (c.0) Collapsible ReasoningBlock defaults collapsed after streaming and reveals reasoning on click
+            print("[step c.0] Verifying collapsible ReasoningBlock disclosure...", flush=True)
+            reasoning_block = page.get_by_test_id("reasoning-block").last
+            reasoning_block.wait_for(state="visible", timeout=15_000)
+            reasoning_toggle = reasoning_block.get_by_test_id("reasoning-toggle")
+            assert reasoning_toggle.get_attribute("aria-expanded") == "false", (
+                "Completed ReasoningBlock should default to collapsed"
+            )
+            assert "已深度思考" in (reasoning_toggle.text_content() or ""), (
+                f"Expected collapsed reasoning label, got: {reasoning_toggle.text_content()!r}"
+            )
+            reasoning_toggle.click()
+            assert reasoning_toggle.get_attribute("aria-expanded") == "true"
+            reasoning_content = reasoning_block.get_by_test_id("reasoning-content")
+            reasoning_content.wait_for(state="visible", timeout=5_000)
+            assert "深度思考过程会在刷新后持久保留" in (reasoning_content.text_content() or ""), (
+                f"Unexpected reasoning text: {reasoning_content.text_content()!r}"
+            )
+            reasoning_toggle.click()
+            watchdog.assert_clean("c0-reasoning-disclosure")
+
             # (c.1) 1280x860 Canvas 2.0: 预览 | 编辑 | 分屏 tabs visible, split view + edit + save clears dirty badge
             print("[step c.1] Verifying 1280x860 Canvas split-view tab and save clearing dirty badge...", flush=True)
             page.get_by_role("button", name="在画布中预览").first.click()
@@ -614,6 +662,25 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             page.locator('button[aria-label="停止"]').wait_for(state="hidden", timeout=20_000)
             watchdog.assert_clean("c3-model-retry-and-badge")
 
+            # (c.3b) Reload page and verify persisted ReasoningBlock survives round-trip
+            print("[step c.3b] Reloading page to verify persisted ReasoningBlock...", flush=True)
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_label("发消息").wait_for(state="visible", timeout=20_000)
+            reloaded_reasoning = page.get_by_test_id("reasoning-block").last
+            reloaded_reasoning.wait_for(state="visible", timeout=15_000)
+            reloaded_toggle = reloaded_reasoning.get_by_test_id("reasoning-toggle")
+            assert reloaded_toggle.get_attribute("aria-expanded") == "false", (
+                "Reloaded ReasoningBlock should default to collapsed"
+            )
+            reloaded_toggle.click()
+            reloaded_content = reloaded_reasoning.get_by_test_id("reasoning-content")
+            reloaded_content.wait_for(state="visible", timeout=5_000)
+            assert "深度思考过程会在刷新后持久保留" in (reloaded_content.text_content() or ""), (
+                f"Persisted reasoning text missing after reload: {reloaded_content.text_content()!r}"
+            )
+            reloaded_toggle.click()
+            watchdog.assert_clean("c3b-reasoning-reload-persistence")
+
             # Bookmark the assistant message via context menu (right-click on message wrapper)
             table = page.locator('[data-testid="markdown-data-table"] table').first
             table.wait_for(state="visible", timeout=15_000)
@@ -637,6 +704,65 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             bookmarks_sheet.wait_for(state="hidden", timeout=10_000)
             table.wait_for(state="visible", timeout=10_000)
             watchdog.assert_clean("c-rich-markdown-and-bookmarks")
+
+            # (c.4) Export standalone offline HTML conversation report from Drawer header menu
+            print("[step c.4] Verifying standalone offline HTML conversation export...", flush=True)
+            page.get_by_role("button", name="菜单", exact=True).click()
+            export_trigger = page.get_by_test_id("drawer-export-trigger")
+            export_trigger.wait_for(state="visible", timeout=10_000)
+            export_trigger.click()
+            export_html_item = page.get_by_test_id("drawer-export-html")
+            export_html_item.wait_for(state="visible", timeout=5_000)
+            with page.expect_download(timeout=20_000) as html_dl_info:
+                export_html_item.click()
+            html_dl = html_dl_info.value
+            html_export_path = tmp_dir / (html_dl.suggested_filename or "muse-chat-e2e.html")
+            html_dl.save_as(str(html_export_path))
+            assert html_export_path.suffix.lower() == ".html", (
+                f"Expected .html export filename, got: {html_dl.suggested_filename!r}"
+            )
+            html_export_text = html_export_path.read_text(encoding="utf-8")
+            assert "<!doctype html>" in html_export_text.lower(), "Expected standalone HTML5 document"
+            assert "default-src 'none'" in html_export_text, "Expected strict offline CSP header in HTML export"
+            assert "<script" not in html_export_text.lower(), "Standalone HTML export must have zero JavaScript"
+            assert "全栈联调验证报告" in html_export_text, "Expected assistant reply text in HTML export"
+            assert "深度思考过程会在刷新后持久保留" in html_export_text, "Expected reasoning text in HTML export"
+            assert "<details" in html_export_text.lower(), "Expected collapsible <details> reasoning section in HTML export"
+            assert PLACEHOLDER_API_KEY not in html_export_text, "HTML export must never leak API key"
+            watchdog.assert_clean("c4-standalone-html-export")
+
+            # (c.5) Create side-chat folder & move a side chat into it via Drawer bulk multi-select
+            print("[step c.5] Verifying side-chat folder creation and moving a side chat into folder...", flush=True)
+            page.get_by_role("button", name="菜单", exact=True).click()
+            page.get_by_role("button", name="新开旁聊", exact=True).click()
+            page.get_by_test_id("empty-thread").wait_for(state="visible", timeout=15_000)
+
+            page.get_by_role("button", name="菜单", exact=True).click()
+            page.get_by_test_id("drawer-new-folder-btn").click()
+            folder_form = page.get_by_test_id("drawer-folder-form")
+            folder_form.wait_for(state="visible", timeout=5_000)
+            folder_form.get_by_label("文件夹名称").fill("Wave8项目组")
+            folder_form.get_by_role("radio", name="森系绿").click()
+            folder_form.get_by_role("button", name="创建", exact=True).click()
+
+            folder_section = page.locator('[data-testid^="drawer-folder-group-"]', has_text="Wave8项目组").first
+            folder_section.wait_for(state="visible", timeout=10_000)
+
+            page.get_by_test_id("drawer-bulk-toggle").click()
+            page.locator('aside[aria-label="侧栏"] [role="checkbox"]').first.click()
+            bulk_bar = page.get_by_test_id("drawer-bulk-bar")
+            bulk_bar.wait_for(state="visible", timeout=5_000)
+            bulk_bar.get_by_role("button", name="移动", exact=True).click()
+            move_picker = page.get_by_test_id("drawer-bulk-move-picker")
+            move_picker.wait_for(state="visible", timeout=5_000)
+            move_picker.get_by_role("button", name="Wave8项目组", exact=True).click()
+
+            folder_section.locator('ul[aria-label="文件夹 Wave8项目组 旁聊"] li').first.wait_for(
+                state="visible", timeout=10_000
+            )
+            # Switch back to main chat tab and close drawer cleanly
+            page.locator('aside[aria-label="侧栏"] ul[aria-label="选项卡"] button', has_text="主要聊天").click()
+            watchdog.assert_clean("c5-sidechat-folder-and-move")
 
             # (d.1) 动态: like, filter, search without crash / NaN
             print("[step d.1] Verifying Feed (like, filter, search, zero NaN / crash)...", flush=True)
@@ -714,6 +840,34 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             kb_search.fill("QuantumMuseVector2026")
             kb_search.press("Enter")
             kb_vault.get_by_text("QuantumMuseVector2026").first.wait_for(state="visible", timeout=15_000)
+
+            # (d.4b) Online text content editing in Knowledge Vault reader -> re-index & FTS5 search hit for new token
+            print("[step d.4b] Verifying Knowledge Vault online content editing & re-indexed FTS5 search hit...", flush=True)
+            kb_search.fill("")
+            doc_reader_btn = kb_vault.locator('button[aria-label^="阅读「"]', has_text="muse_e2e_guide").first
+            doc_reader_btn.wait_for(state="visible", timeout=15_000)
+            doc_reader_btn.click()
+
+            reader_sheet = page.get_by_test_id("knowledge-reader-sheet")
+            reader_sheet.wait_for(state="visible", timeout=10_000)
+            edit_body_btn = reader_sheet.get_by_test_id("knowledge-edit-content-btn")
+            edit_body_btn.wait_for(state="visible", timeout=10_000)
+            edit_body_btn.click()
+
+            body_textarea = reader_sheet.get_by_test_id("knowledge-content-textarea")
+            body_textarea.wait_for(state="visible", timeout=5_000)
+            current_body = body_textarea.input_value()
+            body_textarea.fill(
+                f"{current_body}\n\n在线编辑验证词：Wave8LiveKbEdit2026，用于验证在线改写后实时重切分与 FTS5 命中。\n"
+            )
+            reader_sheet.get_by_test_id("knowledge-save-content-btn").click()
+            reader_sheet.get_by_test_id("knowledge-content-saved-notice").wait_for(state="visible", timeout=15_000)
+            reader_sheet.get_by_text("Wave8LiveKbEdit2026").first.wait_for(state="visible", timeout=10_000)
+            _close_open_dialogs(page)
+
+            kb_search.fill("Wave8LiveKbEdit2026")
+            kb_search.press("Enter")
+            kb_vault.get_by_text("Wave8LiveKbEdit2026").first.wait_for(state="visible", timeout=15_000)
             watchdog.assert_clean("d4-knowledge-vault")
 
             # (d.5) 设置 -> 备份与迁移: export zero-secret JSON, preview & merge import

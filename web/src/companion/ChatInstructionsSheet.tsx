@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, BookOpen, Check, Loader2, Search, Sparkles, Trash2, X } from "lucide-react";
 
 import { useClient } from "@/providers/ClientProvider";
@@ -65,13 +65,27 @@ export function ChatInstructionsSheet({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const latestInitialRef = useRef({ initialInstructions, initialPinnedIds });
+  latestInitialRef.current = { initialInstructions, initialPinnedIds };
+  const initializedForRef = useRef<{ open: boolean; chatId: string }>({ open: false, chatId: "" });
+
   useEffect(() => {
-    if (!open) return;
-    setInstructions(initialInstructions ?? "");
-    setSelectedIds((initialPinnedIds ?? []).slice(0, MAX_PINNED_KNOWLEDGE_DOCS));
+    if (!open) {
+      initializedForRef.current.open = false;
+      return;
+    }
+    // Only hydrate form drafts on closed->open transitions or when switching target chatId,
+    // so background 15s polling re-renders with new array references never wipe active edits.
+    if (initializedForRef.current.open && initializedForRef.current.chatId === chatId) {
+      return;
+    }
+    initializedForRef.current = { open: true, chatId };
+    const { initialInstructions: nextInstructions, initialPinnedIds: nextPinnedIds } = latestInitialRef.current;
+    setInstructions(nextInstructions ?? "");
+    setSelectedIds((nextPinnedIds ?? []).slice(0, MAX_PINNED_KNOWLEDGE_DOCS));
     setQuery("");
     setSaveError(null);
-  }, [open, chatId, initialInstructions, initialPinnedIds]);
+  }, [open, chatId]);
 
   const loadKnowledge = useCallback(
     (signal?: AbortSignal) => {

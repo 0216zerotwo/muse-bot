@@ -449,7 +449,12 @@ function isVisibleReply(message: UIMessage): boolean {
   if (message.activityKind === "model") return false;
   // The gateway's "still working" notices (⏳ …): the chips and the header already show progress.
   if (message.content.trimStart().startsWith("⏳")) return false;
-  return message.content.trim().length > 0 || !!message.media?.length || !!message.images?.length;
+  return (
+    message.content.trim().length > 0 ||
+    Boolean(message.reasoning?.trim()) ||
+    !!message.media?.length ||
+    !!message.images?.length
+  );
 }
 
 const DAY_GAP_MS = 60 * 60 * 1000;

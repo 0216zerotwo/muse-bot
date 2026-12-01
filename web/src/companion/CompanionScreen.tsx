@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { ArrowDown, Loader2, Menu, Search, Settings2, SlidersHorizontal, Square, Volume2, X } from "lucide-react";
 
+import { KnowledgePreviewContext } from "@/components/WebLink";
 import { useNanobotStream, type SendAttachment } from "@/hooks/useNanobotStream";
 import { useSessionHistory } from "@/hooks/useSessions";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -44,7 +45,7 @@ import { clearDraft, loadDraft, saveDraft } from "./draftStore";
 import { androidShell } from "./android-shell";
 import { FollowUpChips, followupReplyFingerprint, invalidateFollowupsCacheFor } from "./FollowUpChips";
 import { readsAfterVoice, type MessageAction } from "./MessageActions";
-import { useSpeechPlayer } from "./useSpeechPlayer";
+import { formatSpeechRate, useSpeechPlayer } from "./useSpeechPlayer";
 import { fileDraft } from "./fileKinds";
 import { textWithoutCards } from "./replyCards";
 import { GOAL_COMMAND, GoalBanner } from "./GoalBanner";
@@ -73,6 +74,9 @@ const CreationsView = lazyScreen(() => import("./Creations").then((m) => ({ defa
 const ArtifactPane = lazyScreen(() => import("./muse/ArtifactPane").then((m) => ({ default: m.ArtifactPane })));
 const ChatInstructionsSheet = lazyScreen(() =>
   import("./ChatInstructionsSheet").then((m) => ({ default: m.ChatInstructionsSheet })),
+);
+const KnowledgeCitationSheet = lazyScreen(() =>
+  import("./KnowledgeCitationSheet").then((m) => ({ default: m.KnowledgeCitationSheet })),
 );
 
 function ArtifactPaneSlot() {
@@ -420,6 +424,10 @@ export function LiveScreen({
   const regeneratingRef = useRef(false);
   const deletingRef = useRef(false);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [citationDoc, setCitationDoc] = useState<{ docId: string; label?: string } | null>(null);
+  const openKnowledgeCitation = useCallback((docId: string, label?: string) => {
+    setCitationDoc({ docId, label });
+  }, []);
   const [localInstructions, setLocalInstructions] = useState<{
     chatId: string;
     system_instructions: string | null;
@@ -428,6 +436,7 @@ export function LiveScreen({
   useEffect(() => {
     setActionError(null);
     setInstructionsOpen(false);
+    setCitationDoc(null);
   }, [chatId]);
   useEffect(() => {
     setLocalInstructions(null);
@@ -1175,6 +1184,7 @@ export function LiveScreen({
       : Boolean(effectiveSession.hasInstructions || effectiveInstructions?.trim());
 
   return (
+    <KnowledgePreviewContext.Provider value={openKnowledgeCitation}>
     <ArtifactProvider onRefine={refineDraft}>
     <ViewerProvider>
     <div className="flex h-full overflow-hidden">
@@ -1456,6 +1466,17 @@ export function LiveScreen({
               </span>
               <button
                 type="button"
+                data-testid="speech-rate-toggle"
+                onClick={speech.cycleRate}
+                aria-label={`朗读倍速 ${formatSpeechRate(speech.rate)}，点击切换`}
+                title="切换朗读倍速"
+                className="c-pressable rounded-full px-2 py-1 text-[11.5px] font-semibold tabular-nums"
+                style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+              >
+                {formatSpeechRate(speech.rate)}
+              </button>
+              <button
+                type="button"
                 onClick={speech.stop}
                 aria-label="停止朗读"
                 className="c-pressable flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium"
@@ -1644,10 +1665,21 @@ export function LiveScreen({
           />
         </LazyBoundary>
       )}
+      {citationDoc && (
+        <LazyBoundary onClose={() => setCitationDoc(null)}>
+          <KnowledgeCitationSheet
+            docId={citationDoc.docId}
+            label={citationDoc.label}
+            onClose={() => setCitationDoc(null)}
+            onQuoteToAsk={quoteToAsk}
+          />
+        </LazyBoundary>
+      )}
     </div>
     <ArtifactPaneSlot />
     </div>
     </ViewerProvider>
     </ArtifactProvider>
+    </KnowledgePreviewContext.Provider>
   );
 }
