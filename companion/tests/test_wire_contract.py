@@ -137,10 +137,16 @@ EXPECTED_MUTATIONS: frozenset[str] = frozenset({
 
 EXPECTED_CHATS_CHANGE_ACTIONS: frozenset[str] = frozenset({
     "archive",
+    "bulk",
     "delete",
     "delete_message",
     "edit_message",
+    "folder_create",
+    "folder_delete",
+    "folder_rename",
+    "folder_reorder",
     "fork",
+    "move",
     "pin",
     "prune_empty",
     "regenerate",
@@ -309,6 +315,9 @@ class WireAndSeamContractTest(unittest.TestCase):
             self.assertEqual(row["system_instructions"], "简明扼要")
             self.assertTrue(row["has_instructions"])
             self.assertEqual(row["pinned_knowledge_ids"], [])
+            # Wave 8 F1: every session row carries `folder_id`, and the listing carries `folders`.
+            self.assertIsNone(row["folder_id"])
+            self.assertEqual(client.get("/api/sessions", headers=headers).json()["folders"], [])
 
             ctx = client.get(f"/api/sessions/websocket:{chat_id}/context", headers=headers).json()
             self.assertEqual(ctx["system_instructions"], "简明扼要")
@@ -400,11 +409,15 @@ class WireAndSeamContractTest(unittest.TestCase):
                 if line.strip() and not line.lstrip().startswith("#")
             )
 
-        # 1) muse/ core kernel (top-level muse/*.py) must stay strictly under 8,000 SLOC.
+        # 1) muse/ core kernel (top-level muse/*.py) must stay strictly under 7,750 SLOC (Wave 8 slimming).
         kernel_files = sorted(muse_root.glob("*.py"))
         self.assertGreaterEqual(len(kernel_files), 15)
         kernel_sloc = sum(count_sloc(p) for p in kernel_files)
-        self.assertLess(kernel_sloc, 8000, f"muse/ core kernel SLOC ({kernel_sloc}) exceeds 8,000 budget")
+        self.assertLess(kernel_sloc, 7750, f"muse/ core kernel SLOC ({kernel_sloc}) exceeds 7,750 budget")
+        for p in kernel_files:
+            self.assertLess(count_sloc(p), 980, f"{p.name} exceeds 980 SLOC kernel file budget")
+        for sub in ("security/__init__.py", "security/log_privacy.py", "turn/__init__.py", "turn/helpers.py"):
+            self.assertTrue((muse_root / sub).is_file(), f"missing muse/{sub}")
 
         # 2) Every production module across muse/ must stay strictly under 1,000 SLOC.
         oversized: list[str] = []

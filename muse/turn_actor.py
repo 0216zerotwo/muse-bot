@@ -10,7 +10,6 @@ import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -27,6 +26,11 @@ from .streaming import (
     new_history_id, strip_card_fences, translate_retry_status,
 )
 from .tools.citations import get_turn_citations, turn_citations_scope
+from .turn import helpers as _th
+from .turn.helpers import (
+    CANCELLED_TOOL_RESULT, CLARIFY_PLACEHOLDER, CLARIFY_TIMEOUT_S, SLASH_CONFIRM_TIMEOUT_S,
+    InboundMessage, PendingClarify, PendingSlashConfirm,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,49 +40,7 @@ COMPACT_COMMAND = "/compact"
 GOAL_CONTROLS = frozenset({"/goal stop", "/goal clear", "/goal pause", "/goal resume"})
 CONFIRMABLE_COMMANDS = frozenset({"new", "reset", "undo"})
 SYSTEM_TURN_PREFIX = "webui-system:"
-CLARIFY_PLACEHOLDER = "[Awaiting user response]"
-CANCELLED_TOOL_RESULT = "[Cancelled by user]"
-CLARIFY_TIMEOUT_S = 3600.0
-SLASH_CONFIRM_TIMEOUT_S = 300.0
 SOUL_RENEW_DELAY_S = 3.0
-
-
-@dataclass(slots=True)
-class InboundMessage:
-    text: str
-    turn_id: str
-    media_urls: list[dict[str, Any]] = field(default_factory=list)
-    files: list[tuple[str, str]] = field(default_factory=list)
-    internal: bool = False
-    is_retry: bool = False
-    model_override: Optional[dict[str, Any]] = None
-    persist_override: bool = False
-
-
-@dataclass(slots=True)
-class PendingClarify:
-    clarify_id: str
-    chat_id: str
-    turn_id_a: str
-    tool_call_id: str
-    tool_message_id: int
-    question: str
-    choices: list[str]
-    multi_select: bool
-    future: asyncio.Future[tuple[str, str, list[tuple[str, str]]]]
-    created_at: float
-    timeout_s: float = CLARIFY_TIMEOUT_S
-
-
-@dataclass(slots=True)
-class PendingSlashConfirm:
-    confirm_id: str
-    chat_id: str
-    command: str
-    confirm_turn_id: str
-    target_turn_id: Optional[str]
-    created_at: float
-    timeout_s: float = SLASH_CONFIRM_TIMEOUT_S
 
 
 StreamLLMFn = Callable[..., AsyncIterator[Any]]
@@ -237,16 +199,7 @@ class ChatTurnActor:
             self.db.append_message(sid, self.chat_id, "assistant", content, turn_id=None, extra=extra)
 
     async def _pause_active_goal_if_any(self) -> None:
-        active = False
-        if self.goal_controller is not None:
-            with contextlib.suppress(Exception):
-                st = self.goal_controller.load_state(self.chat_id)
-                active = bool(st is not None and st.status == "active")
-        elif self.db is not None and callable(getattr(self.db, "get_goal", None)):
-            with contextlib.suppress(Exception):
-                g = self.db.get_goal(self.chat_id)
-                active = bool(isinstance(g, dict) and g.get("status") == "active")
-        if active:
+        if _th.goal_is_active(self):
             await self._invoke_goal_control("/goal pause")
             await self.sink.push_goal_state(self.chat_id)
 
@@ -265,7 +218,7 @@ class ChatTurnActor:
 
     async def handle_stop(self) -> str:
         """P0 `/stop`: cancel active turn & queued inbox turns, pause active goal, OR emit `turn_end` when idle."""
-        self._steer_queue.clear()
+        await _th.cancel_steer_queue(self, notify=False)
         queued = list(self.inbox)
         self.inbox.clear()
         await self._pause_active_goal_if_any()
@@ -274,21 +227,9 @@ class ChatTurnActor:
             if not bt.done():
                 bt.cancel()
                 await asyncio.wait({bt}, timeout=1.0)
-        if (pending := self._pending_clarify) is not None:
-            self._pending_clarify = None
-            if not pending.future.done():
-                pending.future.cancel()
-            with contextlib.suppress(Exception):
-                self.db.update_message(
-                    pending.tool_message_id, content=CANCELLED_TOOL_RESULT,
-                    extra={"clarify_id": pending.clarify_id, "awaiting_user": False, "cancelled": True},
-                )
-            if self._cancel_scope is not None:
-                self._cancel_scope.cancel("user_stop")
-            await self._drain_runner(timeout=1.0)
-            for item in queued:
-                if item.turn_id:
-                    await self._emit_turn_end(item.turn_id, outcome="cancelled", persist=True)
+        if self._pending_clarify is not None:
+            await self._cancel_pending_clarify("user_stop")
+            await _th.emit_cancelled_turns(self, queued)
             await self._emit_turn_end(None, persist=False)
             return ""
 
@@ -301,13 +242,8 @@ class ChatTurnActor:
                 if self.inbox:
                     queued.extend(self.inbox)
                     self.inbox.clear()
-            if queued:
-                for item in queued:
-                    if item.turn_id and not item.internal:
-                        await self._emit_turn_end(item.turn_id, outcome="cancelled", persist=True)
-                if all(item.internal for item in queued):
-                    await self._emit_turn_end(None, persist=False)
-            else:
+            await _th.emit_cancelled_turns(self, queued, include_internal=False)
+            if not queued or all(item.internal for item in queued):
                 await self._emit_turn_end(None, persist=False)
             return ""
         if self._cancel_scope is not None:
@@ -316,9 +252,7 @@ class ChatTurnActor:
         if self.active_turn_id == active_tid:
             self._set_active_turn(None)
             await self._emit_turn_end(active_tid, outcome="cancelled", persist=True)
-        for item in queued:
-            if item.turn_id and item.turn_id != active_tid:
-                await self._emit_turn_end(item.turn_id, outcome="cancelled", persist=True)
+        await _th.emit_cancelled_turns(self, queued, skip=active_tid)
         return active_tid
 
     async def _drain_runner(self, *, timeout: float = 1.0, cancel: bool = False) -> None:
@@ -350,18 +284,7 @@ class ChatTurnActor:
         if self.goal_controller is not None:
             return await self.goal_controller.handle_control(self.chat_id, command)
         if self.db is not None:
-            low = command.strip().lower()
-            if low in ("/goal stop", "/goal clear"):
-                self.db.clear_goal(self.chat_id)
-            elif low in ("/goal pause", "/goal resume") and (goal := self.db.get_goal(self.chat_id)):
-                st = "paused" if low == "/goal pause" else "active"
-                self.db.upsert_goal(
-                    self.chat_id, status=st, objective=str(goal.get("objective") or ""),
-                    session_key=goal.get("session_key"), gate=goal.get("gate"),
-                    iteration=int(goal.get("iteration") or 0),
-                    max_iterations=int(goal.get("max_iterations") or 25),
-                    state={**dict(goal.get("state") or {}), "status": st},
-                )
+            _th.fallback_goal_control(self.db, self.chat_id, command)
         return None
 
     async def _handle_goal_control(self, command: str) -> None:
@@ -418,14 +341,20 @@ class ChatTurnActor:
             self._pending_clarify = None
 
         # Persist & broadcast `user_message` FIRST so iOS `canonicalTurns` clears `outbox` (clarify Invariant #3).
+        # Tool-phase steers bind to the ACTIVE turn (`starts_turn: False`, `steered_from: <new id>`).
+        steer_into = None if internal else self.try_steer(text, resolved_tid, files)
         if not internal and emit_user_message:
             user_ev: dict[str, Any] = {
-                "event": "user_message", "text": text, "starts_turn": True,
-                "turn_id": resolved_tid, "turn_phase": "user",
+                "event": "user_message", "text": text, "starts_turn": steer_into is None,
+                "turn_id": steer_into or resolved_tid, "turn_phase": "user",
+                **({"steered_from": resolved_tid} if steer_into else {}),
             }
             if media_urls:
                 user_ev["media_urls"] = list(media_urls)
             await self.sink.emit(self.chat_id, user_ev, persist=True)
+        if steer_into:
+            await _th.ack_steer(self.sink, self.chat_id)
+            return resolved_tid
 
         if self._pending_confirm and lowered in (APPROVE_COMMAND, CANCEL_COMMAND):
             await self._resolve_slash_confirm(lowered == APPROVE_COMMAND, resolved_tid)
@@ -463,19 +392,26 @@ class ChatTurnActor:
 
         msg = InboundMessage(text=text, turn_id=resolved_tid, media_urls=list(media_urls or []), files=list(files or []), internal=internal)
         if self.active_turn_id is not None or self._phase != "idle":
-            if not internal and self._phase == "tools":
-                self._steer_queue.append(msg)
-                ack = render_notice("gateway.busy.steered_head") + render_notice("gateway.busy.steered_tail")
+            busy_cmd = lowered.lstrip("/").split(" ", 1)[0] if lowered.startswith("/") else ""
+            if not internal and (busy_cmd in CONFIRMABLE_COMMANDS or lowered == COMPACT_COMMAND):
+                await self.sink.post_notice(self.chat_id, _th.BUSY_COMMAND_NOTICE.format(cmd=busy_cmd))
+                await self._emit_turn_end(resolved_tid, outcome="cancelled", persist=True)
+                return resolved_tid
+            self.inbox.append(msg)
+            if not internal:
+                ack = render_notice("gateway.busy.queued_head") + render_notice("gateway.busy.queued_tail")
                 await self.sink.post_notice(self.chat_id, ack)
-            else:
-                self.inbox.append(msg)
-                if not internal:
-                    ack = render_notice("gateway.busy.queued_head") + render_notice("gateway.busy.queued_tail")
-                    await self.sink.post_notice(self.chat_id, ack)
             return resolved_tid
 
         self._launch_turn(msg)
         return resolved_tid
+
+    def try_steer(self, text: str, turn_id: str, files: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
+        """Synchronously enqueue a tool-phase steer; return the ACTIVE `turn_id` it binds to (else None)."""
+        if self.active_turn_id is None or self._phase != "tools" or (text or "").strip().startswith("/"):
+            return None
+        self._steer_queue.append(InboundMessage(text=text, turn_id=turn_id, files=list(files or [])))
+        return self.active_turn_id
 
     async def submit_internal(self, text: str) -> str:
         return await self.submit(text, uuid.uuid4().hex, internal=True, emit_user_message=False)
@@ -499,8 +435,8 @@ class ChatTurnActor:
         if events[idx].get("media_urls"):
             raise ValueError("带图片或文件的消息暂时不能重新生成")
         orig_text = str(events[idx].get("text") or "")
-        self.sink.remove_store_events(
-            self.chat_id, lambda e: e.get("turn_id") == turn_id and e.get("event") != "user_message",
+        self.sink.remove_store_events(  # drop the reply AND its tool-phase steers; keep the opening user_message
+            self.chat_id, lambda e: e.get("turn_id") == turn_id and (e.get("event") != "user_message" or not e.get("starts_turn")),
         )
         session_id = self._active_session()["id"]
         self.db.rollback_turn_for_retry(session_id, turn_id)
@@ -527,25 +463,6 @@ class ChatTurnActor:
         await self._emit_answer(turn_id, format_slash_confirm_card(command) or f"确认执行 /{command} 吗？")
         await self._emit_turn_end(turn_id)
 
-    def _undo_db_exchange(self, session_id: str, target_turn_id: Optional[str]) -> None:
-        rows = self.db.get_messages(session_id, active_only=True)
-        if target_turn_id and (matching := [r for r in rows if r.get("turn_id") == target_turn_id]):
-            first, first_id = matching[0], int(matching[0]["id"])
-            if first.get("role") == "tool" and first.get("tool_name") == "clarify":
-                if tail_ids := [int(r["id"]) for r in rows if int(r["id"]) > first_id]:
-                    self.db.deactivate_messages(tail_ids)
-                prev_tid = next((str(r.get("turn_id") or "") for r in reversed(rows) if int(r["id"]) < first_id and r.get("role") == "assistant"), "") or None
-                prev_extra = first.get("extra") if isinstance(first.get("extra"), dict) else {}
-                self.db.update_message(first_id, content=CANCELLED_TOOL_RESULT, turn_id=prev_tid, extra={**prev_extra, "awaiting_user": False, "undone": True})
-                return
-            if drop_ids := [int(r["id"]) for r in rows if int(r["id"]) >= first_id]:
-                self.db.deactivate_messages(drop_ids)
-                return
-        try:
-            self.db.undo_last_exchange(session_id, turn_id=target_turn_id)
-        except TypeError:
-            self.db.undo_last_exchange(session_id)
-
     async def _resolve_slash_confirm(self, approved: bool, turn_id: str) -> None:
         if (pending := self._pending_confirm) is None:
             return
@@ -565,7 +482,7 @@ class ChatTurnActor:
         elif pending.command == "undo":
             await self._cancel_goal_eval_or_wait()
             await self._cancel_pending_clarify("undo")
-            self._undo_db_exchange(self._active_session()["id"], pending.target_turn_id)
+            _th.undo_db_exchange(self.db, self._active_session()["id"], pending.target_turn_id)
             drop_tids = {t for t in (pending.target_turn_id, pending.confirm_turn_id, turn_id) if t}
             self.sink.remove_store_events(self.chat_id, lambda e: e.get("turn_id") in drop_tids)
             await self.sink.post_notice(self.chat_id, "已撤回上一轮对话。")
@@ -615,6 +532,9 @@ class ChatTurnActor:
             with self._temp_model_scope(msg):
                 await self._execute_turn(msg)
         finally:
+            if self._steer_queue:  # never leak a steer into the NEXT turn
+                with contextlib.suppress(BaseException):
+                    await _th.cancel_steer_queue(self)
             self._runner_task = self._cancel_scope = self._streamer = None
             self._active_tool_calls, self._completed_tool_ids, self._phase = [], set(), "idle"
             if self.inbox:
@@ -705,7 +625,7 @@ class ChatTurnActor:
                     raw_text, tool_calls, msg_extra, usage = await self._invoke_llm_with_overflow_retry(
                         wire_msgs, sys_prompt, session_id, current_turn_id, streamer, scope,
                     )
-                    self._record_usage(session_id, usage)
+                    _th.record_usage(self, session_id, usage)
                     turn_sources = get_turn_citations() if not tool_calls else []
                     if turn_sources:
                         msg_extra = {**msg_extra, "sources": turn_sources}
@@ -784,26 +704,17 @@ class ChatTurnActor:
                     if self._steer_queue:
                         self._flush_deferred_proactive(session_id)
                         steered, self._steer_queue = list(self._steer_queue), []
-                        for sm in steered:
-                            s_extra: dict[str, Any] = {"steered_turn_id": sm.turn_id}
-                            if sm.files:
-                                s_parts = await run_in_turn_thread(_build_content_parts_sync, sm.text, sm.files)
-                                s_extra["files"] = [list(f) for f in sm.files]
-                                if s_parts:
-                                    s_extra["content_parts"] = s_parts
-                            self.db.append_message(
-                                session_id, self.chat_id, "user", sm.text,
-                                turn_id=current_turn_id, extra=s_extra,
-                            )
+                        await _th.persist_steered(self, session_id, current_turn_id, steered)
                 else:
                     self._flush_deferred_proactive(session_id)
                     await self.sink.post_notice(
                         self.chat_id, render_notice("gateway.errors.stopped_before_finishing", reason="")
                     )
         except asyncio.CancelledError:
-            self._write_cancelled_tool_results(session_id, current_turn_id)
+            _th.write_cancelled_tool_results(self, session_id, current_turn_id)
             self._active_tool_calls = []
             self._flush_deferred_proactive(session_id)
+            await _th.cancel_steer_queue(self)
             if not turn_closed_by_clarify:
                 with contextlib.suppress(Exception):
                     await streamer.close_segment(for_tools=False)
@@ -814,6 +725,7 @@ class ChatTurnActor:
         except Exception as exc:
             self._active_tool_calls = []
             self._flush_deferred_proactive(session_id)
+            await _th.cancel_steer_queue(self)
             error_kind, attempts, _ = classify_turn_failure(exc)
             with contextlib.suppress(Exception):
                 await streamer.close_segment(for_tools=False)
@@ -906,7 +818,7 @@ class ChatTurnActor:
                 self._overflow_retried = retried
                 try:
                     wire = [{"role": "system", "content": system_prompt}, *active] if system_prompt else active
-                    return await self._consume_llm_stream(wire, turn_id, streamer, scope)
+                    return await _th.consume_llm_stream(self, wire, turn_id, streamer, scope)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -927,56 +839,6 @@ class ChatTurnActor:
             from companion.modules.models import resolve_actor_model_meta
             return resolve_actor_model_meta(self)
         return None
-
-    async def _consume_llm_stream(
-        self, messages: list[dict[str, Any]], turn_id: str, streamer: DraftSegmentStreamer, scope: CancelScope,
-    ) -> tuple[str, list[dict[str, Any]], dict[str, Any], Any]:
-        raw_parts, reasoning_parts, tool_calls, thinking_blocks, encrypted_items = [], [], [], [], []
-        msg_extra_content, usage, self._last_model_meta = None, None, None
-        async for ev in self.stream_llm(messages=messages, model_override=self._model_override, cancel_scope=scope):
-            scope.check()
-            etype = type(ev).__name__
-            if etype == "RetryStatusEvent":
-                await self.sink.emit(
-                    self.chat_id, translate_retry_status(ev, chat_id=self.chat_id, turn_id=turn_id), persist=False,
-                )
-            elif etype == "TextDelta" and (chunk := str(getattr(ev, "text", "") or "")):
-                raw_parts.append(chunk)
-                await streamer.push_delta(chunk)
-            elif etype == "ReasoningDelta" and (chunk := str(getattr(ev, "text", "") or "")):
-                reasoning_parts.append(chunk)
-                await streamer.push_reasoning(chunk)
-            elif etype == "ToolCallComplete":
-                fn: dict[str, Any] = {
-                    "name": str(getattr(ev, "name", "")), "arguments": str(getattr(ev, "arguments", "") or ""),
-                }
-                if getattr(ev, "thought_signature", None):
-                    fn["thought_signature"] = ev.thought_signature
-                tc: dict[str, Any] = {
-                    "id": str(getattr(ev, "id", "") or uuid.uuid4().hex[:12]), "type": "function", "function": fn,
-                }
-                if getattr(ev, "extra_content", None):
-                    tc["extra_content"] = ev.extra_content
-                tool_calls.append(tc)
-            elif etype == "ThinkingBlockComplete" and callable(getattr(ev, "to_block_dict", None)):
-                thinking_blocks.append(ev.to_block_dict())
-            elif etype == "EncryptedReasoningItem" and callable(getattr(ev, "to_storage_dict", None)):
-                encrypted_items.append(ev.to_storage_dict())
-            elif etype == "MessageCarrierEvent" and getattr(ev, "extra_content", None):
-                msg_extra_content = ev.extra_content
-            elif etype == "UsageInfo":
-                usage = ev
-            elif etype == "StreamDone" and getattr(ev, "usage", None) is not None:
-                usage = ev.usage
-
-        raw_extra = (
-            ("reasoning_content", "".join(reasoning_parts) or None),
-            ("extra_content", msg_extra_content),
-            ("reasoning_details", thinking_blocks or None),
-            ("codex_reasoning_items", encrypted_items or None),
-            ("model_meta", self._resolve_turn_model_meta()),
-        )
-        return "".join(raw_parts), tool_calls, {k: v for k, v in raw_extra if v is not None}, usage
 
     async def _handle_clarify_tool_call(
         self, *, tc: dict[str, Any], tc_id: str, session_id: str, turn_id_a: str,
@@ -1030,39 +892,6 @@ class ChatTurnActor:
         self._set_active_turn(turn_id_b)
         self._phase = "llm"
         return answer_text, turn_id_b, files_b
-
-    def _write_cancelled_tool_results(self, session_id: str, turn_id: str) -> None:
-        for tc in self._active_tool_calls:
-            tc_id = str(tc.get("id") or "")
-            if not tc_id or tc_id in self._completed_tool_ids:
-                continue
-            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-            with contextlib.suppress(Exception):
-                self.db.append_message(
-                    session_id, self.chat_id, "tool", CANCELLED_TOOL_RESULT, turn_id=turn_id,
-                    tool_call_id=tc_id, tool_name=str(fn.get("name") or tc.get("name") or ""),
-                    extra={"cancelled": True},
-                )
-            self._completed_tool_ids.add(tc_id)
-
-    def _record_usage(self, session_id: str, usage: Any) -> None:
-        if usage is None or not callable(getattr(self.db, "record_usage", None)):
-            return
-        in_tok, out_tok = int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0)
-        if not (in_tok or out_tok):
-            return
-        ov = self._model_override or {}
-        with contextlib.suppress(Exception):
-            self.db.record_usage(
-                session_id, str(self.model_name or ov.get("model") or "unknown"),
-                provider=str(self.provider_name or ov.get("provider") or ""),
-                base_url=str(self.base_url or ov.get("base_url") or ""),
-                source=self._session_source, chat_id=self.chat_id,
-                input_tokens=in_tok, output_tokens=out_tok,
-                cache_read_tokens=int(getattr(usage, "cache_read_tokens", 0) or 0),
-                cache_write_tokens=int(getattr(usage, "cache_write_tokens", 0) or 0),
-                reasoning_tokens=int(getattr(usage, "reasoning_tokens", 0) or 0),
-            )
 
 
 __all__ = [

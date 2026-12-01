@@ -290,6 +290,9 @@ async def _approval_decide(adapter: "CompanionAdapter", payload: dict[str, Any])
         raise ApiError(400, "授权范围不正确")
     record = await adapter.approvals.decide(approval_id, decision == "approve", scope)
     if record is None:
+        current = await asyncio.to_thread(adapter.approvals.store.get, approval_id)
+        if current is not None and current.status == "expired":
+            raise ApiError(409, "这条确认已过期，没有执行")
         raise ApiError(409, "这条审核不存在或已经处理过了")
     return record.public()
 
@@ -332,8 +335,9 @@ async def _grants_revoke(adapter: "CompanionAdapter", payload: dict[str, Any]) -
     key = payload.get("key")
     if key is not None and not isinstance(key, str):
         raise ApiError(400, "权限标识格式不正确")
-    adapter.approvals.grants.revoke(key)
-    return _grants(adapter)
+    # 授权文件读写放到线程池，避免阻塞事件循环。
+    await asyncio.to_thread(adapter.approvals.grants.revoke, key)
+    return await asyncio.to_thread(_grants, adapter)
 
 
 def _grants(adapter: "CompanionAdapter") -> dict[str, Any]:
@@ -607,6 +611,29 @@ async def _knowledge_change(adapter: "CompanionAdapter", payload: dict[str, Any]
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(adapter.store.remove_pinned_knowledge, doc_id)
         return await asyncio.to_thread(knowledge.list_knowledge, collection=list_collection)
+    if action == "update_content" or (action == "update" and "content" in payload):
+        # 编辑文本/Markdown 文档正文：重新切块并原子更新 FTS 索引，返回与 update 相同形状。
+        doc_id = str(payload.get("id") or "").strip()
+        if not doc_id:
+            raise ApiError(400, "缺少文档 ID")
+        content = payload.get("content")
+        if not isinstance(content, str):
+            raise ApiError(400, "文档内容格式不正确")
+        title = payload.get("title") if "title" in payload else None
+        collection = payload.get("collection") if "collection" in payload else None
+        if title is not None and not isinstance(title, str):
+            raise ApiError(400, "标题格式不正确")
+        if collection is not None and not isinstance(collection, str):
+            raise ApiError(400, "分组格式不正确")
+        try:
+            updated = await asyncio.to_thread(
+                knowledge.update_content, doc_id, content, title=title, collection=collection
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            status = 404 if "找不到" in msg else 409 if "已存在" in msg else 400
+            raise ApiError(status, msg) from None
+        return {**(await asyncio.to_thread(knowledge.list_knowledge, collection=list_collection)), "document": updated}
     if action == "update":
         doc_id = str(payload.get("id") or "").strip()
         if not doc_id:
@@ -946,23 +973,114 @@ async def _feed_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> 
 CHATS_CHANGE_ACTIONS: frozenset[str] = frozenset({
     "rename", "delete", "delete_message", "regenerate", "fork", "edit_message",
     "set_model", "set_instructions", "pin", "archive", "prune_empty",
+    "folder_create", "folder_rename", "folder_delete", "folder_reorder", "move", "bulk",
 })
+_FOLDER_AND_BULK_ACTIONS = frozenset({"folder_create", "folder_rename", "folder_delete", "folder_reorder", "move", "bulk"})
+BULK_CHAT_OPS = frozenset({"archive", "unarchive", "pin", "unpin", "delete"})
+MAX_BULK_CHAT_IDS = 500
 
 
 async def _chats_change(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
+    """Every `companion.chats.change` reply that carries ``sessions`` also carries ``folders`` (旁聊文件夹)."""
+    result = await _chats_change_inner(adapter, payload)
+    list_folders = getattr(adapter.store, "list_folders", None)
+    if isinstance(result, dict) and "sessions" in result and "folders" not in result and callable(list_folders):
+        result["folders"] = await asyncio.to_thread(list_folders)
+    return result
+
+
+def _busy_chat_ids(adapter: "CompanionAdapter") -> set[str]:
+    busy: set[str] = {str(cid) for cid in getattr(adapter, "_turns", {}).keys()}
+    engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
+    actors = getattr(engine, "_actors", None) if engine is not None else None
+    if isinstance(actors, dict):
+        for cid, actor in actors.items():
+            if getattr(actor, "active_turn_id", None) is not None or getattr(actor, "_phase", "idle") != "idle":
+                busy.add(str(cid))
+    return busy
+
+
+def _chat_id_list(payload: dict[str, Any]) -> list[str]:
+    raw = payload.get("ids")
+    if raw is None and payload.get("id") is not None:
+        raw = [payload.get("id")]
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_BULK_CHAT_IDS:
+        raise ApiError(400, f"请选择 1~{MAX_BULK_CHAT_IDS} 个对话")
+    ids: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ApiError(400, "对话 ID 格式不正确")
+        cid = item.strip()
+        ids.append(chat_id_of(cid) or cid)
+    return list(dict.fromkeys(ids))
+
+
+async def _folders_and_bulk_change(adapter: "CompanionAdapter", action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """旁聊文件夹 (create/rename/delete/reorder), move chats between folders, and bulk archive/pin/delete."""
+    store = adapter.store
+    folder_id = str(payload.get("folder_id") or payload.get("id") or "").strip()
+    try:
+        if action == "folder_create":
+            folder = await asyncio.to_thread(store.create_folder, payload.get("name"), payload.get("color"))
+            return {"sessions": await asyncio.to_thread(store.list), "folder": folder}
+        if action == "folder_rename":
+            folder = await asyncio.to_thread(store.rename_folder, folder_id, payload.get("name"), payload.get("color"))
+            return {"sessions": await asyncio.to_thread(store.list), "folder": folder}
+        if action == "folder_delete":
+            await asyncio.to_thread(store.delete_folder, folder_id)
+            return {"sessions": await asyncio.to_thread(store.list)}
+        if action == "folder_reorder":
+            ids = payload.get("folder_ids")
+            if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+                raise ApiError(400, "文件夹顺序格式不正确")
+            await asyncio.to_thread(store.reorder_folders, ids)
+            return {"sessions": await asyncio.to_thread(store.list)}
+        main_id = str(companion_state.read_companion_state().get("chat_id") or "")
+        chat_ids = _chat_id_list(payload)
+        if action == "move":
+            raw_target = payload.get("folder_id")
+            if raw_target is not None and (not isinstance(raw_target, str) or not raw_target.strip()):
+                raise ApiError(400, "文件夹 ID 格式不正确")
+            target = raw_target.strip() if isinstance(raw_target, str) else None
+            changed, skipped = await asyncio.to_thread(store.move_to_folder, chat_ids, target, skip_ids={main_id})
+            return {"sessions": await asyncio.to_thread(store.list), "changed": changed, "skipped": skipped}
+    except LookupError as exc:
+        raise ApiError(404, str(exc.args[0] if exc.args else "找不到这个文件夹")) from None
+    except ValueError as exc:
+        raise ApiError(400, str(exc)) from None
+    op = payload.get("op")
+    if op not in BULK_CHAT_OPS:
+        raise ApiError(400, "批量操作类型不正确")
+    busy = _busy_chat_ids(adapter)
+    changed, skipped = [], []
+    for cid in chat_ids:
+        meta = await asyncio.to_thread(store.meta, cid) if await asyncio.to_thread(store.exists, cid) else None
+        if (meta is None or cid == main_id or cid in busy or cid.startswith("cron:")
+                or meta.get("helper") or meta.get("group") or meta.get("desk") or meta.get("cron")):
+            skipped.append(cid)
+            continue
+        if op in ("archive", "unarchive"):
+            await asyncio.to_thread(store.set_archived, cid, op == "archive")
+        elif op in ("pin", "unpin"):
+            await asyncio.to_thread(store.set_pinned, cid, op == "pin")
+        else:
+            await asyncio.to_thread(store.delete, cid)
+        changed.append(cid)
+    if op == "delete" and changed:
+        await _cleanup_deleted_chats(adapter, changed)
+    return {"sessions": await asyncio.to_thread(store.list), "changed": changed, "skipped": skipped}
+
+
+async def _chats_change_inner(adapter: "CompanionAdapter", payload: dict[str, Any]) -> Any:
     """Manage chats: pin/archive/prune/rename/delete side chats, set per-chat model/instructions, fork, edit, regenerate, or delete messages."""
     chat_id, action = str(payload.get("id") or ""), payload.get("action")
+    if action in _FOLDER_AND_BULK_ACTIONS:
+        return await _folders_and_bulk_change(adapter, str(action), payload)
     if action == "prune_empty":
-        protected: set[str] = set(getattr(adapter, "_turns", {}).keys())
+        protected: set[str] = _busy_chat_ids(adapter)
         main_id = companion_state.read_companion_state().get("chat_id")
         if main_id:
             protected.add(str(main_id))
-        engine = getattr(adapter, "engine", None) or getattr(adapter, "_engine", None)
-        actors = getattr(engine, "_actors", None) if engine is not None else None
-        if isinstance(actors, dict):
-            for cid, actor in actors.items():
-                if getattr(actor, "active_turn_id", None) is not None or getattr(actor, "_phase", "idle") != "idle":
-                    protected.add(str(cid))
         with contextlib.suppress(Exception):
             for h in await asyncio.to_thread(helpers.all_helpers):
                 if h.get("chat_id"):
@@ -1411,7 +1529,9 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
         include_archived = True if raw_inc is None else raw_inc.strip().lower() not in ("0", "false", "no")
         query = request.query_params.get("q") or ""
         rows = await asyncio.to_thread(adapter.store.list, include_archived=include_archived, query=query)
-        return JSONResponse({"sessions": rows}, headers=NO_STORE)
+        list_folders = getattr(adapter.store, "list_folders", None)
+        folders = await asyncio.to_thread(list_folders) if callable(list_folders) else []
+        return JSONResponse({"sessions": rows, "folders": folders}, headers=NO_STORE)
 
     async def thread(request: Request) -> Response:
         if not authorized(request):
@@ -1445,21 +1565,23 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
         if not chat_id or not adapter.store.exists(chat_id):
             return JSONResponse({"error": "not found"}, status_code=404, headers=NO_STORE)
         fmt = (request.query_params.get("format") or "md").strip().lower()
-        if fmt not in ("md", "json"):
-            return JSONResponse({"error": "不支持的导出格式，仅支持 md 或 json"}, status_code=400, headers=NO_STORE)
+        if fmt not in chat_export_module.EXPORT_FORMATS:
+            return JSONResponse({"error": "不支持的导出格式，仅支持 md、json 或 html"}, status_code=400, headers=NO_STORE)
         exported = await asyncio.to_thread(chat_export_module.export_chat, adapter.store, chat_id)
+        body, media_type = await asyncio.to_thread(chat_export_module.render_export, exported, fmt)
         if fmt == "json":
-            return JSONResponse(exported, headers=NO_STORE)
+            return Response(body, media_type=media_type, headers=NO_STORE)
         from urllib.parse import quote
 
-        filename = chat_export_module.export_filename(exported["title"], chat_id, "md")
-        ascii_name = f"chat-{chat_id[:8]}.md"
+        filename = chat_export_module.export_filename(exported["title"], chat_id, fmt)
+        ascii_name = f"chat-{chat_id[:8]}.{fmt}"
         disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
-        return Response(
-            exported["markdown"],
-            media_type="text/markdown; charset=utf-8",
-            headers={**NO_STORE, "Content-Disposition": disposition},
-        )
+        headers = {**NO_STORE, "Content-Disposition": disposition, "X-Content-Type-Options": "nosniff"}
+        if fmt == "html":
+            # 导出页零脚本：严格 CSP 只放行内联样式与 data: 图片
+            headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+            headers["Referrer-Policy"] = "no-referrer"
+        return Response(body, media_type=media_type, headers=headers)
 
     async def session_followups(request: Request) -> Response:
         if not authorized(request):
@@ -1492,7 +1614,7 @@ def build_app(adapter: "CompanionAdapter") -> "_Compressed":
             # 审核记录 on the companion's page: every chat's, newest first.
             records = await asyncio.to_thread(adapter.approvals.store.list_all)
         else:
-            records = adapter.approvals.store.list_for_session(request.query_params.get("session_key", ""))
+            records = await asyncio.to_thread(adapter.approvals.store.list_for_session, request.query_params.get("session_key", ""))
         return JSONResponse({"approvals": [record.public() for record in records]}, headers=NO_STORE)
 
     async def chat_search(request: Request) -> Response:

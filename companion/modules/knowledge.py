@@ -224,6 +224,38 @@ def _guess_mime(filename: str) -> str:
     return guessed or "text/plain"
 
 
+# 不可在线编辑的二进制源：PDF / Office 文档（含通过 URL 抓取的同类文件）。
+_BINARY_SOURCE_MIMES = frozenset({_MIME_BY_EXT[ext] for ext in _PDF_EXTS | _OFFICE_EXTS})
+_TEXTUAL_APP_MIMES = frozenset({
+    "application/json", "application/jsonl", "application/yaml", "application/xml",
+    "application/xhtml+xml", "image/svg+xml", "application/javascript", "application/typescript",
+})
+
+
+def _is_editable(filename: str, mime: str) -> bool:
+    """按文件名后缀与 mime 判定文档是否为可直接编辑正文的文本/Markdown 类文档。"""
+    name = str(filename or "").strip().lower()
+    ext = Path(name).suffix
+    clean_mime = str(mime or "").split(";", 1)[0].strip().lower()
+    if ext in _PDF_EXTS or ext in _OFFICE_EXTS or clean_mime in _BINARY_SOURCE_MIMES:
+        return False
+    if ext in _MD_EXTS or ext in _TEXT_EXTS or ext in _CODE_EXTS or ext in _HTML_EXTS:
+        return True
+    if ext == "" and name in _EXTENSIONLESS_TEXT_NAMES:
+        return True
+    return clean_mime.startswith("text/") or clean_mime in _TEXTUAL_APP_MIMES
+
+
+def _doc_kind_for(filename: str) -> str:
+    """编辑后重新切分时沿用入库时的文档类型（Markdown / 代码 / 纯文本）。"""
+    ext = Path(str(filename or "").lower()).suffix
+    if ext in _MD_EXTS or ext in _HTML_EXTS:
+        return "markdown"
+    if ext in _CODE_EXTS or ext in {".json", ".jsonl", ".yaml", ".yml", ".xml", ".svg", ".mmd", ".mermaid", ".ini", ".toml", ".conf", ".cfg"}:
+        return "code"
+    return "text"
+
+
 def _ensure_fts_table(conn: sqlite3.Connection) -> str:
     existing = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kb_chunks_fts'"
@@ -313,6 +345,9 @@ def _open_db(home: Path | str | None = None) -> Iterator[tuple[sqlite3.Connectio
                 cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info('kb_documents')").fetchall()}
                 if "source_ref" not in cols:
                     conn.execute("ALTER TABLE kb_documents ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''")
+                if "body" not in cols:
+                    # 可编辑文本文档的完整正文（含 Markdown 标题），旧库为空串时按 chunks 还原。
+                    conn.execute("ALTER TABLE kb_documents ADD COLUMN body TEXT NOT NULL DEFAULT ''")
                 tokenizer = _ensure_fts_table(conn)
                 conn.execute(_FTS_DELETE_TRIGGER_SQL.strip())
             _secure_db_files(db_path)
@@ -679,8 +714,8 @@ def ingest_bytes(
             doc_id = uuid.uuid4().hex[:16]
             conn.execute(
                 "INSERT INTO kb_documents "
-                "(id, title, filename, collection, mime, size_bytes, char_count, chunk_count, content_sha256, origin, source_ref, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(id, title, filename, collection, mime, size_bytes, char_count, chunk_count, content_sha256, origin, source_ref, body, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     doc_id,
                     resolved_title,
@@ -693,6 +728,7 @@ def ingest_bytes(
                     content_sha256,
                     clean_origin,
                     clean_ref,
+                    clean_text if _is_editable(clean_filename, mime) else "",
                     now,
                     now,
                 ),
@@ -1104,8 +1140,8 @@ def ingest_url(
             doc_id = uuid.uuid4().hex[:16]
             conn.execute(
                 "INSERT INTO kb_documents "
-                "(id, title, filename, collection, mime, size_bytes, char_count, chunk_count, content_sha256, origin, source_ref, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(id, title, filename, collection, mime, size_bytes, char_count, chunk_count, content_sha256, origin, source_ref, body, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     doc_id,
                     resolved_title,
@@ -1118,6 +1154,7 @@ def ingest_url(
                     content_sha256,
                     "url",
                     clean_url,
+                    clean_text if _is_editable(clean_filename, mime) else "",
                     now,
                     now,
                 ),
@@ -1585,6 +1622,124 @@ def update_document(
             return _doc_row_to_dict(updated)
 
 
+def _reconstruct_from_chunks(rows: list[sqlite3.Row], *, doc_kind: str) -> str:
+    """旧库没有保存原文时，按 chunks 还原正文：去掉相邻块的尾部重叠，并在标题变化处补回标题行。"""
+    parts: list[str] = []
+    prev_content = ""
+    prev_heading: list[str] = []
+    for row in rows:
+        content = str(row["content"])
+        heading = [h for h in str(row["heading"] or "").split(" / ") if h]
+        if heading != prev_heading:
+            if doc_kind != "code":
+                common = 0
+                while common < min(len(heading), len(prev_heading)) and heading[common] == prev_heading[common]:
+                    common += 1
+                level = sum(1 for h in heading[:common] if not _PAGE_MARKER_RE.match(h))
+                for comp in heading[common:]:
+                    if _PAGE_MARKER_RE.match(comp):
+                        parts.append(comp)
+                    else:
+                        level += 1
+                        parts.append(f"{'#' * min(level, 4)} {comp}")
+            prev_content = ""
+        elif prev_content:
+            tail = _tail_overlap(prev_content)
+            if tail and content.startswith(tail + "\n\n"):
+                content = content[len(tail) + 2:]
+        parts.append(content)
+        prev_content = str(row["content"])
+        prev_heading = heading
+    return "\n\n".join(p for p in parts if p).strip()
+
+
+def update_content(
+    doc_id: str,
+    content: str,
+    *,
+    title: str | None = None,
+    collection: str | None = None,
+    home: Path | str | None = None,
+) -> dict[str, Any]:
+    """编辑文本/Markdown 文档正文：脱敏、重新切块，并在单个事务中原子替换正文、chunks 与 FTS5 索引。"""
+    clean_id = str(doc_id or "").strip()
+    if not clean_id:
+        raise ValueError("缺少文档 ID")
+    if not isinstance(content, str):
+        raise ValueError("文档内容格式不正确")
+    if len(content.encode("utf-8", "replace")) > MAX_DOCUMENT_BYTES:
+        raise ValueError("文档内容超过 20 MB 上限")
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    clean_text = _scrub_utf8(normalized).strip()
+    if not clean_text:
+        raise ValueError("文档内容不能为空")
+    db_path = knowledge_db_path(home)
+    if not db_path.is_file():
+        raise ValueError("找不到这篇知识库文档")
+
+    new_title: str | None = None
+    if title is not None:
+        new_title = _scrub_utf8(" ".join(str(title).split())[:120]).strip()
+        if not new_title:
+            raise ValueError("文档标题不能为空")
+    new_collection: str | None = None
+    if collection is not None:
+        new_collection = " ".join(str(collection).split())[:40].strip()
+        if not new_collection:
+            raise ValueError("分组名称不能为空")
+
+    content_sha256 = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
+    now = time.time()
+    with _open_db(home) as (conn, _):
+        with _tx_on(conn):
+            existing = conn.execute("SELECT * FROM kb_documents WHERE id = ?", (clean_id,)).fetchone()
+            if existing is None:
+                raise ValueError("找不到这篇知识库文档")
+            filename = str(existing["filename"])
+            if not _is_editable(filename, str(existing["mime"])):
+                raise ValueError("这类文档（PDF、Office 等）不支持直接编辑正文，请修改原文件后重新导入")
+            chunks = chunk_document_text(clean_text, doc_kind=_doc_kind_for(filename))
+            if not chunks:
+                raise ValueError("文档未能切分出有效段落，无法保存")
+            eff_title = new_title if new_title is not None else str(existing["title"])
+            eff_col = new_collection if new_collection is not None else str(existing["collection"])
+            dup = conn.execute(
+                "SELECT id FROM kb_documents WHERE collection = ? AND content_sha256 = ? AND id != ?",
+                (eff_col, content_sha256, clean_id),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(f"分组「{eff_col}」中已存在相同内容的文档")
+            # 删除旧 chunks 时触发器会同步清掉对应的 FTS 行。
+            conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (clean_id,))
+            for ch in chunks:
+                cur = conn.execute(
+                    "INSERT INTO kb_chunks (doc_id, chunk_index, heading, content) VALUES (?, ?, ?, ?)",
+                    (clean_id, int(ch["chunk_index"]), str(ch["heading"]), str(ch["content"])),
+                )
+                conn.execute(
+                    "INSERT INTO kb_chunks_fts (rowid, title, heading, content) VALUES (?, ?, ?, ?)",
+                    (int(cur.lastrowid or 0), eff_title, str(ch["heading"]), str(ch["content"])),
+                )
+            conn.execute(
+                "UPDATE kb_documents SET title = ?, collection = ?, size_bytes = ?, char_count = ?, chunk_count = ?, "
+                "content_sha256 = ?, body = ?, updated_at = ? WHERE id = ?",
+                (
+                    eff_title,
+                    eff_col,
+                    len(clean_text.encode("utf-8")),
+                    len(clean_text),
+                    len(chunks),
+                    content_sha256,
+                    clean_text,
+                    now,
+                    clean_id,
+                ),
+            )
+            updated = conn.execute("SELECT * FROM kb_documents WHERE id = ?", (clean_id,)).fetchone()
+            assert updated is not None
+            return {**_doc_row_to_dict(updated), "editable": True}
+
+
 def get_document(doc_id: str, *, home: Path | str | None = None) -> dict[str, Any]:
     """Return full document metadata and ordered chunks for ``doc_id``."""
     clean_id = str(doc_id or "").strip()
@@ -1603,8 +1758,15 @@ def get_document(doc_id: str, *, home: Path | str | None = None) -> dict[str, An
             (clean_id,),
         ).fetchall()
 
+    filename = str(doc_row["filename"])
+    body = str(doc_row["body"] or "") if "body" in doc_row.keys() else ""
+    full_text = body or _reconstruct_from_chunks(chunk_rows, doc_kind=_doc_kind_for(filename))
     return {
-        "document": _doc_row_to_dict(doc_row),
+        "document": {
+            **_doc_row_to_dict(doc_row),
+            "content": full_text,
+            "editable": _is_editable(filename, str(doc_row["mime"])),
+        },
         "chunks": [
             {
                 "chunk_index": int(r["chunk_index"]),
@@ -1694,5 +1856,6 @@ __all__ = [
     "knowledge_db_path",
     "list_knowledge",
     "search_knowledge",
+    "update_content",
     "update_document",
 ]

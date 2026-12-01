@@ -572,7 +572,7 @@ class ChatTurnEngine(AgentEngine):
                 to_drop.append(rid)
             elif role == "user" and r.get("role") == "user":
                 to_drop.append(rid)
-            elif role == "reply" and r.get("role") != "user":
+            elif role == "reply" and (r.get("role") != "user" or (r.get("extra") or {}).get("steered_turn_id")):
                 to_drop.append(rid)
         return int(db.deactivate_messages(to_drop)) if to_drop else 0
 
