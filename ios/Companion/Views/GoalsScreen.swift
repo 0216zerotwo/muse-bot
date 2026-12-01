@@ -559,6 +559,9 @@ struct RoutineScreen: View {
                     Toggle("每日早报", isOn: $brief)
                     if brief {
                         TextField("每天几点（HH:MM）", text: $time).keyboardType(.numbersAndPunctuation)
+                        if !ClockTime.isValid(time) {
+                            Text("请按 24 小时制填写，例如 08:30").font(.footnote).foregroundStyle(.red)
+                        }
                     }
                     Text("今天的日程、重要邮件、该记得的事").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -596,7 +599,7 @@ struct RoutineScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { Task { await save() } }.disabled(resource.busy)
+                    Button("保存") { Task { await save() } }.disabled(resource.busy || (brief && !ClockTime.isValid(time)))
                 }
             }
         }
@@ -613,6 +616,18 @@ struct RoutineScreen: View {
     }
 
     private func save() async {
+        // 早报时间 must be a real HH:MM; it is sent in the normalized `08:05` form.
+        let briefTime: String
+        if brief {
+            guard let normalized = ClockTime.normalized(time) else {
+                resource.error = "早报时间格式不对，请按 24 小时制填写，例如 08:30"
+                return
+            }
+            time = normalized
+            briefTime = normalized
+        } else {
+            briefTime = time
+        }
         do {
             if brief || checkins {
                 _ = try await store.changeResource(
@@ -620,7 +635,7 @@ struct RoutineScreen: View {
                     payload: ["changes": .object(["timezone": .string(TimeZone.current.identifier)])]
                 )
             }
-            let changes = currentSettings.updatePayload(briefEnabled: brief, briefTimeText: time)
+            let changes = currentSettings.updatePayload(briefEnabled: brief, briefTimeText: briefTime)
             if await resource.change("companion.routines.update", payload: ["changes": .object(changes)], store: store) {
                 Haptics.selection()
                 dismiss()
@@ -649,9 +664,10 @@ private struct NewGoalScreen: View {
                 Section {
                     Button("让\(store.companionName)来定计划") { dismiss(); onSend("帮我定一个目标：「\(title)」。用目标工具拆成具体的步骤，然后告诉我计划。") }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("创建") { Task {
+                        guard let checkin = ClockTime.normalizedCadence(checkin) else { return }
                         let changes: [String: JSONValue] = ["title": .string(title), "steps": .array(steps.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.map(JSONValue.string)), "category": category.isEmpty ? .null : .string(category), "due": due.isEmpty ? .null : .string(due), "checkin": checkin.isEmpty ? .null : .string(checkin)]
                         if await resource.change("companion.goals.change", payload: ["action": .string("add"), "changes": .object(changes)], store: store) { dismiss() }
-                    } }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || resource.busy)
+                    } }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || resource.busy || ClockTime.normalizedCadence(checkin) == nil)
                 }
                 if let error = resource.error { Text(error).foregroundStyle(.red) }
             }.navigationTitle("新目标").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
@@ -684,7 +700,10 @@ private struct GoalDetailScreen: View {
                         Button("查看正在使用的浏览器") { watching = true }
                     }
                 }
-                Section("目标") { Text(current.title).font(.headline); GoalMetadataFields(category: $category, due: $due, checkin: $checkin); Button("保存设置") { Task { await change(changes: ["category": category.isEmpty ? .null : .string(category), "due": due.isEmpty ? .null : .string(due), "checkin": checkin.isEmpty ? .null : .string(checkin)]) } }.disabled(resource.busy) }
+                Section("目标") { Text(current.title).font(.headline); GoalMetadataFields(category: $category, due: $due, checkin: $checkin); Button("保存设置") { Task {
+                    guard let cadence = ClockTime.normalizedCadence(checkin) else { return }
+                    await change(changes: ["category": category.isEmpty ? .null : .string(category), "due": due.isEmpty ? .null : .string(due), "checkin": cadence.isEmpty ? .null : .string(cadence)])
+                } }.disabled(resource.busy || ClockTime.normalizedCadence(checkin) == nil) }
                 Section("计划") {
                     ForEach(Array(current["steps"].array.enumerated()), id: \.offset) { index, item in
                         HStack {
@@ -777,5 +796,8 @@ private struct GoalCadenceFields: View {
         }
         if cadence == "monthly" { Picker("每月几号", selection: Binding(get: { anchor }, set: { set(cadence, $0, at) })) { ForEach(1...28, id: \.self) { Text("\($0) 日").tag(String($0)) } } }
         if !cadence.isEmpty { TextField("提醒时间（HH:MM）", text: Binding(get: { at }, set: { set(cadence, anchor, $0) })).keyboardType(.numbersAndPunctuation) }
+        if !cadence.isEmpty && !ClockTime.isValid(at) {
+            Text("请按 24 小时制填写，例如 09:00").font(.footnote).foregroundStyle(.red)
+        }
     }
 }

@@ -218,9 +218,11 @@ struct SideChat: Identifiable, Codable, Equatable, Sendable {
     var empty: Bool? = nil
     var modelPreset: String? = nil
     var reasoningEffort: String? = nil
+    var folderID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, preview, pinned, archived, empty
+        case folderID = "folder_id"
         case modelPreset = "model_preset"
         case reasoningEffort = "reasoning_effort"
     }
@@ -720,7 +722,7 @@ extension CompanionStore {
             let result = try await requestMutation("companion.chats.change", payload: payload, timeout: 30)
             await refreshSessions()
             guard let newChatID = result["chat_id"].nonemptyString else { return nil }
-            revealTurn = nil
+            requestReveal(chatID: newChatID, turnID: nil, role: nil)
             await changeChat(newChatID, forceHistory: true)
             return newChatID
         } catch {
@@ -767,17 +769,6 @@ extension CompanionStore {
             show(error)
             return false
         }
-    }
-
-    func exportChatMarkdown(chatId: String) async throws -> String {
-        guard let api, !api.apiToken.isEmpty else { throw ServiceError.message("连接后再试一次") }
-        guard !chatId.isEmpty else { throw ServiceError.message("找不到这个对话") }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let encodedKey = ("websocket:" + chatId).addingPercentEncoding(withAllowedCharacters: allowed) ?? chatId
-        return try await api.getText(
-            "/api/sessions/\(encodedKey)/export",
-            query: [URLQueryItem(name: "format", value: "md")]
-        )
     }
 
     func deleteMessage(_ message: ChatMessage, chatID: String? = nil) async {

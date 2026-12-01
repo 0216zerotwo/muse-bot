@@ -25,7 +25,6 @@ struct CompanionRootView: View {
         case sessionControls(String)
         case chatInstructions(String)
         case bookmarks
-        case exportedChat(SharedFile)
 
         var id: String {
             switch self {
@@ -35,7 +34,6 @@ struct CompanionRootView: View {
             case .sessionControls(let chatID): return "sessionControls-\(chatID)"
             case .chatInstructions(let chatID): return "chatInstructions-\(chatID)"
             case .bookmarks: return "bookmarks"
-            case .exportedChat(let file): return "export-\(file.id.uuidString)"
             }
         }
     }
@@ -47,8 +45,7 @@ struct CompanionRootView: View {
     @State private var keyboardUp = false
     @State private var editSide = false
     @State private var sideName = ""
-    @State private var exportCleanupFolder: URL?
-    @State private var exportingChat = false
+    @State private var exportedChat: SharedFile?
     @State private var selectedTab = CompanionTab.chat
     @ObservedObject private var inbox = IntentInbox.shared
     @State private var accentRevision = 0
@@ -90,10 +87,11 @@ struct CompanionRootView: View {
                 Color.clear
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                    .sheet(item: $activeSheet, onDismiss: handleRootSheetDismiss) { sheet in
+                    .sheet(item: $activeSheet) { sheet in
                         rootSheetContent(sheet)
                     }
             }
+            .chatExportSheet($exportedChat)
     }
 
     @ViewBuilder
@@ -130,13 +128,10 @@ struct CompanionRootView: View {
         case .chatInstructions(let chatID):
             ChatInstructionsSheet(chatID: chatID)
                 .environmentObject(store)
-        case .exportedChat(let file):
-            ShareSheet(items: [file.url])
         case .bookmarks:
             BookmarksSheet(
                 onJumpToTurn: { chatID, turnID, role in
-                    store.revealTurn = turnID
-                    store.revealRole = role
+                    store.requestReveal(chatID: chatID, turnID: turnID, role: role)
                     selectedTab = .chat
                     Task { await store.changeChat(chatID) }
                     Haptics.selection()
@@ -147,11 +142,6 @@ struct CompanionRootView: View {
             )
             .environmentObject(store)
         }
-    }
-
-    private func handleRootSheetDismiss() {
-        if case .exportedChat = activeSheet { return }
-        cleanupExportedChat()
     }
 
     private func dismissNavigationSheets() {
@@ -380,12 +370,9 @@ struct CompanionRootView: View {
                     }
                     .disabled(!store.connected)
 
-                    Button {
-                        Task { await exportCurrentChat() }
-                    } label: {
-                        Label(exportingChat ? "正在导出…" : "导出分享对话", systemImage: "square.and.arrow.up")
+                    ChatExportMenu(chatID: store.currentChatID, exported: $exportedChat) {
+                        Label("导出分享对话", systemImage: "square.and.arrow.up")
                     }
-                    .disabled(exportingChat || !store.connected)
 
                     Button {
                         Haptics.selection()
@@ -556,37 +543,5 @@ struct CompanionRootView: View {
             if posts != feedPosts { feedPosts = posts }  // an unchanged list redraws nothing
         }
         catch { /* The feed itself presents errors and a retry button. */ }
-    }
-
-    private func exportCurrentChat() async {
-        let chatID = store.currentChatID
-        guard !chatID.isEmpty, !exportingChat else { return }
-        exportingChat = true
-        defer { exportingChat = false }
-        do {
-            let markdown = try await store.exportChatMarkdown(chatId: chatID)
-            cleanupExportedChat()
-            let folder = FileManager.default.temporaryDirectory
-                .appendingPathComponent("CompanionExport", isDirectory: true)
-                .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            let rawTitle = chatID == store.mainChatID
-                ? "\(store.companionName)-对话记录"
-                : (store.sideChats.first { $0.id == chatID }?.title ?? "旁聊记录")
-            let filename = FileKinds.safeName(rawTitle) + ".md"
-            let fileURL = folder.appendingPathComponent(filename)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data(markdown.utf8).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            exportCleanupFolder = folder
-            activeSheet = .exportedChat(SharedFile(url: fileURL))
-            Haptics.selection()
-        } catch {
-            store.show(error)
-        }
-    }
-
-    private func cleanupExportedChat() {
-        guard let folder = exportCleanupFolder else { return }
-        exportCleanupFolder = nil
-        try? FileManager.default.removeItem(at: folder)
     }
 }

@@ -21,6 +21,8 @@ struct LibraryScreen: View {
     @State private var knowledge = KnowledgePayload()
     @State private var kbLoaded = false
     @State private var kbBusy = false
+    /// Bumped by every knowledge fetch and every mutation result: only the newest one may write `knowledge`.
+    @State private var kbRequestSeq = 0
     @State private var kbError: String?
     @State private var kbQuery = ""
     @State private var kbCollection = ""
@@ -89,11 +91,6 @@ struct LibraryScreen: View {
             else { await loadKnowledge() }
         }
         .task { await loadCreations() }
-        .onChange(of: segment) { _, next in
-            if next == .knowledge && !kbLoaded {
-                Task { await loadKnowledge() }
-            }
-        }
         .task(id: "\(segment == .knowledge)|\(kbCollection)|\(kbQuery)") {
             guard segment == .knowledge else { return }
             if !trimmedKBQuery.isEmpty {
@@ -145,10 +142,18 @@ struct LibraryScreen: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                         .sheet(item: $readingDoc) { doc in
-                            KnowledgeDocumentReaderSheet(document: doc) { prompt, quote in
-                                store.composeDraft(prompt, quote: quote)
-                                readingDoc = nil
-                            }
+                            KnowledgeDocumentReaderSheet(
+                                document: doc,
+                                collections: knowledge.collections,
+                                onChanged: {
+                                    Task { await loadKnowledge() }
+                                    showToast("已更新知识库文档")
+                                },
+                                onQuoteAsk: { prompt, quote in
+                                    store.composeDraft(prompt, quote: quote)
+                                    readingDoc = nil
+                                }
+                            )
                             .environmentObject(store)
                         }
                     Color.clear
@@ -160,8 +165,7 @@ struct LibraryScreen: View {
                                 collections: knowledge.collections,
                                 listCollection: kbCollection.isEmpty ? nil : kbCollection
                             ) { updatedPayload, addedTitle, deduplicated in
-                                knowledge = updatedPayload
-                                kbLoaded = true
+                                applyKnowledge(updatedPayload)
                                 if !trimmedKBQuery.isEmpty {
                                     Task { await loadKnowledge() }
                                 }
@@ -614,18 +618,31 @@ struct LibraryScreen: View {
     }
 
     private func loadKnowledge() async {
+        kbRequestSeq += 1
+        let seq = kbRequestSeq
         kbBusy = true
         kbError = nil
-        defer { kbBusy = false }
+        defer { if seq == kbRequestSeq { kbBusy = false } }
         do {
             let col = kbCollection.isEmpty ? nil : kbCollection
             let q = trimmedKBQuery.isEmpty ? nil : trimmedKBQuery
-            knowledge = try await store.fetchKnowledge(collection: col, query: q)
+            let payload = try await store.fetchKnowledge(collection: col, query: q)
+            guard seq == kbRequestSeq else { return }
+            knowledge = payload
             kbLoaded = true
         } catch is CancellationError { }
         catch {
+            guard seq == kbRequestSeq else { return }
             kbError = error.localizedDescription
         }
+    }
+
+    /// A mutation's fresh listing: also invalidates any older fetch still in flight.
+    private func applyKnowledge(_ payload: KnowledgePayload) {
+        kbRequestSeq += 1
+        kbBusy = false
+        knowledge = payload
+        kbLoaded = true
     }
 
     private func open(_ item: TabRecord) {
@@ -654,8 +671,7 @@ struct LibraryScreen: View {
     private func importCreation(_ item: TabRecord) async {
         do {
             let result = try await store.importCreationToKnowledge(creationID: item.id)
-            knowledge = result.payload
-            kbLoaded = true
+            applyKnowledge(result.payload)
             Haptics.selection()
             showToast(result.deduplicated ? "「\(item.title)」已在知识库中" : "已将「\(item.title)」加入知识库")
         } catch {
@@ -684,8 +700,7 @@ struct LibraryScreen: View {
                     collection: targetCol,
                     listCollection: activeFilter
                 )
-                knowledge = res.payload
-                kbLoaded = true
+                applyKnowledge(res.payload)
                 if res.deduplicated { dedupCount += 1 }
                 else { importedCount += 1 }
             }
@@ -720,8 +735,7 @@ struct LibraryScreen: View {
                 replaceExisting: true,
                 listCollection: activeFilter
             )
-            knowledge = res.payload
-            kbLoaded = true
+            applyKnowledge(res.payload)
             if !trimmedKBQuery.isEmpty {
                 await loadKnowledge()
             }
@@ -738,7 +752,7 @@ struct LibraryScreen: View {
         defer { kbBusy = false }
         do {
             let col = kbCollection.isEmpty ? nil : kbCollection
-            knowledge = try await store.deleteKnowledgeDocument(id: doc.id, listCollection: col)
+            applyKnowledge(try await store.deleteKnowledgeDocument(id: doc.id, listCollection: col))
             if !trimmedKBQuery.isEmpty {
                 await loadKnowledge()
             }
@@ -847,6 +861,8 @@ private struct KnowledgeHitDetailSheet: View {
 @MainActor
 struct KnowledgeDocumentReaderSheet: View {
     let document: KnowledgeDocument
+    var collections: [String] = []
+    var onChanged: () -> Void = {}
     var onQuoteAsk: (String, String) -> Void
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
@@ -856,6 +872,7 @@ struct KnowledgeDocumentReaderSheet: View {
     @State private var filterText = ""
     @State private var copiedChunkIndex: Int?
     @State private var safari: SafariDestination?
+    @State private var editing = false
 
     private var activeDoc: KnowledgeDocument { detail?.document ?? document }
     private var chunks: [KnowledgeChunk] { detail?.chunks ?? [] }
@@ -903,6 +920,14 @@ struct KnowledgeDocumentReaderSheet: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
+                    Button("编辑") {
+                        Haptics.selection()
+                        editing = true
+                    }
+                    .disabled(detail == nil || !store.connected)
+                    .accessibilityLabel("编辑文档标题、分组与正文")
+                }
+                ToolbarItem(placement: .primaryAction) {
                     Button("引用去提问") {
                         let firstText = chunks.first?.content ?? ""
                         let quote = LibraryScreen.formatKnowledgeQuote(title: activeDoc.title, heading: chunks.first?.heading ?? "", content: firstText)
@@ -916,12 +941,31 @@ struct KnowledgeDocumentReaderSheet: View {
         .presentationDragIndicator(.visible)
         .tint(CompanionPalette.primary)
         .background {
-            Color.clear
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .sheet(item: $safari) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
+            ZStack {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(item: $safari) { InAppBrowser(url: $0.url).presentationDragIndicator(.visible) }
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(isPresented: $editing) { editorSheet }
+            }
         }
         .task(id: document.id) { await loadDocument() }
+    }
+
+    @ViewBuilder private var editorSheet: some View {
+        KnowledgeDocumentEditorSheet(
+            document: activeDoc,
+            content: detail?.content,
+            editable: detail?.editable ?? false,
+            collections: collections
+        ) { _ in
+            Task { await loadDocument() }
+            onChanged()
+        }
+        .environmentObject(store)
     }
 
     private var headerCard: some View {

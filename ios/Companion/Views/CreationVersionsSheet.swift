@@ -11,6 +11,8 @@ struct CreationVersionsSheet: View {
     var isSVG: Bool = false
     var isHTML: Bool = false
     var isMarkdown: Bool = false
+    /// The text open in the editor right now (unsaved edits included); the diff compares old versions to it.
+    var liveContent: String? = nil
     var onRestored: (String) -> Void
 
     @EnvironmentObject private var store: CompanionStore
@@ -118,6 +120,7 @@ struct CreationVersionsSheet: View {
                             entry: entry,
                             versionLabel: "v\(versionNumber)",
                             fallbackCurrent: payload?.currentContent ?? "",
+                            liveContent: liveContent,
                             isSVG: isSVG,
                             isHTML: isHTML,
                             isMarkdown: isMarkdown,
@@ -218,6 +221,7 @@ private struct CreationVersionDetailView: View {
     let entry: CreationVersionEntry
     let versionLabel: String
     let fallbackCurrent: String
+    var liveContent: String? = nil
     let isSVG: Bool
     let isHTML: Bool
     let isMarkdown: Bool
@@ -238,6 +242,7 @@ private struct CreationVersionDetailView: View {
 
     private var snapshotContent: String { detail?.content ?? "" }
     private var currentContent: String {
+        if let liveContent { return liveContent }
         if let current = detail?.currentContent, !current.isEmpty { return current }
         return fallbackCurrent
     }

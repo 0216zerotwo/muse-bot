@@ -430,9 +430,11 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
     var systemInstructions: String?
     var hasInstructions: Bool?
     var pinnedKnowledgeIds: [String]?
+    var folderId: String?
 
     enum CodingKeys: String, CodingKey {
         case key, title, preview, helper, group, pinned, archived, empty
+        case folderId = "folder_id"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case modelPreset = "model_preset"
@@ -486,7 +488,8 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         reasoningEffort: String? = nil,
         systemInstructions: String? = nil,
         hasInstructions: Bool? = nil,
-        pinnedKnowledgeIds: [String]? = nil
+        pinnedKnowledgeIds: [String]? = nil,
+        folderId: String? = nil
     ) {
         self.key = key
         self.title = title
@@ -504,6 +507,8 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         self.systemInstructions = (cleanInstructions?.isEmpty == false) ? cleanInstructions : nil
         self.hasInstructions = hasInstructions
         self.pinnedKnowledgeIds = pinnedKnowledgeIds
+        let cleanFolder = folderId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.folderId = (cleanFolder?.isEmpty == false) ? cleanFolder : nil
     }
 
     init(json: JSONValue) {
@@ -533,7 +538,8 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
             reasoningEffort: json["reasoning_effort"].nonemptyString,
             systemInstructions: json["system_instructions"].nonemptyString,
             hasInstructions: hasInstructionsFlag,
-            pinnedKnowledgeIds: pinnedDocs
+            pinnedKnowledgeIds: pinnedDocs,
+            folderId: json["folder_id"].nonemptyString
         )
     }
 
@@ -556,6 +562,7 @@ struct ChatSummary: Identifiable, Codable, Equatable, Sendable {
         systemInstructions = (rawInstructions?.isEmpty == false) ? rawInstructions : nil
         hasInstructions = try container.decodeIfPresent(Bool.self, forKey: .hasInstructions)
         pinnedKnowledgeIds = try container.decodeIfPresent([String].self, forKey: .pinnedKnowledgeIds)
+        folderId = try container.decodeIfPresent(String.self, forKey: .folderId)
     }
 }
 

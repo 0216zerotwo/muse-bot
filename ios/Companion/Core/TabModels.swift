@@ -313,10 +313,15 @@ struct KnowledgeChunk: Identifiable, Codable, Equatable, Sendable {
 struct KnowledgeDocumentDetail: Codable, Equatable, Sendable {
     var document: KnowledgeDocument
     var chunks: [KnowledgeChunk]
+    /// Full text of an editable (plain-text / Markdown) document; nil when the server does not expose it.
+    var content: String?
+    var editable: Bool
 
-    init(document: KnowledgeDocument, chunks: [KnowledgeChunk] = []) {
+    init(document: KnowledgeDocument, chunks: [KnowledgeChunk] = [], content: String? = nil, editable: Bool = false) {
         self.document = document
         self.chunks = chunks
+        self.content = content
+        self.editable = editable && content != nil
     }
 
     init(json: JSONValue) {
@@ -324,7 +329,9 @@ struct KnowledgeDocumentDetail: Codable, Equatable, Sendable {
         let parsedChunks = json["chunks"].records.enumerated().map { offset, row in
             KnowledgeChunk(json: row, fallbackIndex: offset)
         }
-        self.init(document: doc, chunks: parsedChunks)
+        let text = json["content"].string ?? json["document"]["content"].string
+        let flag = json["editable"] == .null ? json["document"]["editable"].boolValue : json["editable"].boolValue
+        self.init(document: doc, chunks: parsedChunks, content: text, editable: flag)
     }
 
     init(from decoder: Decoder) throws {
