@@ -20,54 +20,92 @@ struct SideMenu: View {
     @State private var hits: [JSONValue] = []
     @State private var searched = ""
     @State private var searching = false
+    /// 文件夹与批量管理.
+    @State private var folderEdit: FolderNameEdit?
+    @State private var folderName = ""
+    @State private var deletingFolder: ChatFolder?
+    @State private var selecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var confirmBulkDelete = false
+    @State private var exportedChat: SharedFile?
+    @AppStorage("companion.sidechat.collapsed-folders") private var collapsedRaw = ""
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var matchingChats: [SideChat] {
-        let search = trimmedQuery
-        return search.isEmpty
-            ? store.sideChats
-            : store.sideChats.filter { ($0.title + " " + $0.preview).localizedCaseInsensitiveContains(search) }
+    private var groups: SideChatGroups {
+        SideChatGroups.make(chats: store.sideChats, folders: store.chatFolders, query: query)
     }
 
-    private var activeChats: [SideChat] { matchingChats.filter { !$0.isArchived } }
-    private var pinnedChats: [SideChat] { activeChats.filter(\.isPinned) }
-    private var regularChats: [SideChat] { activeChats.filter { !$0.isPinned } }
-    private var archivedChats: [SideChat] { matchingChats.filter(\.isArchived) }
-    private var emptyPrunableCount: Int {
-        store.sideChats.filter { $0.isEmptyChat && !$0.isPinned }.count
+    /// 清理空旁聊 skips pinned and archived chats; the count it offers must match what it removes.
+    private var emptyPrunableCount: Int { SideChatGroups.emptyPrunableCount(in: store.sideChats) }
+
+    private var collapsedFolderIDs: Set<String> { Set(collapsedRaw.split(separator: "|").map(String.init)) }
+
+    private var selectedChats: [SideChat] { store.sideChats.filter { selectedIDs.contains($0.id) } }
+
+    /// The folder every selected chat is in already (nil when they differ or none is in one).
+    private var commonFolderID: String? {
+        let ids = Set(selectedChats.map { validFolderID(of: $0) ?? "" })
+        guard ids.count == 1, let only = ids.first, !only.isEmpty else { return nil }
+        return only
     }
 
     var body: some View {
+        applyFolderDialogs(applyChatDialogs(menuContent))
+    }
+
+    private var menuContent: some View {
         VStack(spacing: 0) {
-            menuHeader
+            menuHeader.chatExportSheet($exportedChat)
             if let menuNotice {
                 noticeBar(menuNotice)
             }
             menuList
-            bottomBar
+            if selecting {
+                bulkBar
+            } else {
+                bottomBar
+            }
         }
         .task(id: query) { await searchMessages() }
-        .alert("旁聊名称", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("名称", text: $title)
-            Button("取消", role: .cancel) { renaming = nil }
-            Button("保存") {
-                if let chat = renaming { Task { await store.renameChat(id: chat.id, title: title) } }
-                renaming = nil
+    }
+
+    private func applyChatDialogs<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("旁聊名称", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("名称", text: $title)
+                Button("取消", role: .cancel) { renaming = nil }
+                Button("保存") {
+                    if let chat = renaming { Task { await store.renameChat(id: chat.id, title: title) } }
+                    renaming = nil
+                }
             }
-        }
-        .confirmationDialog(
-            "清理空旁聊",
-            isPresented: $confirmPrune,
-            titleVisibility: .visible
-        ) {
-            Button("清理 \(emptyPrunableCount) 个空旁聊", role: .destructive) {
-                Task { await runPruneEmpty() }
+            .confirmationDialog(
+                "清理空旁聊",
+                isPresented: $confirmPrune,
+                titleVisibility: .visible
+            ) {
+                Button("清理 \(emptyPrunableCount) 个空旁聊", role: .destructive) {
+                    Task { await runPruneEmpty() }
+                }
+                Button("取消", role: .cancel) { }
+            } message: {
+                Text("仅清理没有消息、未置顶且未归档的空旁聊，主对话、已置顶与已归档旁聊会被保留。")
             }
-            Button("取消", role: .cancel) { }
-        } message: {
-            Text("仅清理没有消息且未置顶的空旁聊，主对话与已置顶旁聊会被保留。")
-        }
+    }
+
+    private func applyFolderDialogs<Content: View>(_ content: Content) -> some View {
+        content
+            .modifier(SideMenuFolderNameAlert(edit: $folderEdit, name: $folderName, onSave: { edit, name in
+                saveFolder(edit, name: name)
+            }))
+            .modifier(SideMenuDeleteDialogs(
+                deletingFolder: $deletingFolder,
+                confirmBulkDelete: $confirmBulkDelete,
+                bulkCount: selectedChats.count,
+                onDeleteFolder: { folder in Task { await store.deleteChatFolder(id: folder.id) } },
+                onBulkDelete: { runBulk(.delete) }
+            ))
     }
 
     private var menuHeader: some View {
@@ -94,7 +132,8 @@ struct SideMenu: View {
     }
 
     private var menuList: some View {
-        List {
+        let grouped = groups
+        return List {
             // When searching, surface cross-session message hits at the very top.
             if !trimmedQuery.isEmpty {
                 searchHitsSection
@@ -103,12 +142,15 @@ struct SideMenu: View {
                 tabsSection
                 bookmarksSection
             }
-            if !pinnedChats.isEmpty {
-                pinnedChatsSection
+            if !grouped.pinned.isEmpty {
+                pinnedChatsSection(grouped.pinned)
             }
-            sideChatsSection
-            if !archivedChats.isEmpty {
-                archivedChatsSection
+            ForEach(grouped.folders) { group in
+                folderSection(group)
+            }
+            sideChatsSection(grouped)
+            if !grouped.archived.isEmpty {
+                archivedChatsSection(grouped.archived)
             }
             if !trimmedQuery.isEmpty {
                 tabsSection
@@ -153,6 +195,22 @@ struct SideMenu: View {
             .accessibilityLabel("新开旁聊")
         }
         .padding(12)
+    }
+
+    private var bulkBar: some View {
+        SideChatBulkBar(
+            selectedCount: selectedChats.count,
+            folders: store.chatFolders,
+            currentFolderID: commonFolderID,
+            onMove: { folderID in runBulkMove(folderID) },
+            onNewFolder: {
+                folderName = ""
+                folderEdit = .create(moveIDs: selectedChats.map(\.id))
+            },
+            onOp: { op in runBulk(op) },
+            onDelete: { confirmBulkDelete = true },
+            onDone: { endSelecting() }
+        )
     }
 
     private var searchHitsSection: some View {
@@ -254,9 +312,9 @@ struct SideMenu: View {
         }
     }
 
-    private var pinnedChatsSection: some View {
+    private func pinnedChatsSection(_ pinned: [SideChat]) -> some View {
         Section {
-            ForEach(pinnedChats) { chat in
+            ForEach(pinned) { chat in
                 sideChatRow(chat, pinnedBadge: true)
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -265,47 +323,122 @@ struct SideMenu: View {
         }
     }
 
-    private var sideChatsSection: some View {
+    private func folderSection(_ group: SideChatGroups.FolderGroup) -> some View {
+        // A search shows every match, so no folder stays folded while searching.
+        let collapsed = trimmedQuery.isEmpty && collapsedFolderIDs.contains(group.folder.id)
+        return Section {
+            SideChatFolderHeader(
+                folder: group.folder,
+                count: group.chats.count,
+                collapsed: collapsed,
+                selecting: selecting,
+                onToggle: { toggleFolder(group.folder.id) },
+                onRename: {
+                    folderName = group.folder.name
+                    folderEdit = .rename(group.folder)
+                },
+                onDelete: { deletingFolder = group.folder }
+            )
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+            if !collapsed {
+                if group.chats.isEmpty {
+                    Text("空文件夹，长按旁聊选「移到文件夹」")
+                        .font(.caption).foregroundStyle(.tertiary).padding(.vertical, 4)
+                }
+                ForEach(group.chats) { chat in
+                    sideChatRow(chat, pinnedBadge: chat.isPinned)
+                }
+            }
+        }
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    }
+
+    private func sideChatsSection(_ grouped: SideChatGroups) -> some View {
         Section {
-            if regularChats.isEmpty && pinnedChats.isEmpty {
+            if grouped.activeCount == 0 {
                 Text(trimmedQuery.isEmpty ? "还没有旁聊" : "没有找到")
                     .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8)
-            } else if regularChats.isEmpty && !pinnedChats.isEmpty {
-                Text("其余旁聊都在上方置顶区")
+            } else if grouped.ungrouped.isEmpty {
+                Text("其余旁聊都在上方的置顶区或文件夹里")
                     .font(.caption).foregroundStyle(.tertiary).padding(.vertical, 4)
             }
-            ForEach(regularChats) { chat in
+            ForEach(grouped.ungrouped) { chat in
                 sideChatRow(chat, pinnedBadge: false)
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
         } header: {
-            HStack(spacing: 8) {
-                Text("旁聊")
-                Spacer()
-                if trimmedQuery.isEmpty && store.connected && emptyPrunableCount > 0 {
-                    Button {
-                        confirmPrune = true
-                        Haptics.selection()
-                    } label: {
-                        HStack(spacing: 4) {
-                            if pruning { ProgressView().controlSize(.mini) }
-                            else { Image(systemName: "sparkles").font(.caption2) }
-                            Text(pruning ? "清理中…" : "清理空旁聊")
-                                .font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(CompanionPalette.primary)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(pruning)
-                    .accessibilityLabel("清理空旁聊")
-                }
-            }
-            .textCase(nil)
-            .padding(.top, 12)
+            sideChatsHeader
         }
     }
 
-    private var archivedChatsSection: some View {
+    private var sideChatsHeader: some View {
+        HStack(spacing: 10) {
+            Text("旁聊")
+            Spacer()
+            if trimmedQuery.isEmpty && store.connected {
+                if selecting {
+                    Button(allVisibleSelected ? "取消全选" : "全选") {
+                        selectedIDs = allVisibleSelected ? [] : Set(store.sideChats.map(\.id))
+                        Haptics.selection()
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CompanionPalette.primary)
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        folderName = ""
+                        folderEdit = .create(moveIDs: [])
+                        Haptics.selection()
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.footnote)
+                            .foregroundStyle(CompanionPalette.primary)
+                            .frame(minWidth: 28, minHeight: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建文件夹")
+                    if !store.sideChats.isEmpty {
+                        Button {
+                            startSelecting(with: nil)
+                        } label: {
+                            Text("选择")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CompanionPalette.primary)
+                                .frame(minHeight: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("多选旁聊")
+                    }
+                    if emptyPrunableCount > 0 {
+                        pruneButton
+                    }
+                }
+            }
+        }
+        .textCase(nil)
+        .padding(.top, 12)
+    }
+
+    private var pruneButton: some View {
+        Button {
+            confirmPrune = true
+            Haptics.selection()
+        } label: {
+            HStack(spacing: 4) {
+                if pruning { ProgressView().controlSize(.mini) }
+                else { Image(systemName: "sparkles").font(.caption2) }
+                Text(pruning ? "清理中…" : "清理空旁聊")
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(CompanionPalette.primary)
+        }
+        .buttonStyle(.plain)
+        .disabled(pruning)
+        .accessibilityLabel("清理空旁聊")
+    }
+
+    private func archivedChatsSection(_ archived: [SideChat]) -> some View {
         let expanded = showArchived || !trimmedQuery.isEmpty
         return Section {
             Button {
@@ -314,7 +447,7 @@ struct SideMenu: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "archivebox").font(.subheadline).foregroundStyle(.secondary)
-                    Text("已归档旁聊（\(archivedChats.count)）")
+                    Text("已归档旁聊（\(archived.count)）")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -330,7 +463,7 @@ struct SideMenu: View {
             .accessibilityLabel("展开或收起已归档旁聊")
 
             if expanded {
-                ForEach(archivedChats) { chat in
+                ForEach(archived) { chat in
                     sideChatRow(chat, pinnedBadge: chat.isPinned)
                         .opacity(0.82)
                 }
@@ -341,67 +474,168 @@ struct SideMenu: View {
 
     private func sideChatRow(_ chat: SideChat, pinnedBadge: Bool) -> some View {
         let active = selectedTab == .chat && store.currentChatID == chat.id
+        let picked = selectedIDs.contains(chat.id)
         return Button {
-            selectedTab = .chat
-            Task { await store.changeChat(chat.id) }
-            onClose()
-            Haptics.selection()
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    if pinnedBadge {
-                        Image(systemName: "pin.fill")
-                            .font(.caption)
-                            .foregroundStyle(CompanionPalette.primary)
-                            .accessibilityHidden(true)
-                    }
-                    Text(chat.title.isEmpty ? "新的旁聊" : chat.title)
-                        .font(.system(size: 17.5, weight: active ? .semibold : .regular))
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let preset = chat.modelPreset, !preset.isEmpty {
-                    Text(preset)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+            if selecting {
+                togglePick(chat.id)
+            } else {
+                selectedTab = .chat
+                Task { await store.changeChat(chat.id) }
+                onClose()
+                Haptics.selection()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .background(active ? CompanionPalette.elevated : .clear, in: RoundedRectangle(cornerRadius: 14))
+        } label: {
+            SideChatRowLabel(chat: chat, active: active && !selecting, pinnedBadge: pinnedBadge, selecting: selecting, selected: picked)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selecting && picked ? .isSelected : [])
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                Haptics.selection()
-                Task { await store.togglePinChat(chatId: chat.id, pinned: !chat.isPinned) }
-            } label: {
-                Label(chat.isPinned ? "取消置顶" : "置顶", systemImage: chat.isPinned ? "pin.slash" : "pin.fill")
-            }
-            .tint(CompanionPalette.primary)
+            if !selecting { leadingSwipeActions(chat) }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("删除", role: .destructive) { Task { await store.deleteChat(id: chat.id) } }
-            Button(chat.isArchived ? "取消归档" : "归档") {
-                Haptics.selection()
-                Task { await store.toggleArchiveChat(chatId: chat.id, archived: !chat.isArchived) }
-            }
-            .tint(.indigo)
-            Button("改名") { title = chat.title; renaming = chat }.tint(.orange)
+            if !selecting { trailingSwipeActions(chat) }
         }
         .contextMenu {
-            Button(chat.isPinned ? "取消置顶" : "置顶旁聊", systemImage: chat.isPinned ? "pin.slash" : "pin") {
-                Haptics.selection()
-                Task { await store.togglePinChat(chatId: chat.id, pinned: !chat.isPinned) }
+            if !selecting { chatContextMenu(chat) }
+        }
+    }
+
+    @ViewBuilder
+    private func leadingSwipeActions(_ chat: SideChat) -> some View {
+        Button {
+            Haptics.selection()
+            Task { await store.togglePinChat(chatId: chat.id, pinned: !chat.isPinned) }
+        } label: {
+            Label(chat.isPinned ? "取消置顶" : "置顶", systemImage: chat.isPinned ? "pin.slash" : "pin.fill")
+        }
+        .tint(CompanionPalette.primary)
+    }
+
+    @ViewBuilder
+    private func trailingSwipeActions(_ chat: SideChat) -> some View {
+        Button("删除", role: .destructive) { Task { await store.deleteChat(id: chat.id) } }
+        Button(chat.isArchived ? "取消归档" : "归档") {
+            Haptics.selection()
+            Task { await store.toggleArchiveChat(chatId: chat.id, archived: !chat.isArchived) }
+        }
+        .tint(.indigo)
+        Button("改名") { title = chat.title; renaming = chat }.tint(.orange)
+    }
+
+    @ViewBuilder
+    private func chatContextMenu(_ chat: SideChat) -> some View {
+        Button(chat.isPinned ? "取消置顶" : "置顶旁聊", systemImage: chat.isPinned ? "pin.slash" : "pin") {
+            Haptics.selection()
+            Task { await store.togglePinChat(chatId: chat.id, pinned: !chat.isPinned) }
+        }
+        Button(chat.isArchived ? "移出归档" : "归档旁聊", systemImage: chat.isArchived ? "tray.and.arrow.up" : "archivebox") {
+            Haptics.selection()
+            Task { await store.toggleArchiveChat(chatId: chat.id, archived: !chat.isArchived) }
+        }
+        Button("改名", systemImage: "pencil") { title = chat.title; renaming = chat }
+        Menu {
+            SideChatFolderMenuItems(
+                folders: store.chatFolders,
+                currentFolderID: validFolderID(of: chat),
+                onMove: { folderID in
+                    Task { await store.moveChats(ids: [chat.id], toFolder: folderID) }
+                },
+                onNewFolder: {
+                    folderName = ""
+                    folderEdit = .create(moveIDs: [chat.id])
+                }
+            )
+        } label: {
+            Label("移到文件夹", systemImage: "folder")
+        }
+        ChatExportMenu(chatID: chat.id, exported: $exportedChat) {
+            Label("导出对话", systemImage: "square.and.arrow.up")
+        }
+        Button("多选", systemImage: "checkmark.circle") { startSelecting(with: chat.id) }
+        Button("删除", systemImage: "trash", role: .destructive) { Task { await store.deleteChat(id: chat.id) } }
+    }
+
+    // MARK: - Folders & multi-select
+
+    /// The chat's folder, when the server still lists it.
+    private func validFolderID(of chat: SideChat) -> String? {
+        guard let id = chat.folderID, store.chatFolders.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
+    private var allVisibleSelected: Bool {
+        !store.sideChats.isEmpty && store.sideChats.allSatisfy { selectedIDs.contains($0.id) }
+    }
+
+    private func toggleFolder(_ id: String) {
+        var folded = collapsedFolderIDs
+        if !folded.insert(id).inserted { folded.remove(id) }
+        withAnimation(.easeInOut(duration: 0.2)) { collapsedRaw = folded.sorted().joined(separator: "|") }
+        Haptics.selection()
+    }
+
+    private func startSelecting(with id: String?) {
+        selecting = true
+        selectedIDs = id.map { [$0] } ?? []
+        Haptics.selection()
+    }
+
+    private func endSelecting() {
+        selecting = false
+        selectedIDs = []
+    }
+
+    private func togglePick(_ id: String) {
+        if !selectedIDs.insert(id).inserted { selectedIDs.remove(id) }
+        Haptics.selection()
+    }
+
+    private func saveFolder(_ edit: FolderNameEdit, name: String) {
+        guard ChatFolder.cleanName(name) != nil else { return }
+        Task {
+            switch edit {
+            case .create(let moveIDs):
+                guard let folder = await store.createChatFolder(name: name) else { return }
+                if !moveIDs.isEmpty, await store.moveChats(ids: moveIDs, toFolder: folder.id), selecting {
+                    finishBulk("已移入「\(folder.name)」")
+                }
+            case .rename(let folder):
+                await store.renameChatFolder(id: folder.id, name: name)
             }
-            Button(chat.isArchived ? "移出归档" : "归档旁聊", systemImage: chat.isArchived ? "tray.and.arrow.up" : "archivebox") {
-                Haptics.selection()
-                Task { await store.toggleArchiveChat(chatId: chat.id, archived: !chat.isArchived) }
+        }
+    }
+
+    private func runBulk(_ op: ChatBulkOp) {
+        let ids = selectedChats.map(\.id)
+        guard !ids.isEmpty else { return }
+        Task {
+            if await store.bulkChats(ids: ids, op: op) {
+                finishBulk(op == .delete ? "已删除 \(ids.count) 个旁聊" : "已处理 \(ids.count) 个旁聊")
             }
-            Button("改名", systemImage: "pencil") { title = chat.title; renaming = chat }
-            Button("删除", systemImage: "trash", role: .destructive) { Task { await store.deleteChat(id: chat.id) } }
+        }
+    }
+
+    private func runBulkMove(_ folderID: String?) {
+        let ids = selectedChats.map(\.id)
+        guard !ids.isEmpty else { return }
+        Task {
+            if await store.moveChats(ids: ids, toFolder: folderID) {
+                finishBulk("已移动 \(ids.count) 个旁聊")
+            }
+        }
+    }
+
+    private func finishBulk(_ message: String) {
+        endSelecting()
+        showNotice(message)
+        Haptics.selection()
+    }
+
+    private func showNotice(_ message: String) {
+        menuNotice = message
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.0))
+            if menuNotice == message { menuNotice = nil }
         }
     }
 
@@ -411,12 +645,7 @@ struct SideMenu: View {
         defer { pruning = false }
         let removed = await store.pruneEmptyChats()
         Haptics.selection()
-        let msg = removed > 0 ? "已清理 \(removed) 个空旁聊" : "没有可清理的空旁聊"
-        menuNotice = msg
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3.0))
-            if menuNotice == msg { menuNotice = nil }
-        }
+        showNotice(removed > 0 ? "已清理 \(removed) 个空旁聊" : "没有可清理的空旁聊")
     }
 
     private func searchMessages() async {
@@ -468,10 +697,12 @@ struct SideMenu: View {
         return Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month().day())
     }
 
+    /// The jump waits in the store (chat, turn and role together) until the chat view has switched to that chat
+    /// and rebuilt its history; the view clears it only after scrolling.
     private func openHit(_ hit: JSONValue) {
         let chat = hit["chat_id"].stringValue
         guard !chat.isEmpty else { return }
-        store.revealTurn = hit["turn_id"].nonemptyString
+        store.requestReveal(chatID: chat, turnID: hit["turn_id"].nonemptyString, role: hit["role"].nonemptyString)
         selectedTab = .chat; Task { await store.changeChat(chat) }; onClose(); Haptics.selection()
     }
 

@@ -3,6 +3,12 @@ import SwiftUI
 import UIKit
 @preconcurrency import WebKit
 
+/// The creation a chat code block was saved as, and the text saved.
+struct ArtifactSaveRecord: Equatable, Sendable {
+    let creationID: String
+    let content: String
+}
+
 /// Code-block or creation artifact payload opened in `ArtifactPreviewSheet` (HTML, SVG, Markdown, or code/text).
 struct ArtifactPreviewItem: Identifiable, Equatable, Sendable {
     let id = UUID()
@@ -60,6 +66,14 @@ struct ArtifactPreviewItem: Identifiable, Equatable, Sendable {
         case "yaml", "yml": return "yaml"
         default: return "txt"
         }
+    }
+
+    /// Identifies a chat code block (language + text) for remembering the creation it was saved as.
+    nonisolated static func blockKey(language: String?, code: String) -> Int {
+        var hasher = Hasher()
+        hasher.combine((language ?? "").lowercased())
+        hasher.combine(code)
+        return hasher.finalize()
     }
 
     static func previewableLanguage(_ language: String?, content: String) -> String? {
@@ -169,6 +183,8 @@ struct ArtifactPreviewSheet: View {
 
     let item: ArtifactPreviewItem
     var onContentUpdated: ((String) -> Void)? = nil
+    /// Called with `(creation id, saved text)` after every successful save to 资源库.
+    var onCreationSaved: ((String, String) -> Void)? = nil
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode
@@ -184,10 +200,17 @@ struct ArtifactPreviewSheet: View {
     @State private var saveError: String?
     @State private var sharedFile: SharedFile?
     @State private var shareCleanupFolder: URL?
+    @State private var confirmDiscard = false
 
-    init(item: ArtifactPreviewItem, initialMode: Mode = .preview, onContentUpdated: ((String) -> Void)? = nil) {
+    init(
+        item: ArtifactPreviewItem,
+        initialMode: Mode = .preview,
+        onContentUpdated: ((String) -> Void)? = nil,
+        onCreationSaved: ((String, String) -> Void)? = nil
+    ) {
         self.item = item
         self.onContentUpdated = onContentUpdated
+        self.onCreationSaved = onCreationSaved
         _mode = State(initialValue: initialMode)
         _baselineCode = State(initialValue: item.code)
         _editedCode = State(initialValue: item.code)
@@ -222,7 +245,7 @@ struct ArtifactPreviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭") { requestClose() }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     toolbarActions
@@ -231,7 +254,13 @@ struct ArtifactPreviewSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        // Unsaved edits are never dropped by a swipe-down; closing asks first.
+        .interactiveDismissDisabled(isDirty)
         .tint(CompanionPalette.primary)
+    }
+
+    private func requestClose() {
+        if isDirty { confirmDiscard = true } else { dismiss() }
     }
 
     private func applyArtifactLifecycle<Content: View>(_ content: Content) -> some View {
@@ -271,7 +300,8 @@ struct ArtifactPreviewSheet: View {
                                     title: item.title,
                                     isSVG: item.isSVG,
                                     isHTML: item.isHTML,
-                                    isMarkdown: item.isMarkdown
+                                    isMarkdown: item.isMarkdown,
+                                    liveContent: editedCode
                                 ) { restoredContent in
                                     debounceTask?.cancel()
                                     baselineCode = restoredContent
@@ -284,6 +314,15 @@ struct ArtifactPreviewSheet: View {
                             }
                         }
                 }
+            }
+            .confirmationDialog("放弃未保存的修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("放弃修改并关闭", role: .destructive) {
+                    debounceTask?.cancel()
+                    dismiss()
+                }
+                Button("继续编辑", role: .cancel) { }
+            } message: {
+                Text("源码里有还没存入资源库的修改，关闭后会丢失。")
             }
     }
 
@@ -479,6 +518,9 @@ struct ArtifactPreviewSheet: View {
             baselineCode = editedCode
             renderedCode = editedCode
             onContentUpdated?(editedCode)
+            if let savedID = savedCreationID, !savedID.isEmpty {
+                onCreationSaved?(savedID, editedCode)
+            }
             Haptics.selection()
             let message = outcome.updated ? "已原地更新资源库作品并记录历史版本" : "已存入资源库，再次点击可原地更新"
             showToast(message)

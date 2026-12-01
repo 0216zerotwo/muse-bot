@@ -14,6 +14,7 @@ struct HelperChatScreen: View {
     let chatID: String
     @ObservedObject var resource: TabResource
     @State private var profile = false
+    @State private var exportedChat: SharedFile?
 
     private var helpers: [JSONValue] { resource.payload["helpers"].array }
     private var helper: JSONValue? { helpers.first { $0["chat_id"].stringValue == chatID } }
@@ -82,6 +83,10 @@ struct HelperChatScreen: View {
                         .foregroundStyle(chatRunning ? CompanionPalette.primary : Color.secondary)
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(.plain).accessibilityLabel("\(title)的资料")
+            ChatExportMenu(chatID: chatID, exported: $exportedChat) {
+                Image(systemName: "square.and.arrow.up").font(.system(size: 18)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("导出对话")
             Button { profile = true } label: { Image(systemName: "ellipsis").font(.system(size: 20)).frame(width: 44, height: 44) }
                 .accessibilityLabel("资料与设置")
         }
@@ -89,6 +94,7 @@ struct HelperChatScreen: View {
         .background(CompanionPalette.background.opacity(0.92).ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { Divider().overlay(CompanionPalette.border) }
         .foregroundStyle(.primary)
+        .chatExportSheet($exportedChat)
     }
 
     private var messenger: MessengerStyle {

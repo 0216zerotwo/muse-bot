@@ -434,7 +434,11 @@ struct ChatView: View {
 
     private func applyChatSwitchAndFocusObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
         content
-            .onChange(of: activeChatID) { _, _ in
+            .onChange(of: activeChatID) { _, newChat in
+                // Switching away to a chat other than the jump's target drops a stale pending jump.
+                if !isIsolatedHelperChat, let wanted = store.revealChatID, wanted != newChat {
+                    store.requestReveal(chatID: wanted, turnID: nil, role: nil)
+                }
                 voice.cancel()
                 highlightTask?.cancel()
                 settleTask?.cancel()
@@ -442,6 +446,9 @@ struct ChatView: View {
                 clearComposerError()
                 highlightedMessageID = nil
                 followupSuggestions = []
+                // A voice question asked in the old chat must not make the new chat read its reply aloud.
+                dictated = false
+                readReply = false
                 drafts.forEach { $0.removeStagedBlob() }
                 positioned = false; settlingBottom = false; settleGeneration = UUID()
                 revealed = false; followingBottom = true; drafts = []
@@ -1104,9 +1111,12 @@ struct ChatView: View {
         guard !isIsolatedHelperChat, let turn = store.revealTurn, revealed, !chatLoadingHistory else { return }
         let targetChat = activeChatID
         guard !targetChat.isEmpty else { return }
+        // A jump from another chat (side-menu search, bookmarks) waits until that chat is the open one and
+        // its history has been rebuilt; clearing the target earlier would drop the jump (or scroll the old chat).
+        if let wanted = store.revealChatID, wanted != targetChat { return }
+        guard !store.loadingChats.contains(targetChat) else { return }
         let preferredRole = store.revealRole
-        store.revealTurn = nil
-        store.revealRole = nil
+        store.requestReveal(chatID: targetChat, turnID: nil, role: nil)
         settleTask?.cancel()
         settlingBottom = false
         settleGeneration = UUID()
@@ -1691,6 +1701,23 @@ private struct ReplyActions: View {
                     reader.toggle(message.id, text: message.content, store: store)
                 }
             }
+            // 朗读倍速: shown while this reply is read out (or once a faster speed was chosen).
+            if reading || reader.rate != .normal {
+                Button {
+                    Haptics.selection()
+                    reader.cycleRate()
+                } label: {
+                    Text(reader.rate.label)
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(reader.rate == .normal ? Color.secondary : CompanionPalette.primary)
+                        .frame(minWidth: 38, minHeight: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("朗读倍速")
+                .accessibilityValue(reader.rate.label)
+                .accessibilityHint("轻点切换 1.0 倍、1.25 倍、1.5 倍")
+            }
             if let regenerate {
                 regenerateControl(regenerate)
             }
@@ -1809,6 +1836,10 @@ private struct ChatCodeBlock: View {
         ArtifactPreviewItem.previewableLanguage(configuration.language, content: configuration.content)
     }
 
+    private var blockKey: Int {
+        ArtifactPreviewItem.blockKey(language: configuration.language, code: configuration.content)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
@@ -1818,7 +1849,11 @@ private struct ChatCodeBlock: View {
                     Button {
                         Haptics.selection()
                         let title = lang == "svg" ? "SVG 预览" : lang == "md" ? "Markdown 预览" : "HTML 预览"
-                        previewItem = ArtifactPreviewItem(title: title, language: lang, code: configuration.content)
+                        // Reopening after a save shows the saved text and updates that creation instead of making a new one.
+                        let saved = store.artifactSaves[blockKey]
+                        previewItem = ArtifactPreviewItem(
+                            title: title, language: lang, code: saved?.content ?? configuration.content, creationID: saved?.creationID
+                        )
                     } label: {
                         Label("预览", systemImage: "eye").font(.caption.weight(.medium))
                     }
@@ -1852,8 +1887,18 @@ private struct ChatCodeBlock: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .sheet(item: $previewItem) { item in
-                    ArtifactPreviewSheet(item: item)
-                        .environmentObject(store)
+                    ArtifactPreviewSheet(
+                        item: item,
+                        onContentUpdated: { updated in
+                            if let record = store.artifactSaves[blockKey] {
+                                store.artifactSaves[blockKey] = ArtifactSaveRecord(creationID: record.creationID, content: updated)
+                            }
+                        },
+                        onCreationSaved: { creationID, content in
+                            store.artifactSaves[blockKey] = ArtifactSaveRecord(creationID: creationID, content: content)
+                        }
+                    )
+                    .environmentObject(store)
                 }
         }
     }

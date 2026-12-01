@@ -302,6 +302,9 @@ struct FeedScreen: View {
                 Section {
                     Toggle("每天自动更新", isOn: $daily)
                     TextField("更新时间（HH:MM）", text: $time).keyboardType(.numbersAndPunctuation).disabled(!daily)
+                    if daily && !ClockTime.isValid(time) {
+                        Text("请按 24 小时制填写，例如 08:30").font(.footnote).foregroundStyle(.red)
+                    }
                     Button("现在就写一期") { Task { await writeNow(); settings = false } }.disabled(resource.busy)
                 }
                 if let error = resource.error { Text(error).foregroundStyle(.red) }
@@ -310,8 +313,10 @@ struct FeedScreen: View {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { settings = false } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存") { Task {
-                            if await resource.change("companion.feed.change", payload: ["action": .string("update"), "changes": .object(["instructions": .string(String(instructions.prefix(500))), "daily": .bool(daily), "time": .string(time)])], store: store) { settings = false }
-                        } }.disabled(instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || resource.busy)
+                            // Not updating daily: keep whatever time was stored; updating daily: it must be a real HH:MM.
+                            let sendTime = ClockTime.normalized(time) ?? resource.payload["time"].nonemptyString ?? "08:00"
+                            if await resource.change("companion.feed.change", payload: ["action": .string("update"), "changes": .object(["instructions": .string(String(instructions.prefix(500))), "daily": .bool(daily), "time": .string(sendTime)])], store: store) { settings = false }
+                        } }.disabled(instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || resource.busy || (daily && !ClockTime.isValid(time)))
                     }
                 }
         }.presentationDetents([.medium, .large])

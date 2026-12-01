@@ -34,6 +34,8 @@ final class CompanionStore: ObservableObject {
     @Published var helpers: [JSONValue] = []
     @Published var messages: [ChatMessage] = []
     @Published var sideChats: [SideChat] = []
+    /// 旁聊文件夹 (`folders` of `GET /api/sessions` and every `companion.chats.change` reply).
+    @Published var chatFolders: [ChatFolder] = []
     @Published var sessionSummaries: [String: ChatSummary] = [:]
     @Published var currentChatID = ""
     @Published var loadingHistory = false
@@ -136,6 +138,17 @@ final class CompanionStore: ObservableObject {
     /// 查找聊天记录 / 收藏夹 → a message: the turn (and optional role) the chat scrolls to once it has opened.
     @Published var revealTurn: String?
     @Published var revealRole: String?
+    /// The chat `revealTurn` belongs to: the reveal waits until that chat is open and its history has loaded.
+    @Published var revealChatID: String?
+    /// 聊天里的代码块 → the creation it was saved as (keyed by `ArtifactPreviewItem.blockKey`), so reopening
+    /// the preview and saving again updates that work instead of creating a duplicate.
+    var artifactSaves: [Int: ArtifactSaveRecord] = [:]
+    /// Asks the chat view to scroll to a turn once `chatID` is the open chat (search hit / bookmark jump).
+    func requestReveal(chatID: String, turnID: String?, role: String?) {
+        revealChatID = turnID == nil ? nil : chatID
+        revealRole = turnID == nil ? nil : role
+        revealTurn = turnID
+    }
     var duringHistory: [String: [JSONValue]] = [:]
     var visibleCounts: [String: Int] = [:]
     var beforeCursors: [String: String] = [:]
@@ -1250,12 +1263,17 @@ final class CompanionStore: ObservableObject {
                     archived: summary.archived,
                     empty: summary.empty,
                     modelPreset: summary.modelPreset,
-                    reasoningEffort: summary.reasoningEffort
+                    reasoningEffort: summary.reasoningEffort,
+                    folderID: summary.folderId
                 )
             )
         }
         if sessionSummaries != summaries { sessionSummaries = summaries }
         if sideChats != chats { sideChats = chats }
+        if case .array = result["folders"] {
+            let folders = ChatFolder.parseList(result["folders"])
+            if chatFolders != folders { chatFolders = folders }
+        }
     }
 
     func refreshSessions() async {
@@ -1450,6 +1468,7 @@ final class CompanionStore: ObservableObject {
         companionState = .object([:])
         messages = []
         sideChats = []
+        chatFolders = []
         sessionSummaries = [:]
         approvals = []
         approvalsByChat = [:]
@@ -1461,6 +1480,7 @@ final class CompanionStore: ObservableObject {
         suggestedQuote = nil
         revealTurn = nil
         revealRole = nil
+        revealChatID = nil
         bookmarks = []
         bookmarkedKeys = []
         promptSnippets = []

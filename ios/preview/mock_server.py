@@ -404,9 +404,150 @@ SESSIONS = fixture("core-sessions")
 STATE_LOCK = threading.Lock()
 
 
+FOLDERS = []  # 旁聊文件夹: [{"id", "name", "color", "order"}]
+FOLDER_COLORS = ["#4F8CFF", "#34C759", "#FF9F0A", "#AF52DE", "#FF453A"]
+KNOWLEDGE_TEXT = {}  # 知识库文档正文 (在线编辑后保存): {doc id: text}
+EDITABLE_SUFFIXES = (".md", ".markdown", ".txt", ".text")
+
+
 def sessions_payload():
     with STATE_LOCK:
-        return copy.deepcopy(SESSIONS)
+        data = copy.deepcopy(SESSIONS)
+        data["folders"] = sorted(copy.deepcopy(FOLDERS), key=lambda f: f["order"])
+        return data
+
+
+def _folder_reply_locked(**extra):
+    reply = {
+        "sessions": copy.deepcopy(SESSIONS.get("sessions", [])),
+        "folders": sorted(copy.deepcopy(FOLDERS), key=lambda f: f["order"]),
+    }
+    reply.update(extra)
+    return reply
+
+
+def _chat_ids(raw):
+    ids = []
+    for item in raw if isinstance(raw, list) else []:
+        chat_id = str(item or "").strip()
+        if chat_id.startswith("websocket:"):
+            chat_id = chat_id[len("websocket:"):]
+        if chat_id and chat_id != CHAT and chat_id not in ids:
+            ids.append(chat_id)
+    return ids
+
+
+def _session_rows_locked(chat_ids):
+    wanted = {f"websocket:{chat_id}" for chat_id in chat_ids}
+    return [row for row in SESSIONS.get("sessions", []) if row.get("key") in wanted]
+
+
+def handle_chat_folders(act, payload):
+    """folder_create / folder_rename / folder_delete / move / bulk of `companion.chats.change`."""
+    with STATE_LOCK:
+        if act == "folder_create":
+            name = str(payload.get("name") or "").strip()[:24]
+            if not name:
+                return {"error": "empty folder name"}
+            order = max([f["order"] for f in FOLDERS] + [-1]) + 1
+            folder = {"id": f"f-{uuid.uuid4().hex[:8]}", "name": name,
+                      "color": str(payload.get("color") or FOLDER_COLORS[order % len(FOLDER_COLORS)]), "order": order}
+            FOLDERS.append(folder)
+            return _folder_reply_locked(folder=copy.deepcopy(folder))
+        folder_id = str(payload.get("folder_id") or payload.get("id") or "")
+        if act == "folder_rename":
+            folder = next((f for f in FOLDERS if f["id"] == folder_id), None)
+            name = str(payload.get("name") or "").strip()[:24]
+            if folder is None or not name:
+                return {"error": "folder not found or empty name"}
+            folder["name"] = name
+            if payload.get("color"):
+                folder["color"] = str(payload["color"])
+            return _folder_reply_locked(folder=copy.deepcopy(folder))
+        if act == "folder_delete":
+            FOLDERS[:] = [f for f in FOLDERS if f["id"] != folder_id]
+            for row in SESSIONS.get("sessions", []):
+                if row.get("folder_id") == folder_id:
+                    row.pop("folder_id", None)
+            return _folder_reply_locked()
+        ids = _chat_ids(payload.get("ids"))
+        rows = _session_rows_locked(ids)
+        skipped = len(ids) - len(rows)
+        if act == "move":
+            target = payload.get("folder_id")
+            if target is not None and not any(f["id"] == str(target) for f in FOLDERS):
+                return {"error": "folder not found"}
+            for row in rows:
+                if target is None:
+                    row.pop("folder_id", None)
+                else:
+                    row["folder_id"] = str(target)
+            return _folder_reply_locked(changed=len(rows), skipped=skipped)
+        if act == "bulk":
+            op = str(payload.get("op") or "")
+            if op == "delete":
+                doomed = {row["key"] for row in rows}
+                SESSIONS["sessions"] = [r for r in SESSIONS.get("sessions", []) if r.get("key") not in doomed]
+            elif op in ("archive", "unarchive", "pin", "unpin"):
+                field = "archived" if op.endswith("archive") else "pinned"
+                for row in rows:
+                    row[field] = op in ("archive", "pin")
+            else:
+                return {"error": "unknown op"}
+            return _folder_reply_locked(changed=len(rows), skipped=skipped)
+    return {}
+
+
+def export_chat(chat_id, fmt):
+    """GET /api/sessions/{key}/export?format=md|json|html (the sample conversation of the main chat)."""
+    import html as html_lib
+    fmt = (fmt or "md").lower()
+    messages = []
+    if chat_id == CHAT:
+        for event in MAIN_THREAD.get("events", []):
+            text = str(event.get("text") or "").strip()
+            if not text or event.get("kind") in ("tool_hint", "reasoning"):
+                continue
+            if event.get("event") == "user_message":
+                messages.append({"role": "user", "text": text})
+            elif event.get("event") == "message":
+                messages.append({"role": "assistant", "text": text})
+    if fmt == "json":
+        body = json.dumps({"key": f"websocket:{chat_id}", "messages": messages}, ensure_ascii=False, indent=2)
+        return body.encode("utf-8"), "application/json; charset=utf-8"
+    if fmt == "html":
+        rows = "".join(
+            f'<section class="{m["role"]}"><h3>{"我" if m["role"] == "user" else "伙伴"}</h3>'
+            f'<p>{html_lib.escape(m["text"]).replace(chr(10), "<br>")}</p></section>'
+            for m in messages
+        )
+        page = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<title>对话记录</title><style>body{font-family:-apple-system,sans-serif;max-width:720px;margin:2em auto;'
+                'padding:0 1em}.user{background:#eef}section{padding:.5em 1em;margin:.8em 0;border-radius:12px}'
+                '</style></head><body><h1>对话记录</h1>' + rows + '</body></html>')
+        return page.encode("utf-8"), "text/html; charset=utf-8"
+    lines = ["# 对话记录", ""]
+    for m in messages:
+        lines += [f'**{"我" if m["role"] == "user" else "伙伴"}**：{m["text"]}', ""]
+    return "\n".join(lines).encode("utf-8"), "text/markdown; charset=utf-8"
+
+
+def _recount_knowledge_locked():
+    counts = {}
+    for doc in KNOWLEDGE.get("documents", []):
+        name = doc.get("collection") or "默认"
+        counts[name] = counts.get(name, 0) + 1
+    KNOWLEDGE["collection_counts"] = counts
+    collections = list(KNOWLEDGE.get("collections", []))
+    for name in counts:
+        if name not in collections:
+            collections.append(name)
+    KNOWLEDGE["collections"] = collections
+
+
+def knowledge_document_text(doc):
+    return KNOWLEDGE_TEXT.get(doc.get("id")) or f"# {doc.get('title', '示例文档')}\n\n采用 FTS5 与轻量向量混合检索实现本地文档召回。"
 
 
 def _find_session_locked(chat_id: str):
@@ -680,6 +821,10 @@ class Handler(BaseHTTPRequestHandler):
                                    "ws_url": f"ws://127.0.0.1:{PORT + 1}/", "expires_in": 3600,
                                    "device_id": "demo-iphone",
                                    "limits": {"transport": {"max_frame_bytes": 2097152}}})
+        if path.startswith("/api/sessions/") and path.endswith("/export"):
+            key = urllib.parse.unquote(path[len("/api/sessions/"):-len("/export")])
+            body, kind = export_chat(key.replace("websocket:", "", 1), (params.get("format") or ["md"])[0])
+            return self.send(200, body, kind)
         if path.endswith("/webui-thread"):
             # The main chat has the sample conversation; a new side chat starts empty.
             return self.send(200, MAIN_THREAD if CHAT in path else {"events": [], "completed_turn_ids": [], "active_turn_id": None,
@@ -851,7 +996,41 @@ def handle_webui_request(action, payload):
             doc_id = str(payload.get("id") or "")
             docs = knowledge_payload().get("documents", [])
             doc = next((d for d in docs if d["id"] == doc_id), docs[0] if docs else {"id": doc_id, "title": "示例文档", "filename": "demo.md"})
-            return {"document": doc, "chunks": [{"chunk_index": 0, "heading": "概览", "content": "采用 FTS5 与轻量向量混合检索实现本地文档召回。"}]}
+            with STATE_LOCK:
+                full = dict(doc)
+                editable = str(full.get("filename", "")).lower().endswith(EDITABLE_SUFFIXES)
+                full["editable"] = editable
+                if editable:
+                    full["content"] = knowledge_document_text(full)
+            return {"document": full, "chunks": [{"chunk_index": 0, "heading": "概览", "content": "采用 FTS5 与轻量向量混合检索实现本地文档召回。"}]}
+        if act in ("update", "update_content"):
+            doc_id = str(payload.get("id") or "")
+            with STATE_LOCK:
+                doc = next((d for d in KNOWLEDGE.get("documents", []) if d.get("id") == doc_id), None)
+                if doc is None:
+                    return {"error": "document not found"}
+                title = str(payload.get("title") or "").strip()
+                collection = str(payload.get("collection") or "").strip()
+                if title:
+                    doc["title"] = title
+                if collection:
+                    doc["collection"] = collection
+                if act == "update_content":
+                    if not str(doc.get("filename", "")).lower().endswith(EDITABLE_SUFFIXES):
+                        return {"error": "document is not editable"}
+                    content = str(payload.get("content") or "")
+                    if not content.strip():
+                        return {"error": "empty content"}
+                    KNOWLEDGE_TEXT[doc_id] = content
+                    doc["char_count"] = len(content)
+                    doc["size_bytes"] = len(content.encode("utf-8"))
+                    doc["chunk_count"] = max(1, len(content) // 800 + 1)
+                doc["updated_at"] = time.time()
+                _recount_knowledge_locked()
+                updated = copy.deepcopy(doc)
+            res = knowledge_payload()
+            res["document"] = updated
+            return res
         if act == "delete":
             doc_id = str(payload.get("id") or "")
             with STATE_LOCK:
@@ -863,6 +1042,21 @@ def handle_webui_request(action, payload):
     if action == "companion.chats.change":
         act = str(payload.get("action") or "")
         chat_id = str(payload.get("id") or CHAT)
+        if act in ("folder_create", "folder_rename", "folder_delete", "move", "bulk"):
+            return handle_chat_folders(act, payload)
+        if act in ("pin", "archive"):
+            with STATE_LOCK:
+                row = _find_session_locked(chat_id)
+                field = "pinned" if act == "pin" else "archived"
+                row[field] = bool(payload.get(field))
+                return _folder_reply_locked()
+        if act == "prune_empty":
+            with STATE_LOCK:
+                doomed = [r for r in SESSIONS.get("sessions", [])
+                          if r.get("key") != f"websocket:{CHAT}" and not str(r.get("preview") or "").strip()
+                          and not r.get("pinned") and not r.get("archived")]
+                SESSIONS["sessions"] = [r for r in SESSIONS.get("sessions", []) if r not in doomed]
+                return _folder_reply_locked(removed_count=len(doomed))
         if act == "set_instructions":
             with STATE_LOCK:
                 row = _find_session_locked(chat_id)
