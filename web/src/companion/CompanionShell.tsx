@@ -2,18 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 import { useSessions } from "@/hooks/useSessions";
-import type { ChatSummary, UIMessage } from "@/lib/types";
+import type { ChatFolderColor, ChatSummary, UIMessage } from "@/lib/types";
 import { useClient } from "@/providers/ClientProvider";
 
 import {
   archiveChat,
+  bulkChangeChats,
   changeChat,
+  createChatFolder,
+  deleteChatFolder,
   fetchCompanionState,
   fetchHelpers,
   forkSideChat,
+  moveChatsToFolder,
   pinChat,
   pruneEmptyChats,
+  renameChatFolder,
   searchChats,
+  type BulkChatOp,
   type HelpersPayload,
   updateCompanionState,
   type CompanionChanges,
@@ -23,7 +29,7 @@ import {
 } from "./companion-api";
 import { CompanionScreen } from "./CompanionScreen";
 import { CompanionTheme } from "./CompanionTheme";
-import { exportThread } from "./exportThread";
+import { exportThread, type ExportFormat } from "./exportThread";
 import { MuseDrawer } from "./muse/Drawer";
 import { Avatar, GroupFace, markSeen } from "./muse/helperPrimitives";
 import { MeFace, type ChatApp } from "./muse/Messenger";
@@ -62,7 +68,7 @@ function companionSession(chatId: string, sessions: ChatSummary[]): ChatSummary 
 
 export function CompanionShell({ onLogout }: { onLogout: () => void }) {
   const { client, token } = useClient();
-  const { sessions, refresh, createChat } = useSessions();
+  const { sessions, folders = [], refresh, createChat } = useSessions();
   const [companion, setCompanion] = useState<CompanionState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -353,17 +359,105 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
   );
 
   const handleExportChat = useCallback(
-    async (targetId?: string, title?: string) => {
+    async (targetId?: string, title?: string, format: ExportFormat = "md") => {
       const exportId = targetId || shownId;
       if (!exportId) return;
       setActionError(null);
       try {
-        await exportThread(token, exportId, { title: title ?? session?.title ?? companion?.name });
+        await exportThread(token, exportId, { title: title ?? session?.title ?? companion?.name, format });
       } catch (err: unknown) {
         setActionError(`导出对话失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
     [companion?.name, session?.title, shownId, token],
+  );
+
+  const handleCreateFolder = useCallback(
+    async (name: string, color: ChatFolderColor) => {
+      if (chatMutationRef.current) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await createChatFolder(client, name, color);
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`新建文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh],
+  );
+
+  const handleRenameFolder = useCallback(
+    async (folderId: string, name: string, color: ChatFolderColor) => {
+      if (chatMutationRef.current) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await renameChatFolder(client, folderId, { name, color });
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`修改文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh],
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (folderId: string) => {
+      if (chatMutationRef.current) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await deleteChatFolder(client, folderId);
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`删除文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh],
+  );
+
+  const handleMoveChats = useCallback(
+    async (chatIds: string[], folderId: string | null) => {
+      if (chatMutationRef.current || chatIds.length === 0) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await moveChatsToFolder(client, chatIds, folderId);
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`移动旁聊失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh],
+  );
+
+  const handleBulkChats = useCallback(
+    async (chatIds: string[], op: BulkChatOp) => {
+      if (chatMutationRef.current || chatIds.length === 0) return;
+      chatMutationRef.current = true;
+      setActionError(null);
+      try {
+        await bulkChangeChats(client, chatIds, op);
+        if (sideChatId && (op === "delete" || op === "archive") && chatIds.includes(sideChatId)) {
+          setSideChatId(null);
+        }
+        await refresh();
+      } catch (err: unknown) {
+        setActionError(`批量操作失败：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        chatMutationRef.current = false;
+      }
+    },
+    [client, refresh, sideChatId],
   );
 
   // Global desktop shortcuts: Cmd/Ctrl+K (command palette), Cmd/Ctrl+Shift+O (new side chat), "/" (focus input).
@@ -538,6 +632,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
           onReorder={setOrder}
           onTab={openTab}
           sideChats={sideChats}
+          folders={folders}
           onOpenChat={setSideChatId}
           onNewChat={() => void newSideChat()}
           onOpenSettings={() => {
@@ -562,7 +657,16 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
           onPinChat={handlePinChat}
           onArchiveChat={handleArchiveChat}
           onPruneEmptyChats={emptySideChatCount > 0 ? () => void handlePruneEmptyChats() : undefined}
-          onExportCurrentChat={shownId ? () => void handleExportChat(shownId, session?.title || companion.name) : undefined}
+          onCreateFolder={handleCreateFolder}
+          onRenameFolder={handleRenameFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onMoveChats={handleMoveChats}
+          onBulkChats={handleBulkChats}
+          onExportCurrentChat={
+            shownId
+              ? (format) => void handleExportChat(shownId, session?.title || companion.name, format)
+              : undefined
+          }
         />
       )}
 
@@ -601,12 +705,14 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
         <LazyBoundary onClose={() => setEditingChat(null)}>
           <SideChatSheet
             chat={editingChat}
+            folders={folders}
             onClose={() => setEditingChat(null)}
             onRename={(id, title) => void handleRenameChat(id, title)}
             onPin={handlePinChat}
             onArchive={handleArchiveChat}
+            onMoveFolder={(id, folderId) => handleMoveChats([id], folderId)}
             onDelete={(id) => void handleDeleteChat(id)}
-            onExport={(chat) => handleExportChat(chat.chatId, chat.title)}
+            onExport={(chat, format) => handleExportChat(chat.chatId, chat.title, format)}
             onOpenInstructions={(chat) => setInstructionsChat(chat)}
           />
         </LazyBoundary>
@@ -702,7 +808,7 @@ export function CompanionShell({ onLogout }: { onLogout: () => void }) {
               openTab("chat");
               setMemoryOpenRequest((n) => n + 1);
             }}
-            onExportChat={() => void handleExportChat(shownId ?? chatId, session?.title || companion.name)}
+            onExportChat={(format) => void handleExportChat(shownId ?? chatId, session?.title || companion.name, format)}
             onUsePrompt={(text) => {
               setTab("chat");
               setDraftRequest({ text, chatId: shownId ?? chatId, at: Date.now() });

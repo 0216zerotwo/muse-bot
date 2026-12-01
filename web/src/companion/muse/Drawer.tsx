@@ -3,18 +3,44 @@
  * 旁聊 (side chats on a topic of their own, kept apart from the main chat); and at the bottom
  * settings, search and a new side chat.
  */
-import { Archive, ArchiveRestore, ChevronDown, Clock, Download, Loader2, MoreHorizontal, Pin, Search, Settings, SquarePen, Star, Trash2, X } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  Clock,
+  Download,
+  Folder,
+  FolderInput,
+  FolderPlus,
+  Loader2,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  Search,
+  Settings,
+  SquarePen,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
-import type { ChatSummary } from "@/lib/types";
+import type { ChatFolder, ChatFolderColor, ChatSummary } from "@/lib/types";
 
-import type { ChatSearchHit } from "../companion-api";
+import { CHAT_FOLDER_COLORS, type BulkChatOp, type ChatSearchHit } from "../companion-api";
 import { useDraftChatIds } from "../draftStore";
+import type { ExportFormat } from "../exportThread";
 import { useBackKey } from "../Screen";
 
 import { useSheetDrag } from "../sheetDrag";
 
 import { TABS, type MuseTab } from "./Shell";
+
+function folderColorDot(color?: string): string {
+  return CHAT_FOLDER_COLORS.find((item) => item.id === color)?.dot ?? "#64748b";
+}
 
 const HOLD_MS = 450;
 const ROW_PX = 56;
@@ -296,6 +322,7 @@ export function MuseDrawer({
   onReorder,
   onTab,
   sideChats,
+  folders = [],
   onOpenChat,
   onNewChat,
   onOpenSettings,
@@ -305,6 +332,11 @@ export function MuseDrawer({
   onPinChat,
   onArchiveChat,
   onPruneEmptyChats,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onMoveChats,
+  onBulkChats,
   search,
   onOpenHit,
   onExportCurrentChat,
@@ -319,6 +351,8 @@ export function MuseDrawer({
   onReorder: (order: MuseTab[]) => void;
   onTab: (tab: MuseTab) => void;
   sideChats: ChatSummary[];
+  /** Optional color-coded folders for organizing side chats. */
+  folders?: ChatFolder[];
   onOpenChat: (chatId: string) => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
@@ -334,17 +368,45 @@ export function MuseDrawer({
   onArchiveChat?: (chatId: string, archived: boolean) => void;
   /** Bulk-remove empty, unpinned side chats. */
   onPruneEmptyChats?: () => void;
+  /** Create a new folder for side chats. */
+  onCreateFolder?: (name: string, color: ChatFolderColor) => Promise<void> | void;
+  /** Rename or recolor an existing folder. */
+  onRenameFolder?: (folderId: string, name: string, color: ChatFolderColor) => Promise<void> | void;
+  /** Delete a folder (moves its chats back to ungrouped without deleting chats). */
+  onDeleteFolder?: (folderId: string) => Promise<void> | void;
+  /** Move one or more side chats into a folder (or null for ungrouped). */
+  onMoveChats?: (chatIds: string[], folderId: string | null) => Promise<void> | void;
+  /** Execute a bulk pin/unpin/archive/unarchive/delete operation across selected side chats. */
+  onBulkChats?: (chatIds: string[], op: BulkChatOp) => Promise<void> | void;
   /** 查找聊天记录: messages in any chat that say the words (searched once typing pauses). */
   search?: (words: string) => Promise<ChatSearchHit[]>;
   onOpenHit?: (hit: ChatSearchHit) => void;
-  /** Export the currently open conversation as Markdown. */
-  onExportCurrentChat?: () => void;
+  /** Export the currently open conversation as Markdown, standalone HTML, or JSON. */
+  onExportCurrentChat?: (format?: ExportFormat) => void;
 }) {
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [found, setFound] = useState<{ words: string; hits: ChatSearchHit[] } | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
   const [showArchived, setShowArchived] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(new Set());
+  const [folderForm, setFolderForm] = useState<
+    { mode: "create" } | { mode: "rename"; folderId: string } | null
+  >(null);
+  const [folderNameDraft, setFolderNameDraft] = useState("");
+  const [folderColorDraft, setFolderColorDraft] = useState<ChatFolderColor>("blue");
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+  const [bulkConfirmDelete, setBulkConfirmDelete] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const draftChatIds = useDraftChatIds();
 
   const rememberSearch = useCallback((raw: string) => {
@@ -402,10 +464,41 @@ export function MuseDrawer({
       setQuery("");
       setSwiped(null);
       setShowArchived(false);
+      setExportMenuOpen(false);
+      setFolderForm(null);
+      setConfirmDeleteFolderId(null);
+      setBulkMode(false);
+      setSelectedIds(new Set());
+      setBulkMoveOpen(false);
+      setBulkConfirmDelete(false);
     } else {
       setRecentSearches(readRecentSearches());
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [exportMenuOpen]);
+
   useBackKey(onClose, open);
 
   const tokens = tokenizeSearchQuery(query).map((t) => t.toLowerCase());
@@ -424,6 +517,25 @@ export function MuseDrawer({
     () => filteredChats.filter((chat) => Boolean(chat.archived)),
     [filteredChats],
   );
+  const orderedFolders = useMemo(
+    () => [...folders].sort((a, b) => a.order - b.order),
+    [folders],
+  );
+  const folderIdSet = useMemo(() => new Set(orderedFolders.map((f) => f.id)), [orderedFolders]);
+  const chatsByFolder = useMemo(() => {
+    const map = new Map<string, ChatSummary[]>();
+    for (const f of orderedFolders) map.set(f.id, []);
+    const ungrouped: ChatSummary[] = [];
+    for (const chat of activeChats) {
+      if (chat.folderId && folderIdSet.has(chat.folderId)) {
+        map.get(chat.folderId)?.push(chat);
+      } else {
+        ungrouped.push(chat);
+      }
+    }
+    return { map, ungrouped };
+  }, [activeChats, folderIdSet, orderedFolders]);
+
   const emptyCount = useMemo(
     () =>
       sideChats.filter(
@@ -432,6 +544,232 @@ export function MuseDrawer({
     [sideChats],
   );
   const label = (chat: ChatSummary) => chat.title || chat.preview.slice(0, 16) || "新的旁聊";
+
+  const canBulk = Boolean((onBulkChats || onMoveChats) && (activeChats.length > 0 || archivedChats.length > 0));
+  const selectableChats = useMemo(
+    () => (showArchived || tokens.length > 0 ? [...activeChats, ...archivedChats] : activeChats),
+    [activeChats, archivedChats, showArchived, tokens.length],
+  );
+  const selectedChatRows = useMemo(
+    () => sideChats.filter((chat) => selectedIds.has(chat.chatId)),
+    [sideChats, selectedIds],
+  );
+  const selectedIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
+  const allSelectedPinned = selectedChatRows.length > 0 && selectedChatRows.every((chat) => Boolean(chat.pinned));
+  const allSelectedArchived = selectedChatRows.length > 0 && selectedChatRows.every((chat) => Boolean(chat.archived));
+
+  const toggleSelectChat = (chatId: string) => {
+    setBulkConfirmDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(chatId)) next.delete(chatId);
+      else next.add(chatId);
+      return next;
+    });
+  };
+
+  const toggleFolderCollapsed = (folderId: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const openCreateFolder = () => {
+    setConfirmDeleteFolderId(null);
+    setFolderForm({ mode: "create" });
+    setFolderNameDraft("");
+    setFolderColorDraft("blue");
+  };
+
+  const openRenameFolder = (folder: ChatFolder) => {
+    setConfirmDeleteFolderId(null);
+    setFolderForm({ mode: "rename", folderId: folder.id });
+    setFolderNameDraft(folder.name);
+    const validColor = CHAT_FOLDER_COLORS.some((c) => c.id === folder.color)
+      ? (folder.color as ChatFolderColor)
+      : "slate";
+    setFolderColorDraft(validColor);
+  };
+
+  const submitFolderForm = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!folderForm || folderBusy) return;
+    const cleanName = folderNameDraft.trim().slice(0, 24);
+    if (!cleanName) return;
+    setFolderBusy(true);
+    try {
+      if (folderForm.mode === "create") {
+        await onCreateFolder?.(cleanName, folderColorDraft);
+      } else {
+        await onRenameFolder?.(folderForm.folderId, cleanName, folderColorDraft);
+      }
+      setFolderForm(null);
+      setFolderNameDraft("");
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const handleDeleteFolderConfirm = async (folderId: string) => {
+    if (folderBusy) return;
+    setFolderBusy(true);
+    try {
+      await onDeleteFolder?.(folderId);
+      setConfirmDeleteFolderId(null);
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const runBulkOp = async (op: BulkChatOp) => {
+    if (!onBulkChats || bulkBusy || selectedIdList.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkChats(selectedIdList, op);
+      setSelectedIds(new Set());
+      setBulkConfirmDelete(false);
+      setBulkMoveOpen(false);
+      setBulkMode(false);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const runBulkMove = async (targetFolderId: string | null) => {
+    if (!onMoveChats || bulkBusy || selectedIdList.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await onMoveChats(selectedIdList, targetFolderId);
+      setSelectedIds(new Set());
+      setBulkMoveOpen(false);
+      setBulkMode(false);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const renderChatRow = (chat: ChatSummary, archivedRow = false) => {
+    const hasChatDraft = draftChatIds.has(chat.chatId);
+    const isChecked = selectedIds.has(chat.chatId);
+
+    if (bulkMode) {
+      return (
+        <li key={chat.chatId}>
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isChecked}
+            onClick={() => toggleSelectChat(chat.chatId)}
+            className="c-pressable flex min-h-11 w-full items-center gap-2.5 rounded-[20px] px-3 py-1.5 text-left transition-colors"
+            style={isChecked ? { background: "var(--c-accent-soft)" } : undefined}
+          >
+            <span
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-md border"
+              style={
+                isChecked
+                  ? { background: "var(--c-primary)", borderColor: "var(--c-primary)", color: "#fff" }
+                  : { borderColor: "var(--c-border)" }
+              }
+              aria-hidden="true"
+            >
+              {isChecked && <Check className="h-3.5 w-3.5" />}
+            </span>
+            {chat.pinned && (
+              <Pin
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: "var(--c-primary)" }}
+                aria-hidden="true"
+              />
+            )}
+            <span className={`min-w-0 flex-1 truncate ${archivedRow ? "text-[15.5px]" : "text-[16.5px]"} leading-snug`}>
+              {label(chat)}
+            </span>
+          </button>
+        </li>
+      );
+    }
+
+    return (
+      <SwipeRow
+        key={chat.chatId}
+        active={activeChatId === chat.chatId}
+        swiped={swiped === chat.chatId}
+        onSwipe={(isOpen) => setSwiped(isOpen ? chat.chatId : null)}
+        onOpen={() => {
+          if (query.trim()) rememberSearch(query);
+          onOpenChat(chat.chatId);
+          onClose();
+        }}
+        onEdit={() => onEditChat(chat)}
+        onDelete={() => {
+          setSwiped(null);
+          onDeleteChat(chat.chatId);
+        }}
+        quickActions={
+          archivedRow
+            ? onArchiveChat
+              ? (
+                  <button
+                    type="button"
+                    aria-label={`取消归档「${label(chat)}」`}
+                    title="取消归档"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onArchiveChat(chat.chatId, false);
+                    }}
+                    className="c-muted c-pressable grid h-8 w-8 place-items-center rounded-full"
+                  >
+                    <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )
+              : undefined
+            : onPinChat
+              ? (
+                  <button
+                    type="button"
+                    aria-label={chat.pinned ? `取消置顶「${label(chat)}」` : `置顶「${label(chat)}」`}
+                    title={chat.pinned ? "取消置顶" : "置顶"}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onPinChat(chat.chatId, !chat.pinned);
+                    }}
+                    className="c-muted c-pressable grid h-8 w-8 place-items-center rounded-full"
+                    style={chat.pinned ? { color: "var(--c-primary)" } : undefined}
+                  >
+                    <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )
+              : undefined
+        }
+      >
+        <span className="flex w-full min-w-0 items-center gap-1.5">
+          {!archivedRow && chat.pinned && (
+            <Pin
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--c-primary)" }}
+              aria-hidden="true"
+              data-testid="drawer-pin-icon"
+            />
+          )}
+          {hasChatDraft && (
+            <span
+              data-testid="drawer-draft-badge"
+              className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none"
+              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+            >
+              [草稿]
+            </span>
+          )}
+          <span className={`min-w-0 flex-1 truncate ${archivedRow ? "text-[16px]" : "text-[18px]"} leading-snug`}>
+            {label(chat)}
+          </span>
+        </span>
+      </SwipeRow>
+    );
+  };
 
   return (
     <>
@@ -452,19 +790,53 @@ export function MuseDrawer({
           <div className="flex items-center justify-between gap-2 px-3 pb-6 pt-8">
             <h1 className="min-w-0 truncate text-[32px] font-bold leading-tight">{name}</h1>
             {onExportCurrentChat && (
-              <button
-                type="button"
-                aria-label="导出当前对话"
-                onClick={() => {
-                  onExportCurrentChat();
-                  onClose();
-                }}
-                className="c-pressable flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
-                style={{ background: "var(--c-fill)" }}
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                导出
-              </button>
+              <div ref={exportMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="drawer-export-trigger"
+                  aria-label="导出当前对话"
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  onClick={() => setExportMenuOpen((prev) => !prev)}
+                  className="c-pressable flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
+                  style={{ background: "var(--c-fill)" }}
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  导出
+                  <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
+                </button>
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="选择导出格式"
+                    data-testid="drawer-export-menu"
+                    className="c-card c-rise absolute right-0 top-full z-30 mt-1.5 flex w-40 flex-col gap-0.5 rounded-2xl p-1.5 shadow-xl"
+                  >
+                    {(
+                      [
+                        { format: "md" as const, label: "Markdown (.md)", testId: "drawer-export-md" },
+                        { format: "html" as const, label: "离线网页 (.html)", testId: "drawer-export-html" },
+                        { format: "json" as const, label: "JSON (.json)", testId: "drawer-export-json" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.format}
+                        type="button"
+                        role="menuitem"
+                        data-testid={opt.testId}
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          onExportCurrentChat(opt.format);
+                          onClose();
+                        }}
+                        className="c-pressable rounded-xl px-3 py-2 text-left text-[13px] font-medium hover:bg-[var(--c-fill)]"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
           <p className="c-muted px-3 text-[13px] font-medium">选项卡</p>
@@ -494,89 +866,282 @@ export function MuseDrawer({
             </button>
           )}
           <div className="c-divider mx-3 my-4 border-t" />
-          <div className="flex items-center justify-between gap-2 px-3 pb-2">
-            <p className="c-muted text-[13px] font-medium">旁聊</p>
-            {emptyCount > 0 && onPruneEmptyChats && (
-              <button
-                type="button"
-                onClick={onPruneEmptyChats}
-                className="c-muted c-pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
-                style={{ background: "var(--c-fill)" }}
-              >
-                <Trash2 className="h-3 w-3" aria-hidden="true" />
-                清理空旁聊
-              </button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-2">
+            <p className="c-muted text-[13px] font-medium">
+              {bulkMode ? `已选 ${selectedIds.size} 个旁聊` : "旁聊"}
+            </p>
+            <div className="flex items-center gap-1">
+              {bulkMode ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedIds.size >= selectableChats.length && selectableChats.length > 0) {
+                        setSelectedIds(new Set());
+                      } else {
+                        setSelectedIds(new Set(selectableChats.map((c) => c.chatId)));
+                      }
+                    }}
+                    className="c-muted c-pressable rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    {selectedIds.size >= selectableChats.length && selectableChats.length > 0 ? "取消全选" : "全选"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkMode(false);
+                      setSelectedIds(new Set());
+                      setBulkMoveOpen(false);
+                      setBulkConfirmDelete(false);
+                    }}
+                    className="c-pressable rounded-full px-2.5 py-1 text-[11.5px] font-semibold"
+                    style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                  >
+                    完成
+                  </button>
+                </>
+              ) : (
+                <>
+                  {onCreateFolder && (
+                    <button
+                      type="button"
+                      data-testid="drawer-new-folder-btn"
+                      aria-label="新建文件夹"
+                      title="新建旁聊文件夹"
+                      onClick={openCreateFolder}
+                      className="c-muted c-pressable inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] font-medium"
+                      style={{ background: "var(--c-fill)" }}
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      文件夹
+                    </button>
+                  )}
+                  {canBulk && (
+                    <button
+                      type="button"
+                      data-testid="drawer-bulk-toggle"
+                      aria-label="批量管理旁聊"
+                      title="多选批量操作"
+                      onClick={() => {
+                        setBulkMode(true);
+                        setSelectedIds(new Set());
+                        setSwiped(null);
+                      }}
+                      className="c-muted c-pressable inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] font-medium"
+                      style={{ background: "var(--c-fill)" }}
+                    >
+                      <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                      多选
+                    </button>
+                  )}
+                  {emptyCount > 0 && onPruneEmptyChats && (
+                    <button
+                      type="button"
+                      onClick={onPruneEmptyChats}
+                      className="c-muted c-pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                      style={{ background: "var(--c-fill)" }}
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      清理空旁聊
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
           </div>
-          {activeChats.length === 0 && archivedChats.length === 0 ? (
+
+          {/* Inline Create / Rename Folder Form */}
+          {folderForm && (
+            <form
+              onSubmit={(e) => void submitFolderForm(e)}
+              data-testid="drawer-folder-form"
+              className="c-card mx-1 mb-2.5 flex flex-col gap-2 rounded-2xl p-3"
+            >
+              <input
+                type="text"
+                value={folderNameDraft}
+                onChange={(e) => setFolderNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setFolderForm(null);
+                  }
+                }}
+                maxLength={24}
+                disabled={folderBusy}
+                autoFocus
+                aria-label="文件夹名称"
+                placeholder={folderForm.mode === "create" ? "输入文件夹名称…" : "修改文件夹名称…"}
+                className="min-h-9 w-full rounded-xl px-3 text-[13.5px] outline-none ring-1 ring-[var(--c-border)] focus:ring-2 focus:ring-[var(--c-primary)]"
+                style={{ background: "var(--c-fill)" }}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5" role="radiogroup" aria-label="文件夹颜色">
+                  {CHAT_FOLDER_COLORS.map((c) => {
+                    const selected = folderColorDraft === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={c.label}
+                        disabled={folderBusy}
+                        onClick={() => setFolderColorDraft(c.id)}
+                        className="grid h-6 w-6 place-items-center rounded-full transition-transform active:scale-95"
+                        style={{
+                          background: c.dot,
+                          boxShadow: selected ? "0 0 0 2px var(--c-bg), 0 0 0 4px var(--c-primary)" : undefined,
+                        }}
+                      >
+                        {selected && <Check className="h-3 w-3 text-white" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={folderBusy}
+                    onClick={() => setFolderForm(null)}
+                    className="c-pressable rounded-full px-2.5 py-1 text-[12px]"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={folderBusy || !folderNameDraft.trim()}
+                    className="c-primary rounded-full px-3 py-1 text-[12px] font-semibold disabled:opacity-45"
+                  >
+                    {folderForm.mode === "create" ? "创建" : "保存"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {activeChats.length === 0 && archivedChats.length === 0 && orderedFolders.length === 0 ? (
             <p className="c-muted px-3 py-2 text-[14px] leading-relaxed">
               {tokens.length > 0 ? "没有找到匹配的旁聊" : "还没有旁聊"}
             </p>
           ) : (
             <>
-              {activeChats.length > 0 && (
-                <ul className="flex flex-col gap-0.5" aria-label="旁聊列表">
-                  {activeChats.map((chat) => {
-                    const hasChatDraft = draftChatIds.has(chat.chatId);
+              {orderedFolders.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  {orderedFolders.map((folder) => {
+                    const folderChats = chatsByFolder.map.get(folder.id) ?? [];
+                    const expanded = tokens.length > 0 || !collapsedFolders.has(folder.id);
+                    const confirmingDelete = confirmDeleteFolderId === folder.id;
                     return (
-                      <SwipeRow
-                        key={chat.chatId}
-                        active={activeChatId === chat.chatId}
-                        swiped={swiped === chat.chatId}
-                        onSwipe={(isOpen) => setSwiped(isOpen ? chat.chatId : null)}
-                        onOpen={() => {
-                          if (query.trim()) rememberSearch(query);
-                          onOpenChat(chat.chatId);
-                          onClose();
-                        }}
-                        onEdit={() => onEditChat(chat)}
-                        onDelete={() => {
-                          setSwiped(null);
-                          onDeleteChat(chat.chatId);
-                        }}
-                        quickActions={
-                          onPinChat ? (
-                            <button
-                              type="button"
-                              aria-label={chat.pinned ? `取消置顶「${label(chat)}」` : `置顶「${label(chat)}」`}
-                              title={chat.pinned ? "取消置顶" : "置顶"}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onPinChat(chat.chatId, !chat.pinned);
-                              }}
-                              className="c-muted c-pressable grid h-8 w-8 place-items-center rounded-full"
-                              style={chat.pinned ? { color: "var(--c-primary)" } : undefined}
-                            >
-                              <Pin className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          ) : undefined
-                        }
+                      <section
+                        key={folder.id}
+                        data-testid={`drawer-folder-group-${folder.id}`}
+                        className="flex flex-col gap-0.5"
                       >
-                        <span className="flex w-full min-w-0 items-center gap-1.5">
-                          {chat.pinned && (
-                            <Pin
+                        <div className="group flex items-center gap-1 rounded-xl px-2 py-1 hover:bg-[var(--c-fill)]">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => toggleFolderCollapsed(folder.id)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[13px] font-semibold"
+                          >
+                            <Folder
                               className="h-3.5 w-3.5 shrink-0"
-                              style={{ color: "var(--c-primary)" }}
+                              style={{ color: folderColorDot(folder.color) }}
                               aria-hidden="true"
-                              data-testid="drawer-pin-icon"
                             />
-                          )}
-                          {hasChatDraft && (
-                            <span
-                              data-testid="drawer-draft-badge"
-                              className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none"
-                              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
-                            >
-                              [草稿]
+                            <span className="truncate">{folder.name}</span>
+                            <span className="c-muted shrink-0 text-[11.5px] font-normal tabular-nums">
+                              {folderChats.length}
                             </span>
-                          )}
-                          <span className="min-w-0 flex-1 truncate text-[18px] leading-snug">{label(chat)}</span>
-                        </span>
-                      </SwipeRow>
+                            <ChevronDown
+                              className={`c-muted ml-0.5 h-3.5 w-3.5 shrink-0 transition-transform ${
+                                expanded ? "" : "-rotate-90"
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </button>
+                          {!bulkMode && confirmingDelete ? (
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={folderBusy}
+                                onClick={() => setConfirmDeleteFolderId(null)}
+                                className="c-muted rounded-full px-2 py-0.5 text-[11px]"
+                                style={{ background: "var(--c-surface)" }}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                disabled={folderBusy}
+                                onClick={() => void handleDeleteFolderConfirm(folder.id)}
+                                className="rounded-full px-2 py-0.5 text-[11px] font-semibold text-white"
+                                style={{ background: "var(--c-danger-fill)" }}
+                              >
+                                确认删除
+                              </button>
+                            </div>
+                          ) : !bulkMode ? (
+                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                              {onRenameFolder && (
+                                <button
+                                  type="button"
+                                  aria-label={`重命名文件夹「${folder.name}」`}
+                                  title="重命名文件夹"
+                                  onClick={() => openRenameFolder(folder)}
+                                  className="c-muted c-pressable grid h-6 w-6 place-items-center rounded-full"
+                                >
+                                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              )}
+                              {onDeleteFolder && (
+                                <button
+                                  type="button"
+                                  aria-label={`删除文件夹「${folder.name}」`}
+                                  title="删除文件夹（保留会话）"
+                                  onClick={() => setConfirmDeleteFolderId(folder.id)}
+                                  className="c-muted c-pressable grid h-6 w-6 place-items-center rounded-full hover:c-danger"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                        {expanded && (
+                          folderChats.length > 0 ? (
+                            <ul className="flex flex-col gap-0.5 pl-2" aria-label={`文件夹 ${folder.name} 旁聊`}>
+                              {folderChats.map((chat) => renderChatRow(chat, false))}
+                            </ul>
+                          ) : (
+                            <p className="c-muted px-6 py-1 text-[12px]">暂无旁聊</p>
+                          )
+                        )}
+                      </section>
                     );
                   })}
-                </ul>
+
+                  {chatsByFolder.ungrouped.length > 0 && (
+                    <section className="mt-1 flex flex-col gap-0.5">
+                      <p className="c-muted px-3 py-0.5 text-[11.5px] font-medium">未分组</p>
+                      <ul className="flex flex-col gap-0.5" aria-label="旁聊列表">
+                        {chatsByFolder.ungrouped.map((chat) => renderChatRow(chat, false))}
+                      </ul>
+                    </section>
+                  )}
+                </div>
+              ) : (
+                activeChats.length > 0 && (
+                  <ul className="flex flex-col gap-0.5" aria-label="旁聊列表">
+                    {activeChats.map((chat) => renderChatRow(chat, false))}
+                  </ul>
+                )
               )}
+
               {archivedChats.length > 0 && (
                 <div className="mt-2">
                   <button
@@ -596,53 +1161,7 @@ export function MuseDrawer({
                   </button>
                   {(showArchived || tokens.length > 0) && (
                     <ul className="mt-0.5 flex flex-col gap-0.5 opacity-80" aria-label="已归档旁聊">
-                      {archivedChats.map((chat) => (
-                        <SwipeRow
-                          key={chat.chatId}
-                          active={activeChatId === chat.chatId}
-                          swiped={swiped === chat.chatId}
-                          onSwipe={(isOpen) => setSwiped(isOpen ? chat.chatId : null)}
-                          onOpen={() => {
-                            if (query.trim()) rememberSearch(query);
-                            onOpenChat(chat.chatId);
-                            onClose();
-                          }}
-                          onEdit={() => onEditChat(chat)}
-                          onDelete={() => {
-                            setSwiped(null);
-                            onDeleteChat(chat.chatId);
-                          }}
-                          quickActions={
-                            onArchiveChat ? (
-                              <button
-                                type="button"
-                                aria-label={`取消归档「${label(chat)}」`}
-                                title="取消归档"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  onArchiveChat(chat.chatId, false);
-                                }}
-                                className="c-muted c-pressable grid h-8 w-8 place-items-center rounded-full"
-                              >
-                                <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            ) : undefined
-                          }
-                        >
-                          <span className="flex w-full min-w-0 items-center gap-1.5">
-                            {draftChatIds.has(chat.chatId) && (
-                              <span
-                                data-testid="drawer-draft-badge"
-                                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none"
-                                style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
-                              >
-                                [草稿]
-                              </span>
-                            )}
-                            <span className="min-w-0 flex-1 truncate text-[16px] leading-snug">{label(chat)}</span>
-                          </span>
-                        </SwipeRow>
-                      ))}
+                      {archivedChats.map((chat) => renderChatRow(chat, true))}
                     </ul>
                   )}
                 </div>
@@ -708,7 +1227,116 @@ export function MuseDrawer({
           )}
         </div>
 
-        {!query.trim() && recentSearches.length > 0 && (
+        {bulkMode && (
+          <div
+            data-testid="drawer-bulk-bar"
+            className="c-divider flex flex-col gap-2 border-t px-3 pt-2.5"
+            style={{ paddingBottom: "max(env(safe-area-inset-bottom), 14px)" }}
+          >
+            {bulkMoveOpen && onMoveChats && orderedFolders.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="drawer-bulk-move-picker">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => void runBulkMove(null)}
+                  className="c-pressable rounded-full px-2.5 py-1 text-[12px] font-medium"
+                  style={{ background: "var(--c-fill)" }}
+                >
+                  移出文件夹
+                </button>
+                {orderedFolders.map((folder) => (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void runBulkMove(folder.id)}
+                    className="c-pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ background: folderColorDot(folder.color) }}
+                      aria-hidden="true"
+                    />
+                    {folder.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onBulkChats && (
+                <>
+                  <button
+                    type="button"
+                    disabled={bulkBusy || selectedIdList.length === 0}
+                    onClick={() => void runBulkOp(allSelectedPinned ? "unpin" : "pin")}
+                    className="c-pressable inline-flex min-h-9 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-45"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+                    {allSelectedPinned ? "取消置顶" : "置顶"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy || selectedIdList.length === 0}
+                    onClick={() => void runBulkOp(allSelectedArchived ? "unarchive" : "archive")}
+                    className="c-pressable inline-flex min-h-9 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-45"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    {allSelectedArchived ? (
+                      <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {allSelectedArchived ? "取消归档" : "归档"}
+                  </button>
+                </>
+              )}
+              {onMoveChats && orderedFolders.length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkBusy || selectedIdList.length === 0}
+                  onClick={() => setBulkMoveOpen((prev) => !prev)}
+                  className="c-pressable inline-flex min-h-9 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-45"
+                  style={
+                    bulkMoveOpen
+                      ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
+                      : { background: "var(--c-fill)" }
+                  }
+                >
+                  <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
+                  移动
+                </button>
+              )}
+              {onBulkChats && (
+                bulkConfirmDelete ? (
+                  <button
+                    type="button"
+                    disabled={bulkBusy || selectedIdList.length === 0}
+                    onClick={() => void runBulkOp("delete")}
+                    className="ml-auto min-h-9 rounded-full px-3 text-[12.5px] font-semibold text-white disabled:opacity-45"
+                    style={{ background: "var(--c-danger-fill)" }}
+                  >
+                    确认删除 ({selectedIdList.length})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={bulkBusy || selectedIdList.length === 0}
+                    onClick={() => setBulkConfirmDelete(true)}
+                    className="c-danger c-pressable ml-auto inline-flex min-h-9 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-45"
+                    style={{ background: "var(--c-fill)" }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    删除
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
+
+        {!bulkMode && !query.trim() && recentSearches.length > 0 && (
           <div className="px-3 pt-1.5">
             <div className="mb-1 flex items-center justify-between px-1">
               <span className="c-muted flex items-center gap-1 text-[11.5px] font-medium">
@@ -739,6 +1367,7 @@ export function MuseDrawer({
           </div>
         )}
 
+        {!bulkMode && (
         <div className="flex items-center gap-2 px-3 pt-2" style={{ paddingBottom: "max(env(safe-area-inset-bottom), 14px)" }}>
           <button type="button" onClick={onOpenSettings} aria-label="设置" className="c-float c-pressable grid h-12 w-12 shrink-0 place-items-center rounded-full">
             <Settings className="h-6 w-6" />
@@ -782,6 +1411,7 @@ export function MuseDrawer({
             <SquarePen className="h-6 w-6" />
           </button>
         </div>
+        )}
       </aside>
 
     </>

@@ -1,6 +1,6 @@
 import { fetchWithTimeout } from "@/lib/http";
 import type { NanobotClient } from "@/lib/nanobot-client";
-import type { McpPresetsPayload } from "@/lib/types";
+import type { ChatFolder, ChatFolderColor, McpPresetsPayload } from "@/lib/types";
 
 import type { Price } from "./pricing";
 
@@ -1137,9 +1137,106 @@ export function archiveChat(
 /** Remove all empty, unpinned, inactive side chats in one step. */
 export function pruneEmptyChats(
   client: NanobotClient,
-): Promise<{ sessions?: unknown[]; removed_count: number }> {
-  return client.requestMutation<{ sessions?: unknown[]; removed_count: number }>("companion.chats.change", {
-    action: "prune_empty",
+): Promise<{ sessions?: unknown[]; folders?: ChatFolder[]; removed_count: number }> {
+  return client.requestMutation<{ sessions?: unknown[]; folders?: ChatFolder[]; removed_count: number }>(
+    "companion.chats.change",
+    {
+      action: "prune_empty",
+    },
+  );
+}
+
+export const CHAT_FOLDER_COLORS: ReadonlyArray<{ id: ChatFolderColor; label: string; dot: string }> = [
+  { id: "slate", label: "石板灰", dot: "#64748b" },
+  { id: "blue", label: "晴空蓝", dot: "#3b82f6" },
+  { id: "green", label: "森系绿", dot: "#10b981" },
+  { id: "amber", label: "琥珀黄", dot: "#f59e0b" },
+  { id: "rose", label: "珊瑚红", dot: "#f43f5e" },
+  { id: "violet", label: "星云紫", dot: "#8b5cf6" },
+];
+
+export type BulkChatOp = "archive" | "unarchive" | "pin" | "unpin" | "delete";
+
+export interface ChatFoldersMutationPayload {
+  sessions?: unknown[];
+  folders?: ChatFolder[];
+  folder?: ChatFolder;
+  changed?: number;
+  skipped?: number;
+}
+
+/** Create a new side-chat folder. */
+export function createChatFolder(
+  client: NanobotClient,
+  name: string,
+  color?: ChatFolderColor,
+): Promise<ChatFoldersMutationPayload> {
+  return client.requestMutation<ChatFoldersMutationPayload>("companion.chats.change", {
+    action: "folder_create",
+    name,
+    ...(color ? { color } : {}),
+  });
+}
+
+/** Rename or recolor an existing side-chat folder. */
+export function renameChatFolder(
+  client: NanobotClient,
+  folderId: string,
+  changes: { name: string; color?: ChatFolderColor },
+): Promise<ChatFoldersMutationPayload> {
+  return client.requestMutation<ChatFoldersMutationPayload>("companion.chats.change", {
+    action: "folder_rename",
+    folder_id: folderId,
+    name: changes.name,
+    ...(changes.color ? { color: changes.color } : {}),
+  });
+}
+
+/** Delete a folder while keeping all side chats inside it (moved back to ungrouped). */
+export function deleteChatFolder(
+  client: NanobotClient,
+  folderId: string,
+): Promise<ChatFoldersMutationPayload> {
+  return client.requestMutation<ChatFoldersMutationPayload>("companion.chats.change", {
+    action: "folder_delete",
+    folder_id: folderId,
+  });
+}
+
+/** Persist a new display order for side-chat folders. */
+export function reorderChatFolders(
+  client: NanobotClient,
+  folderIds: string[],
+): Promise<ChatFoldersMutationPayload> {
+  return client.requestMutation<ChatFoldersMutationPayload>("companion.chats.change", {
+    action: "folder_reorder",
+    folder_ids: folderIds,
+  });
+}
+
+/** Move one or more side chats into a folder (or `null` for ungrouped). */
+export function moveChatsToFolder(
+  client: NanobotClient,
+  ids: string[],
+  folderId: string | null,
+): Promise<ChatFoldersMutationPayload> {
+  return client.requestMutation<ChatFoldersMutationPayload>("companion.chats.change", {
+    action: "move",
+    ids,
+    folder_id: folderId,
+  });
+}
+
+/** Apply a bulk pin/unpin/archive/unarchive/delete operation across multiple side chats. */
+export function bulkChangeChats(
+  client: NanobotClient,
+  ids: string[],
+  op: BulkChatOp,
+): Promise<ChatFoldersMutationPayload> {
+  return client.requestMutation<ChatFoldersMutationPayload>("companion.chats.change", {
+    action: "bulk",
+    ids,
+    op,
   });
 }
 
@@ -1670,6 +1767,10 @@ export interface KnowledgeDocument {
   /** Unix epoch seconds (float). */
   updated_at: number;
   deduplicated?: boolean;
+  /** Full editable text content returned by read/update_content on editable documents. */
+  content?: string;
+  /** False when the document is binary/non-editable (e.g. PDF/Office). */
+  editable?: boolean;
 }
 
 export interface KnowledgeSearchHit {
@@ -1798,6 +1899,10 @@ export interface KnowledgeChunk {
 export interface KnowledgeDocumentDetail {
   document: KnowledgeDocument;
   chunks: KnowledgeChunk[];
+  /** Full editable text content returned for editable text/Markdown documents. */
+  content?: string;
+  /** False when the document is binary/non-editable (e.g. PDF/Office). */
+  editable?: boolean;
 }
 
 export function readKnowledgeDocument(
@@ -1808,6 +1913,30 @@ export function readKnowledgeDocument(
     action: "read",
     id,
   });
+}
+
+/** Update an editable knowledge document's text content (and optional title/collection) and re-index FTS5 chunks. */
+export function updateKnowledgeContent(
+  client: NanobotClient,
+  id: string,
+  changes: { content: string; title?: string; collection?: string },
+  listCollection?: string,
+): Promise<
+  KnowledgePayload & {
+    document: KnowledgeDocument;
+    chunks?: KnowledgeChunk[];
+    content?: string;
+    editable?: boolean;
+  }
+> {
+  return client.requestMutation("companion.knowledge.change", {
+    action: "update_content",
+    id,
+    content: changes.content,
+    ...(changes.title !== undefined ? { title: changes.title } : {}),
+    ...(changes.collection !== undefined ? { collection: changes.collection } : {}),
+    ...(listCollection ? { list_collection: listCollection } : {}),
+  }, 45_000);
 }
 
 export function importCreationToKnowledge(

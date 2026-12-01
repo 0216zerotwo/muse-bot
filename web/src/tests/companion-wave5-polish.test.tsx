@@ -362,7 +362,7 @@ describe("Wave 5.2: Zero-secret Profile Backup export (Browser + Android) and dr
     fireEvent.click(screen.getByRole("button", { name: "全选" }));
     fireEvent.click(screen.getByRole("button", { name: /一键导出备份（8 个模块）/ }));
     await waitFor(() => expect(createUrl).toHaveBeenCalled());
-    expect(revokeUrl).toHaveBeenCalled();
+    await waitFor(() => expect(revokeUrl).toHaveBeenCalled(), { timeout: 3000 });
   });
 
   it("blocks secret-tainted or malformed JSON and runs preview -> merge/replace apply flow", async () => {

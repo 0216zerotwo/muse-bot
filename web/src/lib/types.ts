@@ -461,6 +461,16 @@ export interface UIFileEdit {
   diff?: UIFileDiff;
 }
 
+export type ChatFolderColor = "slate" | "blue" | "green" | "amber" | "rose" | "violet";
+
+export interface ChatFolder {
+  id: string;
+  name: string;
+  color: ChatFolderColor | string;
+  order: number;
+  created_at?: string;
+}
+
 export interface ChatSummary {
   /** Server-side session key, e.g. ``websocket:abcd-...``. */
   key: string;
@@ -475,6 +485,8 @@ export interface ChatSummary {
   helper?: string;
   /** A group chat of helpers (群聊): listed apart from side chats. */
   group?: boolean;
+  /** Optional sidebar folder id grouping this side chat. */
+  folderId?: string | null;
   /** Pinned side chats stay grouped at the top of the sidebar and command palette. */
   pinned?: boolean;
   /** Archived side chats collapse into the bottom 已归档 section. */

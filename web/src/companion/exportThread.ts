@@ -2,18 +2,31 @@ import { copyTextToClipboard } from "@/lib/clipboard";
 import { fetchWithTimeout } from "@/lib/http";
 
 import { androidShell } from "./android-shell";
+import { downloadTextFile } from "./fileKinds";
+
+export type ExportFormat = "md" | "html" | "json";
+
+const EXPORT_MIME: Record<ExportFormat, string> = {
+  md: "text/markdown;charset=utf-8",
+  html: "text/html;charset=utf-8",
+  json: "application/json;charset=utf-8",
+};
 
 export interface ExportThreadResult {
+  content: string;
+  /** Backward-compatible alias for `content`. */
   markdown: string;
+  format: ExportFormat;
   filename: string;
   method: "android" | "download" | "clipboard";
 }
 
-/** Parse RFC 5987/legacy filename from Content-Disposition or synthesize a clean `.md` name. */
+/** Parse RFC 5987/legacy filename from Content-Disposition or synthesize a clean export filename. */
 export function parseExportFilename(
   disposition: string | null,
   title: string | undefined,
   chatId: string,
+  format: ExportFormat = "md",
 ): string {
   if (disposition) {
     const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/i.exec(disposition);
@@ -30,40 +43,19 @@ export function parseExportFilename(
     if (raw) return raw;
   }
   const cleanTitle = (title ?? "").replace(/[\\/:*?"<>|\r\n\t]+/g, " ").trim().slice(0, 40);
-  return `${cleanTitle || `chat-${chatId.slice(0, 8)}`}.md`;
+  return `${cleanTitle || `chat-${chatId.slice(0, 8)}`}.${format}`;
 }
 
-function downloadMarkdown(markdown: string, filename: string): boolean {
-  if (typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
-    return false;
-  }
-  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-    link.style.display = "none";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
-  }
-}
-
-/** Export a conversation as Markdown and share natively on Android, download as `.md`, or copy to clipboard. */
+/** Export a conversation as Markdown, standalone offline HTML, or JSON via Android bridge, browser download, or clipboard. */
 export async function exportThread(
   token: string,
   chatId: string,
-  options: { title?: string; mode?: "auto" | "download" | "copy" } = {},
+  options: { title?: string; format?: ExportFormat; mode?: "auto" | "download" | "copy" } = {},
 ): Promise<ExportThreadResult> {
+  const format: ExportFormat = options.format ?? "md";
   const key = chatId.startsWith("websocket:") ? chatId : `websocket:${chatId}`;
   const res = await fetchWithTimeout(
-    `/api/sessions/${encodeURIComponent(key)}/export?format=md`,
+    `/api/sessions/${encodeURIComponent(key)}/export?format=${encodeURIComponent(format)}`,
     { headers: { Authorization: `Bearer ${token}` }, credentials: "same-origin" },
     20_000,
   );
@@ -78,33 +70,34 @@ export async function exportThread(
     throw new Error(message);
   }
 
-  const markdown = await res.text();
-  const filename = parseExportFilename(res.headers.get("Content-Disposition"), options.title, chatId);
-  const shareTitle = options.title?.trim() || filename.replace(/\.md$/i, "");
+  const content = await res.text();
+  const filename = parseExportFilename(res.headers.get("Content-Disposition"), options.title, chatId, format);
+  const shareTitle = options.title?.trim() || filename.replace(/\.(?:md|html|json)$/i, "");
+  const mime = EXPORT_MIME[format];
   const mode = options.mode ?? "auto";
   const android = androidShell();
 
   android?.haptic?.("light");
 
   if (mode === "copy") {
-    await copyTextToClipboard(markdown);
-    return { markdown, filename, method: "clipboard" };
+    await copyTextToClipboard(content);
+    return { content, markdown: content, format, filename, method: "clipboard" };
   }
 
   if (android?.saveTextFile) {
-    android.saveTextFile(markdown, filename, "text/markdown");
-    return { markdown, filename, method: "android" };
+    downloadTextFile(content, filename, mime);
+    return { content, markdown: content, format, filename, method: "android" };
   }
 
   if (mode === "auto" && android?.shareText) {
-    android.shareText(markdown, shareTitle);
-    return { markdown, filename, method: "android" };
+    android.shareText(content, shareTitle);
+    return { content, markdown: content, format, filename, method: "android" };
   }
 
-  if (downloadMarkdown(markdown, filename)) {
-    return { markdown, filename, method: "download" };
+  if (downloadTextFile(content, filename, mime)) {
+    return { content, markdown: content, format, filename, method: "download" };
   }
 
-  await copyTextToClipboard(markdown);
-  return { markdown, filename, method: "clipboard" };
+  await copyTextToClipboard(content);
+  return { content, markdown: content, format, filename, method: "clipboard" };
 }

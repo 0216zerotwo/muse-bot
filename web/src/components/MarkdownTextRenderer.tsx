@@ -936,11 +936,11 @@ export default function MarkdownTextRenderer({
         if (isNonNavigableFilePatternLink(href)) {
           return <>{markdownChildren}</>;
         }
+        const isFragmentLink = href.startsWith("#");
         return (
           <WebLink
             href={href}
-            target="_blank"
-            rel="noreferrer noopener"
+            {...(isFragmentLink ? {} : { target: "_blank", rel: "noreferrer noopener" })}
             className="text-blue-500 underline underline-offset-2 hover:text-blue-600 dark:text-blue-300 dark:hover:text-blue-200"
             {...props}
           >

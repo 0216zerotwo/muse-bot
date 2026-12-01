@@ -8,6 +8,7 @@ import type {
   ChannelConfigurePayload,
   ChannelConnectPayload,
   ChannelValidationPayload,
+  ChatFolder,
   ChatSummary,
   CliAppsPayload,
   FilePreviewPayload,
@@ -190,68 +191,105 @@ function normalizeSessionHandle(value: unknown): SessionHandle | null {
   return { id, name };
 }
 
-export async function listSessions(
+type RawSessionRow = {
+  key: string;
+  created_at: string | null;
+  updated_at: string | null;
+  title?: string;
+  preview?: string;
+  folder_id?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
+  empty?: boolean;
+  model_preset?: string | null;
+  reasoning_effort?: string | null;
+  system_instructions?: string | null;
+  has_instructions?: boolean;
+  pinned_knowledge_ids?: string[];
+  run_started_at?: number | null;
+  recovery_state?: RecoveryState | null;
+  workspace_scope?: WorkspaceScopePayload | null;
+  handle?: SessionHandle | null;
+  helper?: string;
+  group?: boolean;
+};
+
+function normalizeChatFolder(raw: unknown, fallbackOrder: number): ChatFolder | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<ChatFolder>;
+  const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+  const name = typeof candidate.name === "string" ? candidate.name.trim() : "";
+  if (!id || !name) return null;
+  const color = typeof candidate.color === "string" && candidate.color.trim() ? candidate.color.trim() : "slate";
+  const order = typeof candidate.order === "number" && Number.isFinite(candidate.order) ? candidate.order : fallbackOrder;
+  return {
+    id,
+    name,
+    color,
+    order,
+    ...(typeof candidate.created_at === "string" ? { created_at: candidate.created_at } : {}),
+  };
+}
+
+function mapSessionRow(s: RawSessionRow): ChatSummary {
+  const handle = normalizeSessionHandle(s.handle);
+  return {
+    key: s.key,
+    ...splitKey(s.key),
+    createdAt: s.created_at,
+    updatedAt: s.updated_at,
+    title: s.title ?? "",
+    preview: s.preview ?? "",
+    ...(s.folder_id !== undefined ? { folderId: s.folder_id ?? null } : {}),
+    modelPreset: s.model_preset ?? null,
+    ...(s.reasoning_effort !== undefined ? { reasoningEffort: s.reasoning_effort ?? null } : {}),
+    ...(s.system_instructions !== undefined ? { systemInstructions: s.system_instructions ?? null } : {}),
+    ...(s.has_instructions !== undefined ? { hasInstructions: Boolean(s.has_instructions) } : {}),
+    ...(Array.isArray(s.pinned_knowledge_ids)
+      ? {
+          pinnedKnowledgeIds: s.pinned_knowledge_ids.filter(
+            (item): item is string => typeof item === "string" && item.trim().length > 0,
+          ),
+        }
+      : {}),
+    ...(s.pinned ? { pinned: true } : {}),
+    ...(s.archived ? { archived: true } : {}),
+    ...(s.empty !== undefined ? { empty: Boolean(s.empty) } : {}),
+    runStartedAt: s.run_started_at ?? null,
+    recoveryState: s.recovery_state ?? null,
+    workspaceScope: s.workspace_scope ?? null,
+    handle,
+    ...(s.helper ? { helper: s.helper } : {}),
+    ...(s.group ? { group: true } : {}),
+  };
+}
+
+export async function listSessionsWithFolders(
   token: string,
   base: string = "",
-): Promise<ChatSummary[]> {
-  type Row = {
-    key: string;
-    created_at: string | null;
-    updated_at: string | null;
-    title?: string;
-    preview?: string;
-    pinned?: boolean;
-    archived?: boolean;
-    empty?: boolean;
-    model_preset?: string | null;
-    reasoning_effort?: string | null;
-    system_instructions?: string | null;
-    has_instructions?: boolean;
-    pinned_knowledge_ids?: string[];
-    run_started_at?: number | null;
-    recovery_state?: RecoveryState | null;
-    workspace_scope?: WorkspaceScopePayload | null;
-    handle?: SessionHandle | null;
-    helper?: string;
-    group?: boolean;
-  };
-  const body = await request<{ sessions: Row[] }>(
+): Promise<{ sessions: ChatSummary[]; folders: ChatFolder[] }> {
+  const body = await request<{ sessions: RawSessionRow[]; folders?: unknown[] }>(
     `${base}/api/sessions`,
     token,
     undefined,
     API_READ_TIMEOUT_MS,
   );
-  return body.sessions.map((s) => {
-    const handle = normalizeSessionHandle(s.handle);
-    return {
-      key: s.key,
-      ...splitKey(s.key),
-      createdAt: s.created_at,
-      updatedAt: s.updated_at,
-      title: s.title ?? "",
-      preview: s.preview ?? "",
-      modelPreset: s.model_preset ?? null,
-      ...(s.reasoning_effort !== undefined ? { reasoningEffort: s.reasoning_effort ?? null } : {}),
-      ...(s.system_instructions !== undefined ? { systemInstructions: s.system_instructions ?? null } : {}),
-      ...(s.has_instructions !== undefined ? { hasInstructions: Boolean(s.has_instructions) } : {}),
-      ...(Array.isArray(s.pinned_knowledge_ids)
-        ? {
-            pinnedKnowledgeIds: s.pinned_knowledge_ids.filter(
-              (item): item is string => typeof item === "string" && item.trim().length > 0,
-            ),
-          }
-        : {}),
-      ...(s.pinned ? { pinned: true } : {}),
-      ...(s.archived ? { archived: true } : {}),
-      ...(s.empty !== undefined ? { empty: Boolean(s.empty) } : {}),
-      runStartedAt: s.run_started_at ?? null,
-      recoveryState: s.recovery_state ?? null,
-      workspaceScope: s.workspace_scope ?? null,
-      handle,
-      ...(s.helper ? { helper: s.helper } : {}),
-      ...(s.group ? { group: true } : {}),
-    };
-  });
+  const sessions = Array.isArray(body.sessions) ? body.sessions.map(mapSessionRow) : [];
+  const folders = Array.isArray(body.folders)
+    ? body.folders
+        .map((item, idx) => normalizeChatFolder(item, idx))
+        .filter((item): item is ChatFolder => item !== null)
+        .sort((a, b) => a.order - b.order)
+    : [];
+  return { sessions, folders };
+}
+
+export async function listSessions(
+  token: string,
+  base: string = "",
+): Promise<ChatSummary[]> {
+  const { sessions } = await listSessionsWithFolders(token, base);
+  return sessions;
 }
 
 /** Disk-backed WebUI display thread snapshot (separate from agent session). */

@@ -245,15 +245,19 @@ describe("fileKinds format upgrades and sandbox sanitization", () => {
     expect(svgDoc).toContain("<circle");
   });
 
-  it("triggers client-side downloads cleanly via Blob URLs", () => {
+  it("triggers client-side downloads cleanly via Blob URLs with deferred revocation", () => {
+    vi.useFakeTimers();
     const dl = stubDownloadMocks();
     try {
       expect(downloadTextFile("SELECT 1;", "query.sql")).toBe(true);
       expect(dl.createObjectURL).toHaveBeenCalledTimes(1);
       expect(dl.downloadedNames).toEqual(["query.sql"]);
+      expect(dl.revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1500);
       expect(dl.revokeObjectURL).toHaveBeenCalledWith("blob:mock-url");
     } finally {
       dl.restore();
+      vi.useRealTimers();
     }
   });
 });
@@ -326,9 +330,11 @@ describe("ArtifactContext, ArtifactPane, and MermaidDiagram", () => {
       fireEvent.click(within(pane).getByRole("tab", { name: "编辑" }));
       expect(within(pane).getByText("交互卡片.html")).toBeInTheDocument();
       const wrapBtn = within(pane).getByRole("button", { name: "自动换行" });
-      expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
-      fireEvent.click(wrapBtn);
       expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+      expect(within(pane).getByTestId("artifact-line-numbers")).toBeInTheDocument();
+      fireEvent.click(wrapBtn);
+      expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+      expect(within(pane).queryByTestId("artifact-line-numbers")).toBeNull();
       fireEvent.click(within(pane).getByRole("tab", { name: "预览" }));
       expect(within(pane).getByTitle("HTML 预览：交互卡片")).toBeInTheDocument();
 

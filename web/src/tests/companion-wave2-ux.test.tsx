@@ -368,7 +368,9 @@ describe("Wave 2 UX upgrades", () => {
         />,
       );
       fireEvent.click(screen.getByRole("button", { name: "导出当前对话" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Markdown (.md)" }));
       expect(onExportCurrentChat).toHaveBeenCalledTimes(1);
+      expect(onExportCurrentChat).toHaveBeenCalledWith("md");
       expect(onCloseDrawer).toHaveBeenCalledTimes(1);
 
       const chat: ChatSummary = {

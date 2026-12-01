@@ -1,43 +1,69 @@
-/* A side chat's settings: its name, export, and deleting it. */
+/* A side chat's settings: its name, folder assignment, three-format export, and deleting it. */
 import { useEffect, useState } from "react";
 
-import type { ChatSummary } from "@/lib/types";
+import type { ChatFolder, ChatSummary } from "@/lib/types";
 
+import { CHAT_FOLDER_COLORS } from "../companion-api";
+import type { ExportFormat } from "../exportThread";
 import { MuseSheet } from "./Sheet";
+
+function folderDotColor(color?: string): string {
+  return CHAT_FOLDER_COLORS.find((item) => item.id === color)?.dot ?? "#64748b";
+}
 
 export function SideChatSheet({
   chat,
+  folders = [],
   onClose,
   onRename,
   onPin,
   onArchive,
+  onMoveFolder,
   onDelete,
   onExport,
   onOpenInstructions,
 }: {
   chat: ChatSummary | null;
+  folders?: ChatFolder[];
   onClose: () => void;
   onRename: (chatId: string, title: string) => void;
   onPin?: (chatId: string, pinned: boolean) => void;
   onArchive?: (chatId: string, archived: boolean) => void;
+  onMoveFolder?: (chatId: string, folderId: string | null) => Promise<void> | void;
   onDelete: (chatId: string) => void;
-  onExport?: (chat: ChatSummary) => Promise<void> | void;
+  onExport?: (chat: ChatSummary, format?: ExportFormat) => Promise<void> | void;
   onOpenInstructions?: (chat: ChatSummary) => void;
 }) {
   const [name, setName] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
+  const [movingFolder, setMovingFolder] = useState(false);
   useEffect(() => {
     if (!chat) return;
     setName(chat.title || "");
     setConfirmDelete(false);
-    setExporting(false);
+    setExportingFormat(null);
+    setMovingFolder(false);
   }, [chat]);
+
+  const triggerExport = async (format: ExportFormat) => {
+    if (!chat || !onExport || exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      if (format === "md") {
+        await onExport(chat);
+      } else {
+        await onExport(chat, format);
+      }
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   return (
     <MuseSheet open={chat !== null} onClose={onClose} title="旁聊设置">
       {chat && (
-        <div className="flex flex-col gap-3 pb-2">
+        <div className="flex flex-col gap-3 pb-2" data-testid="side-chat-sheet">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -91,6 +117,72 @@ export function SideChatSheet({
               )}
             </div>
           )}
+          {onMoveFolder && folders.length > 0 && (
+            <div className="flex flex-col gap-1.5" data-testid="sidechat-folder-picker">
+              <span className="c-muted px-1 text-[12px] font-medium">所属文件夹</span>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="选择所属文件夹">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!chat.folderId}
+                  disabled={movingFolder}
+                  onClick={async () => {
+                    if (!chat.folderId) return;
+                    setMovingFolder(true);
+                    try {
+                      await onMoveFolder(chat.chatId, null);
+                      onClose();
+                    } finally {
+                      setMovingFolder(false);
+                    }
+                  }}
+                  className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium disabled:opacity-50"
+                  style={
+                    !chat.folderId
+                      ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
+                      : { background: "var(--c-fill)" }
+                  }
+                >
+                  未分组
+                </button>
+                {folders.map((folder) => {
+                  const selected = chat.folderId === folder.id;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={movingFolder}
+                      onClick={async () => {
+                        if (selected) return;
+                        setMovingFolder(true);
+                        try {
+                          await onMoveFolder(chat.chatId, folder.id);
+                          onClose();
+                        } finally {
+                          setMovingFolder(false);
+                        }
+                      }}
+                      className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium disabled:opacity-50"
+                      style={
+                        selected
+                          ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
+                          : { background: "var(--c-fill)" }
+                      }
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ background: folderDotColor(folder.color) }}
+                        aria-hidden="true"
+                      />
+                      {folder.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {onOpenInstructions && (
             <button
               type="button"
@@ -115,22 +207,43 @@ export function SideChatSheet({
             </button>
           )}
           {onExport && (
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={async () => {
-                setExporting(true);
-                try {
-                  await onExport(chat);
-                } finally {
-                  setExporting(false);
-                }
-              }}
-              className="c-pressable min-h-11 rounded-full text-[15px] font-medium disabled:opacity-50"
-              style={{ background: "var(--c-fill)" }}
-            >
-              {exporting ? "正在导出…" : "导出对话 (.md)"}
-            </button>
+            <div className="flex flex-col gap-1.5" data-testid="sidechat-export-group">
+              <span className="c-muted px-1 text-[12px] font-medium">导出对话</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  aria-label="导出对话 (.md)"
+                  onClick={() => void triggerExport("md")}
+                  className="c-pressable min-h-10 rounded-full px-2 text-[13px] font-medium disabled:opacity-50"
+                  style={{ background: "var(--c-fill)" }}
+                >
+                  {exportingFormat === "md" ? "导出中…" : "Markdown"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="sidechat-export-html"
+                  disabled={exportingFormat !== null}
+                  aria-label="导出离线网页 (.html)"
+                  onClick={() => void triggerExport("html")}
+                  className="c-pressable min-h-10 rounded-full px-2 text-[13px] font-medium disabled:opacity-50"
+                  style={{ background: "var(--c-fill)" }}
+                >
+                  {exportingFormat === "html" ? "导出中…" : "离线网页"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="sidechat-export-json"
+                  disabled={exportingFormat !== null}
+                  aria-label="导出对话 (.json)"
+                  onClick={() => void triggerExport("json")}
+                  className="c-pressable min-h-10 rounded-full px-2 text-[13px] font-medium disabled:opacity-50"
+                  style={{ background: "var(--c-fill)" }}
+                >
+                  {exportingFormat === "json" ? "导出中…" : "JSON"}
+                </button>
+              </div>
+            </div>
           )}
           {confirmDelete ? (
             <div className="flex gap-2">

@@ -6,11 +6,39 @@ import { spokenText } from "./fileKinds";
 
 export type SpeechPlayerStatus = "idle" | "loading" | "playing";
 
+export const SPEECH_RATES = [1, 1.25, 1.5] as const;
+export type SpeechRate = (typeof SPEECH_RATES)[number];
+export const SPEECH_RATE_STORAGE_KEY = "companion.speech-rate";
+
+const ANDROID_SPEAK_GRACE_MS = 2_500;
+const ANDROID_POLL_MS = 500;
+const ANDROID_MIN_TIMEOUT_MS = 15_000;
+const ANDROID_MAX_TIMEOUT_MS = 180_000;
+const ANDROID_MS_PER_CHAR = 450;
+
+function readStoredSpeechRate(): SpeechRate {
+  try {
+    const raw = window.localStorage.getItem(SPEECH_RATE_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (parsed === 1 || parsed === 1.25 || parsed === 1.5) return parsed;
+  } catch {
+    // Storage unavailable in restricted WebViews.
+  }
+  return 1;
+}
+
+export function formatSpeechRate(rate: SpeechRate): string {
+  return rate === 1 ? "1.0x" : `${rate}x`;
+}
+
 export interface SpeechPlayerState {
   status: SpeechPlayerStatus;
   activeMessageId: string | null;
   previewText: string;
   isFallback: boolean;
+  rate: SpeechRate;
+  setRate: (rate: SpeechRate) => void;
+  cycleRate: () => SpeechRate;
   play: (text: string, messageId?: string) => Promise<void>;
   toggle: (text: string, messageId?: string) => Promise<void>;
   stop: () => void;
@@ -18,7 +46,7 @@ export interface SpeechPlayerState {
 
 /**
  * Neural TTS speech player with automatic fallback to native Android TTS or Web Speech API.
- * Prefers server-cached MP3 audio when ``ttsEnabled`` is true.
+ * Prefers server-cached MP3 audio when ``ttsEnabled`` is true and supports live playback rate switching.
  */
 export function useSpeechPlayer({
   token,
@@ -31,11 +59,40 @@ export function useSpeechPlayer({
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState("");
   const [isFallback, setIsFallback] = useState(false);
+  const [rate, setRateState] = useState<SpeechRate>(() => readStoredSpeechRate());
 
   const seqRef = useRef(0);
+  const rateRef = useRef<SpeechRate>(rate);
+  rateRef.current = rate;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const androidPollRef = useRef<number | null>(null);
+  const androidTimeoutRef = useRef<number | null>(null);
+
+  const setRate = useCallback((next: SpeechRate) => {
+    rateRef.current = next;
+    setRateState(next);
+    try {
+      window.localStorage.setItem(SPEECH_RATE_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore private-mode storage errors.
+    }
+    const audio = audioRef.current;
+    if (audio) {
+      try {
+        audio.playbackRate = next;
+      } catch {
+        // Ignore read-only Audio mocks in unit tests.
+      }
+    }
+  }, []);
+
+  const cycleRate = useCallback((): SpeechRate => {
+    const idx = SPEECH_RATES.indexOf(rateRef.current);
+    const next = SPEECH_RATES[(idx + 1) % SPEECH_RATES.length];
+    setRate(next);
+    return next;
+  }, [setRate]);
 
   const clearPlaybackResources = useCallback(() => {
     abortRef.current?.abort();
@@ -43,6 +100,10 @@ export function useSpeechPlayer({
     if (androidPollRef.current !== null) {
       window.clearInterval(androidPollRef.current);
       androidPollRef.current = null;
+    }
+    if (androidTimeoutRef.current !== null) {
+      window.clearTimeout(androidTimeoutRef.current);
+      androidTimeoutRef.current = null;
     }
     const audio = audioRef.current;
     if (audio) {
@@ -79,15 +140,34 @@ export function useSpeechPlayer({
       setIsFallback(true);
       setStatus("playing");
       android.speak(words, lang);
+      const maxDurationMs = Math.min(
+        ANDROID_MAX_TIMEOUT_MS,
+        Math.max(ANDROID_MIN_TIMEOUT_MS, Math.ceil(words.length * ANDROID_MS_PER_CHAR)),
+      );
       if (android.speaking) {
         const startedAt = Date.now();
+        let everSpoke = Boolean(android.speaking());
         androidPollRef.current = window.setInterval(() => {
           if (seq !== seqRef.current) return;
-          if (Date.now() - startedAt < 800) return;
-          if (!androidShell()?.speaking?.()) {
+          const elapsed = Date.now() - startedAt;
+          const speakingNow = Boolean(androidShell()?.speaking?.());
+          if (speakingNow) everSpoke = true;
+          if (elapsed >= maxDurationMs) {
+            stop();
+            return;
+          }
+          if (everSpoke) {
+            if (!speakingNow) stop();
+            return;
+          }
+          if (elapsed >= ANDROID_SPEAK_GRACE_MS && !speakingNow) {
             stop();
           }
-        }, 500);
+        }, ANDROID_POLL_MS);
+      } else {
+        androidTimeoutRef.current = window.setTimeout(() => {
+          if (seq === seqRef.current) stop();
+        }, maxDurationMs);
       }
       return;
     }
@@ -95,6 +175,7 @@ export function useSpeechPlayer({
     if (synth && typeof SpeechSynthesisUtterance !== "undefined") {
       const utterance = new SpeechSynthesisUtterance(words);
       utterance.lang = lang;
+      utterance.rate = rateRef.current;
       utterance.onend = () => {
         if (seq === seqRef.current) stop();
       };
@@ -137,16 +218,30 @@ export function useSpeechPlayer({
       }
 
       const audio = new Audio(result.url);
+      try {
+        audio.playbackRate = rateRef.current;
+      } catch {
+        // Ignore read-only Audio mocks in unit tests.
+      }
       audioRef.current = audio;
-      let settled = false;
+      let started = false;
+      let errorHandled = false;
       audio.onended = () => {
         if (seq === seqRef.current) stop();
       };
       audio.onerror = () => {
-        if (settled || seq !== seqRef.current) return;
-        settled = true;
+        if (errorHandled || seq !== seqRef.current) return;
+        errorHandled = true;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
         audioRef.current = null;
-        speakFallback(words, seq);
+        if (started) {
+          // Mid-playback network/decode error: never get stuck in "playing".
+          stop();
+        } else {
+          speakFallback(words, seq);
+        }
       };
 
       await Promise.resolve(audio.play());
@@ -154,8 +249,8 @@ export function useSpeechPlayer({
         audio.pause();
         return;
       }
-      if (!settled) {
-        settled = true;
+      if (!errorHandled) {
+        started = true;
         setStatus("playing");
       }
     } catch (error) {
@@ -182,6 +277,9 @@ export function useSpeechPlayer({
     activeMessageId,
     previewText,
     isFallback,
+    rate,
+    setRate,
+    cycleRate,
     play,
     toggle,
     stop,

@@ -2,16 +2,44 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { gzipSync } from "node:zlib";
 
-const GZIP_MIN_BYTES = 4 * 1024;
-const GZIP_ASSET_PATTERN = /\.(?:css|html|js|json|mjs|svg)$/i;
 const LAZY_FEATURE_CHUNK_PREFIXES = ["markdown-vendor-", "streamdown-vendor-", "syntax-highlight-", "katex-"];
+const KATEX_CSS_ID_RE = /\/katex\/dist\/katex(?:\.min)?\.css$/i;
+const LEGACY_KATEX_FONT_TRAILING_RE =
+  /,\s*url\(\s*['"]?[^)'"]+\.(?:woff|ttf)(?:[?#][^)'"]*)?['"]?\s*\)\s*(?:format\(\s*['"]?(?:woff|truetype)['"]?\s*\))?/gi;
+const LEGACY_KATEX_FONT_LEADING_RE =
+  /url\(\s*['"]?[^)'"]+\.(?:woff|ttf)(?:[?#][^)'"]*)?['"]?\s*\)\s*(?:format\(\s*['"]?(?:woff|truetype)['"]?\s*\))?\s*,\s*/gi;
 
 export function entryLazyFeatureImports(imports: string[]): string[] {
   return imports.filter((fileName) =>
     LAZY_FEATURE_CHUNK_PREFIXES.some((prefix) => path.basename(fileName).startsWith(prefix)),
   );
+}
+
+/**
+ * Strip legacy `.woff` and `.ttf` `url(...) format(...)` fallbacks from KaTeX CSS while keeping
+ * every modern `.woff2` font face intact (saves ~40 redundant font files in `web/dist/assets`).
+ */
+export function stripLegacyKatexFontSources(css: string): string {
+  return css
+    .replace(LEGACY_KATEX_FONT_TRAILING_RE, "")
+    .replace(LEGACY_KATEX_FONT_LEADING_RE, "");
+}
+
+export function stripKatexLegacyFonts(): Plugin {
+  return {
+    name: "strip-katex-legacy-fonts",
+    enforce: "pre",
+    transform(code, id) {
+      const cleanId = id.split("?", 1)[0].replaceAll("\\", "/");
+      const isKatexCss = KATEX_CSS_ID_RE.test(cleanId);
+      const embedsKatexFonts =
+        !isKatexCss && cleanId.endsWith(".css") && code.includes("KaTeX_") && /\.(?:woff|ttf)(?:[?#]|['")])/i.test(code);
+      if (!isKatexCss && !embedsKatexFonts) return null;
+      const next = stripLegacyKatexFontSources(code);
+      return next === code ? null : { code: next, map: null };
+    },
+  };
 }
 
 function guardWebuiEntryChunk(): Plugin {
@@ -30,18 +58,6 @@ function guardWebuiEntryChunk(): Plugin {
       }
     },
   };
-}
-
-export function writeCompressedWebuiAssets(outputDir: string, fileNames: string[]): void {
-  for (const fileName of fileNames) {
-    if (!GZIP_ASSET_PATTERN.test(fileName)) continue;
-    const outputPath = path.resolve(outputDir, fileName);
-    const bytes = readFileSync(outputPath);
-    if (bytes.byteLength < GZIP_MIN_BYTES) continue;
-    const compressed = gzipSync(bytes, { level: 9 });
-    if (compressed.byteLength >= bytes.byteLength) continue;
-    writeFileSync(`${outputPath}.gz`, compressed);
-  }
 }
 
 export function syncWorkerAssetsToManifest(outputDir: string): string[] {
@@ -71,18 +87,16 @@ export function syncWorkerAssetsToManifest(outputDir: string): string[] {
   return workerFiles;
 }
 
-export function gzipWebuiAssets(): Plugin {
+export function syncWebuiWorkerManifest(): Plugin {
   return {
-    name: "gzip-assets",
+    name: "sync-webui-worker-manifest",
     apply: "build",
-    writeBundle(options, bundle) {
+    writeBundle(options) {
       const outputDir = options.dir ?? (options.file ? path.dirname(options.file) : undefined);
       if (!outputDir) {
-        throw new Error("WebUI gzip build requires a Rollup output directory");
+        throw new Error("WebUI build requires a Rollup output directory");
       }
-      const workerFiles = syncWorkerAssetsToManifest(outputDir);
-      const allFiles = Array.from(new Set([...Object.keys(bundle), ...workerFiles]));
-      writeCompressedWebuiAssets(outputDir, allFiles);
+      syncWorkerAssetsToManifest(outputDir);
     },
   };
 }
@@ -170,7 +184,7 @@ export default defineConfig(({ mode }) => {
   const hmrPath = "/__vite_hmr";
 
   return {
-    plugins: [react(), guardWebuiEntryChunk(), gzipWebuiAssets()],
+    plugins: [react(), stripKatexLegacyFonts(), guardWebuiEntryChunk(), syncWebuiWorkerManifest()],
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
