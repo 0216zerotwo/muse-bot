@@ -25,6 +25,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
@@ -41,7 +42,9 @@ import android.webkit.PermissionRequest;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.ValueCallback;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
+import android.webkit.WebHistoryItem;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -50,25 +53,33 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -112,8 +123,11 @@ public class MainActivity extends Activity {
     private static final int REQUEST_ATTACH = 4;
     private static final int REQUEST_SHOOT = 5;
     private static final int REQUEST_PHOTOS = 6;
+    private static final int REQUEST_WRITE_STORAGE = 7;
     private static final String KEY_PHOTOS_ASKED = "photos-asked";
     private static final int TTS_MAX_CHUNK_CHARS = 3500;
+    private static final int MAX_PICKED = 64;
+    private static final int PROBE_TIMEOUT_MS = 4000;
     /** Files picked with ＋: the page fetches them from here (answered by the app, never the server). */
     private static final String PICKED_PATH = "/__android/picked/";
     /** The server's file links: opened, shared or saved by the app instead of shown as a page. */
@@ -201,13 +215,26 @@ public class MainActivity extends Activity {
     private volatile boolean voiceReady;
     private String pendingSpeechText;
     private String pendingSpeechLang;
+    private final Set<String> activeUtterances = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger speechGeneration = new AtomicInteger(0);
+    private final AtomicInteger probeGeneration = new AtomicInteger(0);
     private volatile long plannedAt;
     private FrameLayout root;
     private AttachSheet attachSheet;
     private volatile String themeMode = "system";
+    private String pendingSaveUrl;
+    private String pendingSaveName;
+    private String pendingSaveType;
+    private Runnable unregisterBackCallback;
     /** Where the camera writes the photo or video it is taking. */
     private Uri shooting;
-    private final Map<String, Uri> picked = new ConcurrentHashMap<>();
+    private final Map<String, Uri> picked = Collections.synchronizedMap(
+            new LinkedHashMap<String, Uri>(16, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Uri> eldest) {
+                    return size() > MAX_PICKED;
+                }
+            });
     /** URIs waiting to be dispatched as companion:attach once /companion.html Composer is mounted. */
     private final ArrayList<Uri> pendingAttachUris = new ArrayList<>();
     private boolean companionPageLoaded;
@@ -258,6 +285,17 @@ public class MainActivity extends Activity {
             flushPendingAttach();
         }
         Reminders.scheduleRefresh(this);
+        if (Build.VERSION.SDK_INT >= 33) {
+            unregisterBackCallback = Api33BackHelper.register(this, this::handleBack);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if ("system".equals(themeMode)) {
+            applySystemBarTheme(themeMode, newConfig);
+        }
     }
 
     @Override
@@ -317,6 +355,7 @@ public class MainActivity extends Activity {
         edit.apply();
         if (serverChanged) Reminders.clearInBackground(this);
         lastError = "";
+        probeGeneration.incrementAndGet();
         String suffix = "";
         if (parsed.pairCode != null && !parsed.pairCode.isEmpty()) {
             suffix = "#pair=" + Uri.encode(parsed.pairCode);
@@ -900,7 +939,6 @@ public class MainActivity extends Activity {
     private void flushPendingAttach() {
         if (!isAlive() || web == null || attachFlushInFlight || pendingAttachUris.isEmpty()) return;
         if (!companionPageLoaded || !isCompanion(currentUrl)) return;
-        if (picked.size() > 64) picked.clear();
 
         final List<Uri> batch = new ArrayList<>(pendingAttachUris);
         final List<String> batchIds = new ArrayList<>(batch.size());
@@ -1016,15 +1054,15 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "暂不支持直接下载此链接，请使用页面内的导出或分享功能", Toast.LENGTH_SHORT).show();
             return;
         }
-        DownloadManager downloads = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        if (Build.VERSION.SDK_INT < 29 || downloads == null) {
-            openExternal(uri);
-            return;
-        }
         final String name = FilesProvider.safeName(MediaLibrary.resolveFileName(url, disposition, mimeType, null));
         final String type = MediaLibrary.effectiveMimeType(mimeType, name);
         if (isOwn(uri) && (type.startsWith("image/") || type.startsWith("video/"))) {
             saveMediaToGalleryAsync(url, name, type);
+            return;
+        }
+        DownloadManager downloads = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        if (Build.VERSION.SDK_INT < 29 || downloads == null) {
+            openExternal(uri);
             return;
         }
         DownloadManager.Request request;
@@ -1058,6 +1096,15 @@ public class MainActivity extends Activity {
     }
 
     private void saveMediaToGalleryAsync(String url, String name, String type) {
+        if (!isAlive()) return;
+        if (Build.VERSION.SDK_INT < 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingSaveUrl = url;
+            pendingSaveName = name;
+            pendingSaveType = type;
+            requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_WRITE_STORAGE);
+            return;
+        }
         final Context app = getApplicationContext();
         new Thread(() -> {
             try {
@@ -1191,23 +1238,79 @@ public class MainActivity extends Activity {
         pendingSpeechText = text;
         pendingSpeechLang = lang;
         if (voice == null) {
-            voice = new TextToSpeech(getApplicationContext(), status -> runOnUiThread(() -> {
-                if (!isAlive() || voice == null) return;
-                voiceReady = status == TextToSpeech.SUCCESS;
+            final TextToSpeech[] holder = new TextToSpeech[1];
+            holder[0] = new TextToSpeech(getApplicationContext(), status -> runOnUiThread(() -> {
+                TextToSpeech initialized = holder[0];
+                if (!isAlive() || voice != initialized) {
+                    if (initialized != null) {
+                        try {
+                            initialized.shutdown();
+                        } catch (RuntimeException ignored) {
+                            // Best-effort cleanup of stale engine.
+                        }
+                    }
+                    return;
+                }
+                if (status != TextToSpeech.SUCCESS) {
+                    Log.w(TAG, "tts init failed: " + status);
+                    voiceReady = false;
+                    pendingSpeechText = null;
+                    pendingSpeechLang = null;
+                    activeUtterances.clear();
+                    voice = null;
+                    try {
+                        initialized.shutdown();
+                    } catch (RuntimeException ignored) {
+                        // Best-effort cleanup of failed engine.
+                    }
+                    Toast.makeText(MainActivity.this, "语音朗读初始化失败，请检查系统文字转语音设置", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                voiceReady = true;
+                initialized.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) {
+                        if (utteranceId != null && utteranceId.startsWith("reply-" + speechGeneration.get() + "-")) {
+                            activeUtterances.add(utteranceId);
+                        }
+                    }
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        if (utteranceId != null) activeUtterances.remove(utteranceId);
+                    }
+
+                    @Override
+                    @SuppressWarnings("deprecation")
+                    public void onError(String utteranceId) {
+                        if (utteranceId != null) activeUtterances.remove(utteranceId);
+                    }
+
+                    @Override
+                    public void onError(String utteranceId, int errorCode) {
+                        if (utteranceId != null) activeUtterances.remove(utteranceId);
+                    }
+
+                    @Override
+                    public void onStop(String utteranceId, boolean interrupted) {
+                        if (utteranceId != null) activeUtterances.remove(utteranceId);
+                    }
+                });
                 String queuedText = pendingSpeechText;
                 String queuedLang = pendingSpeechLang;
-                pendingSpeechText = null;
-                pendingSpeechLang = null;
-                if (voiceReady && queuedText != null && !queuedText.isEmpty()) {
+                if (queuedText != null && !queuedText.isEmpty()) {
                     say(queuedText, queuedLang);
                 }
+                pendingSpeechText = null;
+                pendingSpeechLang = null;
             }));
+            voice = holder[0];
             return;
         }
         if (voiceReady) {
+            say(text, lang);
             pendingSpeechText = null;
             pendingSpeechLang = null;
-            say(text, lang);
         }
     }
 
@@ -1267,15 +1370,23 @@ public class MainActivity extends Activity {
     }
 
     private void say(String text, String lang) {
-        if (voice == null || text == null || text.isEmpty()) return;
+        if (voice == null || !voiceReady || text == null || text.isEmpty()) return;
         Locale locale = Locale.forLanguageTag(lang == null || lang.isEmpty() ? "zh-CN" : lang);
         if (voice.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) voice.setLanguage(locale);
         int engineMax = TextToSpeech.getMaxSpeechInputLength();
         int limit = engineMax > 0 ? Math.min(TTS_MAX_CHUNK_CHARS, engineMax) : TTS_MAX_CHUNK_CHARS;
         List<String> chunks = splitSpeechChunks(text, limit);
+        int gen = speechGeneration.incrementAndGet();
+        activeUtterances.clear();
         for (int i = 0; i < chunks.size(); i++) {
+            String utteranceId = "reply-" + gen + "-" + i;
+            activeUtterances.add(utteranceId);
             int mode = (i == 0) ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
-            voice.speak(chunks.get(i), mode, null, "reply-" + i);
+            int rc = voice.speak(chunks.get(i), mode, null, utteranceId);
+            if (rc != TextToSpeech.SUCCESS) {
+                activeUtterances.remove(utteranceId);
+                if (i == 0) break;
+            }
         }
     }
 
@@ -1286,15 +1397,22 @@ public class MainActivity extends Activity {
         return "system";
     }
 
-    @SuppressWarnings("deprecation")
     private void applySystemBarTheme(String mode) {
+        applySystemBarTheme(mode, null);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarTheme(String mode, Configuration config) {
         if (!isAlive()) return;
         String normalized = normalizeThemeMode(mode);
         themeMode = normalized;
-        boolean dark = AttachSheet.isDarkMode(this, normalized);
+        boolean dark = config != null ? AttachSheet.isDarkMode(config, normalized) : AttachSheet.isDarkMode(this, normalized);
         int bg = dark ? Color.parseColor("#0F0F12") : Color.parseColor("#F6F6F8");
         if (root != null) root.setBackgroundColor(bg);
         if (web != null) web.setBackgroundColor(bg);
+        if (attachSheet != null && attachSheet.showing()) {
+            attachSheet.refreshTheme(MediaLibrary.canRead(this), normalized, config);
+        }
         Window window = getWindow();
         if (window == null) return;
         window.setStatusBarColor(bg);
@@ -1322,6 +1440,86 @@ public class MainActivity extends Activity {
             }
             decor.setSystemUiVisibility(flags);
         }
+    }
+
+    /** Probes the saved server's {@code /webui/bootstrap} endpoint off the UI thread so 502/503 never triggers a reload loop. */
+    private void probeSavedServer() {
+        final int seq = probeGeneration.incrementAndGet();
+        final String saved = server();
+        final String cleanBase = normalize(saved);
+        if (saved == null || cleanBase == null) {
+            dispatchServerProbeResult(seq, false);
+            return;
+        }
+        final String device = prefs().getString(KEY_DEVICE, "");
+        new Thread(() -> {
+            boolean reachable = false;
+            HttpURLConnection connection = null;
+            try {
+                URL target = new URL(cleanBase + "/webui/bootstrap");
+                String protocol = target.getProtocol();
+                if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) {
+                    dispatchServerProbeResult(seq, false);
+                    return;
+                }
+                connection = (HttpURLConnection) target.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setInstanceFollowRedirects(false);
+                connection.setUseCaches(false);
+                connection.setConnectTimeout(PROBE_TIMEOUT_MS);
+                connection.setReadTimeout(PROBE_TIMEOUT_MS);
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setRequestProperty("Cache-Control", "no-store");
+                if (device != null && !device.isEmpty()) {
+                    connection.setRequestProperty("Authorization", "Device " + device);
+                }
+                int status = connection.getResponseCode();
+                if (status == 200) {
+                    reachable = true;
+                } else if (status == 401) {
+                    reachable = isBootstrapAuthJson(connection);
+                }
+            } catch (Exception ignored) {
+                reachable = false;
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            dispatchServerProbeResult(seq, reachable);
+        }, "probe-server").start();
+    }
+
+    private static boolean isBootstrapAuthJson(HttpURLConnection connection) {
+        String contentType = connection.getContentType();
+        if (contentType == null || !contentType.toLowerCase(Locale.ROOT).contains("application/json")) {
+            return false;
+        }
+        try (InputStream errStream = connection.getErrorStream()) {
+            if (errStream == null) return false;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int total = 0;
+            for (int n; (n = errStream.read(buf)) > 0; ) {
+                int take = Math.min(n, 4096 - total);
+                if (take > 0) {
+                    out.write(buf, 0, take);
+                    total += take;
+                }
+                if (total >= 4096) break;
+            }
+            String errCode = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)).optString("error", "");
+            return "pair_required".equals(errCode) || "device_unknown".equals(errCode);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void dispatchServerProbeResult(final int seq, final boolean reachable) {
+        runOnUiThread(() -> {
+            if (seq != probeGeneration.get() || !isAlive() || web == null || !isSetupOrigin()) return;
+            web.evaluateJavascript(
+                    "if(typeof window.__onServerProbed==='function')window.__onServerProbed(" + reachable + ");",
+                    null);
+        });
     }
 
     private static final int MAX_SAVE_TEXT_BYTES = 20 * 1024 * 1024;
@@ -1399,11 +1597,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String theme() {
+            if (!isSetupOrigin() && !isCompanionOrigin()) return "system";
+            return themeMode;
+        }
+
+        @JavascriptInterface
+        public void probeServerAsync() {
+            if (!isSetupOrigin()) return;
+            MainActivity.this.probeSavedServer();
+        }
+
+        @JavascriptInterface
         public void retry() {
             if (!isSetupOrigin()) return;
             final String server = MainActivity.this.server();
             if (server == null) return;
             lastError = "";
+            probeGeneration.incrementAndGet();
             runOnUiThread(() -> {
                 if (isAlive() && web != null) web.loadUrl(server + COMPANION_PATH);
             });
@@ -1441,6 +1652,7 @@ public class MainActivity extends Activity {
         public void changeServer() {
             if (!isCompanionOrigin() && !isSetupOrigin()) return;
             lastError = "";
+            probeGeneration.incrementAndGet();
             runOnUiThread(() -> {
                 if (isAlive() && web != null) web.loadUrl(SETUP_URL);
             });
@@ -1456,8 +1668,10 @@ public class MainActivity extends Activity {
         public void stopSpeaking() {
             if (!isCompanionOrigin()) return;
             runOnUiThread(() -> {
+                speechGeneration.incrementAndGet();
                 pendingSpeechText = null;
                 pendingSpeechLang = null;
+                activeUtterances.clear();
                 if (voice != null) voice.stop();
             });
         }
@@ -1466,7 +1680,9 @@ public class MainActivity extends Activity {
         public boolean speaking() {
             if (!isCompanionOrigin()) return false;
             TextToSpeech current = voice;
-            return (current != null && current.isSpeaking()) || pendingSpeechText != null;
+            return pendingSpeechText != null
+                    || !activeUtterances.isEmpty()
+                    || (current != null && current.isSpeaking());
         }
 
         @JavascriptInterface
@@ -1714,6 +1930,23 @@ public class MainActivity extends Activity {
                     + "，请检查网络或确认服务器正在运行";
             view.loadUrl(SETUP_URL);
         }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+            if (request == null || errorResponse == null || !request.isForMainFrame()) return;
+            Uri failingUri = request.getUrl();
+            if (failingUri == null) return;
+            String failingUrl = failingUri.toString();
+            if (failingUrl.startsWith(SETUP_URL)) return;
+            int status = errorResponse.getStatusCode();
+            if (status != 502 && status != 503 && status != 504) return;
+            if (!isCompanion(failingUrl)) return;
+            companionPageLoaded = false;
+            String saved = MainActivity.this.server();
+            String target = saved != null ? saved : failingUrl;
+            lastError = "暂时连不上 " + target + "（HTTP " + status + "），请检查服务器或网关是否正在运行";
+            view.loadUrl(SETUP_URL);
+        }
     }
 
     private final class Chrome extends WebChromeClient {
@@ -1752,6 +1985,15 @@ public class MainActivity extends Activity {
         @Override
         public void onPermissionRequest(PermissionRequest request) {
             runOnUiThread(() -> handlePermission(request));
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            runOnUiThread(() -> {
+                if (pendingPermission != null && (request == null || pendingPermission == request)) {
+                    pendingPermission = null;
+                }
+            });
         }
 
         @Override
@@ -1813,13 +2055,42 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (requestCode != REQUEST_MIC || pendingPermission == null) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            pendingPermission.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-        } else {
-            pendingPermission.deny();
+        if (requestCode == REQUEST_WRITE_STORAGE) {
+            String url = pendingSaveUrl;
+            String name = pendingSaveName;
+            String type = pendingSaveType;
+            pendingSaveUrl = null;
+            pendingSaveName = null;
+            pendingSaveType = null;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                if (url != null) saveMediaToGalleryAsync(url, name, type);
+            } else {
+                Toast.makeText(this, "没有存储权限，无法保存到相册。可以在系统设置里打开", Toast.LENGTH_LONG).show();
+            }
+            return;
         }
+        if (requestCode != REQUEST_MIC) return;
+        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        PermissionRequest req = pendingPermission;
         pendingPermission = null;
+        if (granted) {
+            if (req != null) {
+                try {
+                    req.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                } catch (IllegalStateException ignored) {
+                    // Request may already have been canceled by WebView.
+                }
+            }
+        } else {
+            if (req != null) {
+                try {
+                    req.deny();
+                } catch (IllegalStateException ignored) {
+                    // Request may already have been canceled by WebView.
+                }
+            }
+            Toast.makeText(this, "没有麦克风权限，无法使用语音输入。可以在系统设置里打开", Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -1876,16 +2147,53 @@ public class MainActivity extends Activity {
         pendingFiles = null;
     }
 
+    private static final class Api33BackHelper {
+        private Api33BackHelper() {}
+
+        static Runnable register(Activity activity, Runnable onBack) {
+            if (Build.VERSION.SDK_INT < 33 || activity == null || onBack == null) return null;
+            OnBackInvokedDispatcher dispatcher = activity.getOnBackInvokedDispatcher();
+            if (dispatcher == null) return null;
+            OnBackInvokedCallback callback = onBack::run;
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return () -> {
+                try {
+                    dispatcher.unregisterOnBackInvokedCallback(callback);
+                } catch (RuntimeException ignored) {
+                    // Dispatcher may already be detached during teardown.
+                }
+            };
+        }
+    }
+
+    private boolean canGoBackSafely() {
+        if (web == null || !web.canGoBack()) return false;
+        WebBackForwardList list = web.copyBackForwardList();
+        int idx = list.getCurrentIndex();
+        if (idx <= 0) return false;
+        WebHistoryItem prev = list.getItemAtIndex(idx - 1);
+        if (prev == null || prev.getUrl() == null) return false;
+        String prevUrl = prev.getUrl();
+        if (prevUrl.startsWith(SETUP_URL)) return false;
+        return isOwn(Uri.parse(prevUrl));
+    }
+
     /**
-     * Back always leads home to the companion: the full console keeps its own page
-     * history, which is easy to get lost in on a phone. On the companion page, back
-     * closes an open sheet first, then sends the app to the background.
+     * Unified back navigation shared by legacy {@link #onBackPressed()} and API 33+ {@link OnBackInvokedCallback}:
+     * exit fullscreen / native AttachSheet -> close WebView sheet/drawer -> navigate back safely -> minimize/exit.
      */
-    @Override
-    @SuppressWarnings("deprecation")
-    public void onBackPressed() {
+    private void handleBack() {
+        if (!isAlive()) return;
         if (fullscreen != null) {
             exitFullscreen();
+            return;
+        }
+        if (attachSheet != null && attachSheet.showing()) {
+            attachSheet.dismiss();
+            return;
+        }
+        if (web == null) {
+            finish();
             return;
         }
         String server = server();
@@ -1894,15 +2202,37 @@ public class MainActivity extends Activity {
             if (server != null && lastError.isEmpty()) {
                 web.loadUrl(server + COMPANION_PATH);
             } else {
-                super.onBackPressed();
+                finish();
             }
-        } else if (!isCompanion(url)) {
-            web.loadUrl(server + COMPANION_PATH);
-        } else {
-            web.evaluateJavascript(CLOSE_SHEET_JS, result -> {
-                if (!"true".equals(result) && isAlive()) moveTaskToBack(true);
-            });
+            return;
         }
+        if (!isCompanion(url)) {
+            if (canGoBackSafely()) {
+                web.goBack();
+            } else {
+                web.loadUrl(server + COMPANION_PATH);
+            }
+            return;
+        }
+        web.evaluateJavascript(CLOSE_SHEET_JS, result -> {
+            if ("true".equals(result) || !isAlive() || web == null) return;
+            if (canGoBackSafely()) {
+                web.goBack();
+            } else {
+                moveTaskToBack(true);
+            }
+        });
+    }
+
+    /**
+     * Back always leads home to the companion: the full console keeps its own page
+     * history, which is easy to get lost in on a phone. On the companion page, back
+     * closes an open sheet first, then sends the app to the background.
+     */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBack();
     }
 
     private boolean isCompanion(String url) {
@@ -1942,6 +2272,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        probeGeneration.incrementAndGet();
+        speechGeneration.incrementAndGet();
+        if (unregisterBackCallback != null) {
+            unregisterBackCallback.run();
+            unregisterBackCallback = null;
+        }
         if (attachSheet != null) {
             attachSheet.dismiss();
             attachSheet = null;
@@ -1954,8 +2290,13 @@ public class MainActivity extends Activity {
             pendingFiles.onReceiveValue(null);
             pendingFiles = null;
         }
+        pendingSaveUrl = null;
+        pendingSaveName = null;
+        pendingSaveType = null;
         pendingSpeechText = null;
         pendingSpeechLang = null;
+        activeUtterances.clear();
+        voiceReady = false;
         if (voice != null) {
             voice.shutdown();
             voice = null;

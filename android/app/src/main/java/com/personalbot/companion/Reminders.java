@@ -79,19 +79,27 @@ final class Reminders {
         return prefs(context).getBoolean(KEY_ENABLED, true);
     }
 
+    /** Reads a string field from JSON while treating {@link JSONObject#NULL} as {@code fallback}. */
+    static String cleanString(JSONObject obj, String key, String fallback) {
+        if (obj == null || key == null || obj.isNull(key)) return fallback;
+        String value = obj.optString(key, fallback);
+        return value != null ? value : fallback;
+    }
+
     /** What to set: enabled jobs that speak on time, not one already going off, soonest first. */
     static List<Time> times(JSONArray jobs, long now) {
         List<Time> result = new ArrayList<>();
         for (int i = 0; jobs != null && i < jobs.length(); i++) {
             JSONObject job = jobs.optJSONObject(i);
             if (job == null || !job.optBoolean("enabled", false)) continue;
-            String body = job.optString("notice", "").trim();
+            String body = cleanString(job, "notice", "").trim();
             JSONArray upcoming = job.optJSONArray("upcoming_ms");
             if (body.isEmpty() || upcoming == null) continue;
+            String jobId = cleanString(job, "id", "").trim();
             for (int k = 0; k < upcoming.length(); k++) {
                 long at = upcoming.optLong(k, 0);
                 if (at - now <= 5000) continue;
-                result.add(new Time(job.optString("id", "") + "-" + at, at, body));
+                result.add(new Time(jobId + "-" + at, at, body));
             }
         }
         Collections.sort(result, (a, b) -> Long.compare(a.at, b.at));
@@ -135,7 +143,9 @@ final class Reminders {
                 JSONObject automations = new JSONObject(get(server + "/api/webui/automations", token));
                 String title = "Muse Bot";
                 try {
-                    title = new JSONObject(get(server + "/api/webui/companion", token)).optString("name", title);
+                    String companionName = cleanString(
+                            new JSONObject(get(server + "/api/webui/companion", token)), "name", title).trim();
+                    if (!companionName.isEmpty()) title = companionName;
                 } catch (Exception e) {
                     Log.w(TAG, "no companion name: " + e.getMessage());
                 }

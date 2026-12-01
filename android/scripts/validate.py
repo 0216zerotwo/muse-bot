@@ -78,7 +78,8 @@ def check_manifest() -> None:
     assert _attr(root, "versionCode") and int(_attr(root, "versionCode") or "0") >= 1
     assert _attr(root, "versionName")
 
-    permissions = {_attr(p, "name") for p in root.findall("uses-permission")}
+    perm_elements = {_attr(p, "name"): p for p in root.findall("uses-permission")}
+    permissions = set(perm_elements)
     for required in [
         "android.permission.INTERNET",
         "android.permission.RECORD_AUDIO",
@@ -86,13 +87,20 @@ def check_manifest() -> None:
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
     ]:
         assert required in permissions, f"Missing permission: {required}"
+    assert _attr(perm_elements["android.permission.WRITE_EXTERNAL_STORAGE"], "maxSdkVersion") == "28", (
+        "WRITE_EXTERNAL_STORAGE must set android:maxSdkVersion='28'"
+    )
 
     app = root.find("application")
     assert app is not None, "Missing <application>"
     assert _attr(app, "allowBackup") == "false", "allowBackup must stay false to protect device tokens"
     assert _attr(app, "usesCleartextTraffic") == "true"
+    assert _attr(app, "enableOnBackInvokedCallback") == "true", (
+        "<application> must enable android:enableOnBackInvokedCallback='true' for API 33+ predictive back"
+    )
 
     component_tags = ("activity", "service", "receiver", "provider")
     components: dict[str, ET.Element] = {}
@@ -107,6 +115,8 @@ def check_manifest() -> None:
 
     main_activity = components.get("MainActivity")
     assert main_activity is not None and _attr(main_activity, "exported") == "true"
+    config_changes = set((_attr(main_activity, "configChanges") or "").split("|"))
+    assert "uiMode" in config_changes, "MainActivity android:configChanges must include uiMode"
     actions = {
         _attr(action, "name")
         for intent_filter in main_activity.findall("intent-filter")
@@ -284,25 +294,51 @@ def check_setup_html_and_java() -> None:
     assert parser.input_types.get("server") == "text", (
         "setup.html #server input must use type='text' so bare domains and pairing snippets submit"
     )
-    for js_call in set(re.findall(r"\bbridge\.(\w+)\b", setup_html)):
+    setup_calls = set(re.findall(r"\bbridge\.(\w+)\b", setup_html))
+    for js_call in setup_calls:
         assert js_call in bridge_methods, f"setup.html calls unknown Bridge method: bridge.{js_call}"
+    assert "no-cors" not in setup_html, "setup.html must use native probeServerAsync instead of no-cors fetch"
+    assert "probeServerAsync" in setup_calls and "theme" in setup_calls, (
+        "setup.html must call bridge.probeServerAsync and bridge.theme"
+    )
 
     # Cross-check against web/src/companion/android-shell.ts when present
     web_shell = ROOT.parent / "web/src/companion/android-shell.ts"
     if web_shell.is_file():
         ts = web_shell.read_text(encoding="utf-8")
-        iface = re.search(r"interface\s+AndroidShell\s*\{(.*?)\}", ts, re.S)
+        iface = re.search(r"interface\s+AndroidShell\s*\{(.*?)\n\}", ts, re.S)
         assert iface, "Could not parse AndroidShell interface"
         expected_web_methods = set(re.findall(r"^\s*(\w+)\??\s*\(", iface.group(1), re.M))
         missing = expected_web_methods - set(bridge_methods)
         assert not missing, f"MainActivity.Bridge missing AndroidShell methods: {sorted(missing)}"
+        extra = set(bridge_methods) - (setup_calls | expected_web_methods | {"copy", "flushAttach"})
+        assert not extra, f"MainActivity.Bridge has undeclared/unused methods: {sorted(extra)}"
 
     # Static safety & contract invariants
     assert "#0f0f12" in setup_html.lower(), (
         "setup.html dark mode --bg must match values-night/themes.xml (#0F0F12) to prevent flash"
     )
+    assert "input.value = savedServer;" in setup_html, (
+        "setup.html must not prefill DEFAULT_SERVER when !configured"
+    )
     assert "web.setBackgroundColor(bg)" in main_src and "KEY_THEME" in main_src, (
         "MainActivity must persist theme mode and apply web.setBackgroundColor(bg) on cold start"
+    )
+    assert "onConfigurationChanged" in main_src, "MainActivity must override onConfigurationChanged for uiMode"
+    assert "onPermissionRequestCanceled" in main_src, (
+        "MainActivity.Chrome must override onPermissionRequestCanceled to clear pendingPermission"
+    )
+    assert "UtteranceProgressListener" in main_src, (
+        "MainActivity must attach UtteranceProgressListener to track real TTS playback state"
+    )
+    assert "onReceivedHttpError" in main_src and "502" in main_src and "503" in main_src and "504" in main_src, (
+        "MainActivity.Client must handle main-frame 502/503/504 errors on /companion.html"
+    )
+    assert "OnBackInvokedCallback" in main_src and "unregisterOnBackInvokedCallback" in main_src, (
+        "MainActivity must register and unregister OnBackInvokedCallback on API 33+"
+    )
+    assert "removeEldestEntry" in main_src and "picked.clear()" not in main_src, (
+        "MainActivity.picked must evict oldest entries in insertion order instead of clearing all"
     )
     assert "StaticServiceWorkerClient" in main_src and "WeakReference<MainActivity>" in main_src, (
         "ServiceWorkerController client must use a static WeakReference wrapper"
@@ -344,8 +380,11 @@ def check_setup_html_and_java() -> None:
         "catch (SecurityException" in reminders_src
         and "synchronized (ALARM_LOCK)" in reminders_src
         and "finally" in reminders_src
+        and "cleanString(" in reminders_src
+        and "isNull(" in reminders_src
     ), (
-        "Reminders.java must synchronize alarms, fall back on SecurityException, and persist KEY_PLANNED in finally"
+        "Reminders.java must synchronize alarms, fall back on SecurityException, persist KEY_PLANNED in finally, "
+        "and guard JSONObject.NULL via cleanString"
     )
 
     print(
@@ -422,9 +461,12 @@ def check_scripts() -> None:
         "JOB #u0a190/7: d94a321 com.personalbot.companion/.RefreshJob\n  PERIODIC: interval=6h"
     )
     assert not emulator_e2e.verify_refresh_job_scheduled("JOB #1000/1: android/.OtherJob")
+    assert emulator_e2e.verify_uimode_pids_unchanged(["4321"], ["4321"], ["4321"])
+    assert not emulator_e2e.verify_uimode_pids_unchanged(["4321"], ["4322"], ["4322"])
+    assert not emulator_e2e.verify_uimode_pids_unchanged(["4321"], [], ["4321"])
     print(
         "PASS scripts: build.sh (LF, chmod 600, SIGPIPE-safe), install.ps1 (UTF-8 BOM, multi-device adb -s), "
-        "and emulator_e2e.py (LF, stdlib-only, share/AttachSheet/RefreshJob/logcat detectors)"
+        "and emulator_e2e.py (LF, stdlib-only, share/AttachSheet/uimode/RefreshJob/logcat detectors)"
     )
 
 

@@ -11,7 +11,14 @@
     color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0f0f12; --surface: #1c1c1f; --text: #f3edea; --muted: #b5a8a1; --border: #2e2622; --primary: #ed8642; --danger: #ff6b6b; }
+    :root:not([data-theme="light"]) { --bg: #0f0f12; --surface: #1c1c1f; --text: #f3edea; --muted: #b5a8a1; --border: #2e2622; --primary: #ed8642; --danger: #ff6b6b; }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f0f12; --surface: #1c1c1f; --text: #f3edea; --muted: #b5a8a1; --border: #2e2622; --primary: #ed8642; --danger: #ff6b6b;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
   }
   * { box-sizing: border-box; }
   body {
@@ -121,8 +128,26 @@
   var probeAttempt = 0;
   var probeTimer = null;
   var countdownTimer = null;
-  var probeController = null;
+  var activeProbeDone = null;
   var probing = false;
+
+  function applySavedTheme() {
+    var mode = bridge && bridge.theme ? bridge.theme() : "system";
+    if (mode === "dark" || mode === "light") {
+      document.documentElement.setAttribute("data-theme", mode);
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+  }
+  applySavedTheme();
+
+  window.__onServerProbed = function (ok) {
+    if (typeof activeProbeDone === "function") {
+      var cb = activeProbeDone;
+      activeProbeDone = null;
+      cb(Boolean(ok));
+    }
+  };
 
   function setReconnectStatus(text) {
     if (!reconnectStatus) return;
@@ -139,33 +164,27 @@
       clearInterval(countdownTimer);
       countdownTimer = null;
     }
-    if (probeController) {
-      try { probeController.abort(); } catch (e) {}
-      probeController = null;
-    }
+    activeProbeDone = null;
     probing = false;
   }
 
   function probeOnce() {
-    if (reconnectPanel.hidden || document.hidden || probing || !savedServer || !bridge || !bridge.retry) {
+    if (reconnectPanel.hidden || document.hidden || probing || !savedServer || !bridge || !bridge.retry || !bridge.probeServerAsync) {
       return;
     }
     probing = true;
     setReconnectStatus("正在自动探测服务器…");
-    var probeUrl = savedServer.replace(/\/+$/, "") + "/companion.html";
     var timeoutId = null;
-    var controller = typeof AbortController === "function" ? new AbortController() : null;
-    probeController = controller;
     var finished = false;
 
     function finish(ok) {
       if (finished) return;
       finished = true;
+      if (activeProbeDone === finish) activeProbeDone = null;
       if (timeoutId) {
         clearTimeout(timeoutId);
         timeoutId = null;
       }
-      if (probeController === controller) probeController = null;
       probing = false;
       if (reconnectPanel.hidden) return;
       if (ok) {
@@ -179,24 +198,15 @@
       }
     }
 
-    if (typeof fetch !== "function") {
-      finish(false);
-      return;
-    }
+    activeProbeDone = finish;
     timeoutId = setTimeout(function () {
-      if (controller) {
-        try { controller.abort(); } catch (e) {}
-      }
       finish(false);
-    }, 5000);
-
-    var options = { method: "HEAD", mode: "no-cors", cache: "no-store" };
-    if (controller) options.signal = controller.signal;
-    fetch(probeUrl, options).then(function () {
-      finish(true);
-    }, function () {
+    }, 9000);
+    try {
+      bridge.probeServerAsync();
+    } catch (e) {
       finish(false);
-    });
+    }
   }
 
   function scheduleNextProbe(overrideDelay) {
@@ -241,10 +251,10 @@
     var lastErr = bridge.error();
     var configured = bridge.hasServer ? bridge.hasServer() : false;
     savedServer = configured ? (saved || "") : "";
-    input.value = saved;
+    input.value = savedServer;
     if (configured && lastErr) {
       heading.textContent = "暂时连不上伙伴";
-      subtitle.textContent = "已记住服务器：" + saved;
+      subtitle.textContent = "已记住服务器：" + savedServer;
       reconnectError.textContent = lastErr;
       reconnectPanel.hidden = false;
       setupPanel.hidden = true;
