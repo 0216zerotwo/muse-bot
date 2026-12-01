@@ -10,6 +10,7 @@ zero console errors, and zero local HTTP 5xx responses.
 from __future__ import annotations
 
 import contextlib
+import html
 import http.server
 import json
 import os
@@ -722,8 +723,9 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
                 f"Expected .html export filename, got: {html_dl.suggested_filename!r}"
             )
             html_export_text = html_export_path.read_text(encoding="utf-8")
+            html_export_unescaped = html.unescape(html_export_text)
             assert "<!doctype html>" in html_export_text.lower(), "Expected standalone HTML5 document"
-            assert "default-src 'none'" in html_export_text, "Expected strict offline CSP header in HTML export"
+            assert "default-src 'none'" in html_export_unescaped, "Expected strict offline CSP header in HTML export"
             assert "<script" not in html_export_text.lower(), "Standalone HTML export must have zero JavaScript"
             assert "全栈联调验证报告" in html_export_text, "Expected assistant reply text in HTML export"
             assert "深度思考过程会在刷新后持久保留" in html_export_text, "Expected reasoning text in HTML export"
