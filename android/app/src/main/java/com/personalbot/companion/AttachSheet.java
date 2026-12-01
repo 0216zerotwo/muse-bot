@@ -66,9 +66,14 @@ final class AttachSheet {
     }
 
     static boolean isDarkMode(Context context, String themeMode) {
+        return isDarkMode(context.getResources().getConfiguration(), themeMode);
+    }
+
+    static boolean isDarkMode(Configuration config, String themeMode) {
         if ("dark".equalsIgnoreCase(themeMode)) return true;
         if ("light".equalsIgnoreCase(themeMode)) return false;
-        int nightMask = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        if (config == null) return false;
+        int nightMask = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return nightMask == Configuration.UI_MODE_NIGHT_YES;
     }
 
@@ -92,6 +97,18 @@ final class AttachSheet {
             window.setWindowAnimations(android.R.style.Animation_InputMethod);
         }
         dialog.show();
+        if (window != null) window.getDecorView().requestApplyInsets();
+        fill(canRead);
+    }
+
+    /** Updates sheet colors smoothly when system or app dark/light mode changes while open. */
+    void refreshTheme(boolean canRead, String themeMode, Configuration config) {
+        if (activity.isFinishing() || activity.isDestroyed() || !showing()) return;
+        boolean nextDark = config != null ? isDarkMode(config, themeMode) : isDarkMode(activity, themeMode);
+        if (nextDark == dark) return;
+        dark = nextDark;
+        dialog.setContentView(content());
+        Window window = dialog.getWindow();
         if (window != null) window.getDecorView().requestApplyInsets();
         fill(canRead);
     }

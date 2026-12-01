@@ -16,7 +16,10 @@ Drives a real booted Android emulator over `adb` against a live `musebot serve` 
    `AttachSheet` dialog, captures `04-android-attach-sheet.png` and `04-android-attach-sheet.xml`,
    asserts the native dialog nodes appear, sends `KEYCODE_BACK`, and verifies the dialog closes and
    `MainActivity` remains alive in the foreground.
-7. Verifies via `adb shell dumpsys jobscheduler` that `com.personalbot.companion`'s background
+7. Toggles system dark/light `uimode` (`cmd uimode night yes` -> `cmd uimode night no`), captures
+   `05-android-dark-mode.png`, and asserts `com.personalbot.companion` stays alive in the foreground
+   with its process PID unchanged (verifying `uiMode` non-recreating configuration handling).
+8. Verifies via `adb shell dumpsys jobscheduler` that `com.personalbot.companion`'s background
    `RefreshJob` is scheduled, then exports `adb logcat -d` to `<out-dir>/logcat.txt` and asserts
    zero `FATAL EXCEPTION` and zero `ANR` / `Application Not Responding` entries.
 
@@ -440,6 +443,17 @@ def verify_refresh_job_scheduled(dumpsys_text: str, package: str = PACKAGE) -> b
     return "RefreshJob" in dumpsys_text
 
 
+def verify_uimode_pids_unchanged(
+    before_pids: list[str],
+    night_pids: list[str],
+    day_pids: list[str],
+) -> bool:
+    """Checks that com.personalbot.companion keeps the exact same PID across night/day uimode switches."""
+    if not before_pids or not night_pids or not day_pids:
+        return False
+    return sorted(before_pids) == sorted(night_pids) == sorted(day_pids)
+
+
 def inspect_logcat_for_crashes(logcat_text: str, tracked_pids: set[str]) -> tuple[list[str], list[str]]:
     """Scans logcat for FATAL EXCEPTION or ANR affecting com.personalbot.companion."""
     lines = logcat_text.splitlines()
@@ -718,7 +732,36 @@ def run_e2e(
             raise RuntimeError(f"{PACKAGE} lost foreground focus after dismissing AttachSheet with KEYCODE_BACK")
         _log(f"AttachSheet dismissed; MainActivity alive and in foreground (pids={alive_pids}).")
 
-        # g) Verify background RefreshJob is registered in JobScheduler
+        # g) Practice 5: Toggle system uimode night yes -> no and verify PID remains unchanged
+        _log("Step 5: Switching system uimode night yes -> no and asserting PID stays unchanged...")
+        pre_uimode_pids = list(alive_pids)
+        adb.shell("cmd uimode night yes", timeout=15, check=True)
+        time.sleep(1.5)
+        night_pids = adb.pid_of(PACKAGE)
+        if not adb.is_in_foreground(PACKAGE):
+            raise RuntimeError(f"{PACKAGE} lost foreground focus after 'cmd uimode night yes'")
+        dark_png_path = out_dir / "05-android-dark-mode.png"
+        dark_png_bytes = adb.capture_screenshot(dark_png_path)
+
+        adb.shell("cmd uimode night no", timeout=15, check=True)
+        time.sleep(1.5)
+        day_pids = adb.pid_of(PACKAGE)
+        if not adb.is_in_foreground(PACKAGE):
+            raise RuntimeError(f"{PACKAGE} lost foreground focus after 'cmd uimode night no'")
+
+        if not verify_uimode_pids_unchanged(pre_uimode_pids, night_pids, day_pids):
+            raise AssertionError(
+                f"{PACKAGE} PID changed across uimode night switch: "
+                f"before={pre_uimode_pids}, night={night_pids}, day={day_pids}"
+            )
+        tracked_pids.update(night_pids)
+        tracked_pids.update(day_pids)
+        _log(
+            f"Verified uimode night yes -> no kept PID unchanged ({pre_uimode_pids}) "
+            f"and saved 05-android-dark-mode.png ({dark_png_bytes} bytes)."
+        )
+
+        # h) Verify background RefreshJob is registered in JobScheduler
         _log("Verifying background RefreshJob registration via dumpsys jobscheduler...")
         job_dump = adb.shell("dumpsys jobscheduler", timeout=25, check=False)
         if not verify_refresh_job_scheduled(job_dump):
@@ -727,7 +770,7 @@ def run_e2e(
             )
         _log("Verified RefreshJob is registered in JobScheduler.")
 
-        # h) Export logcat and assert 0 FATAL EXCEPTION and 0 ANR for com.personalbot.companion
+        # i) Export logcat and assert 0 FATAL EXCEPTION and 0 ANR for com.personalbot.companion
         _log("Exporting adb logcat -d to logcat.txt...")
         logcat_raw = adb.text(["logcat", "-d"], timeout=60, check=True)
         logcat_path.write_text(logcat_raw + "\n", encoding="utf-8", newline="\n")
@@ -760,7 +803,9 @@ def run_e2e(
                 "02-android-paired.png": paired_png_bytes,
                 "03-android-shared.png": shared_png_bytes,
                 "04-android-attach-sheet.png": attach_png_bytes,
+                "05-android-dark-mode.png": dark_png_bytes,
             },
+            "uimode_pid_preserved": True,
             "refresh_job_scheduled": True,
             "fatal_exceptions": len(fatal_hits),
             "anrs": len(anr_hits),
@@ -771,8 +816,8 @@ def run_e2e(
             newline="\n",
         )
         _log(
-            "PASS Android emulator E2E: 4 screenshots captured, device paired, shared text & AttachSheet "
-            "verified, RefreshJob registered, 0 FATAL EXCEPTION, 0 ANR."
+            "PASS Android emulator E2E: 5 screenshots captured, device paired, shared text & AttachSheet "
+            "verified, uimode switch PID preserved, RefreshJob registered, 0 FATAL EXCEPTION, 0 ANR."
         )
         return 0
     finally:
