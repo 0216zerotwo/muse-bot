@@ -148,8 +148,23 @@ def _resolve_provider_and_voice(payload: dict[str, Any]) -> tuple[str, str, Opti
     return provider, voice, model, speed
 
 
-def _cache_key(provider: str, voice: str, clean_text: str, speed: Optional[float] = None) -> str:
-    material = f"{provider}\0{voice}\0{clean_text}" if speed is None else f"{provider}\0{voice}\0{speed}\0{clean_text}"
+def _effective_model(provider: str, model: Optional[str]) -> str:
+    """与 ``muse.media.tts`` 实际选型一致：edge 不区分模型，OpenAI 兼容引擎按 请求 → 配置 → 默认 取值。"""
+    if provider == "edge":
+        return ""
+    from muse.media._common import load_media_section
+    from muse.media.tts import DEFAULT_OPENAI_TTS_MODEL
+
+    osec = load_media_section("tts").get("openai")
+    cfg_model = str(osec.get("model") or "").strip() if isinstance(osec, dict) else ""
+    return str(model or cfg_model or DEFAULT_OPENAI_TTS_MODEL).strip()
+
+
+def _cache_key(
+    provider: str, voice: str, clean_text: str, speed: Optional[float] = None, model: str = ""
+) -> str:
+    # 缓存键纳入实际生效的 (provider, model)：切换模型后不能命中旧模型合成的音频
+    material = f"{provider}\0{model}\0{voice}\0{clean_text}" if speed is None else f"{provider}\0{model}\0{voice}\0{speed}\0{clean_text}"
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -234,7 +249,7 @@ def synthesize(adapter: Any, payload: dict[str, Any]) -> dict[str, Any]:
     from muse.media.tts import text_to_speech
 
     provider, voice, model, speed = _resolve_provider_and_voice(payload)
-    digest = _cache_key(provider, voice, cleaned, speed=speed)
+    digest = _cache_key(provider, voice, cleaned, speed=speed, model=_effective_model(provider, model))
     cache_dir = audio_cache_dir()
     cache_path = cache_dir / f"tts_{digest}.mp3"
 

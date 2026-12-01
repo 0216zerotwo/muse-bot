@@ -263,7 +263,12 @@ fi
 
 ARCHIVE="$OUT_DIR/$NAME.tar.gz"
 rm -f "$ARCHIVE"
-tar -C "$STAGE" "${TAR_OWNER[@]}" -czf "$ARCHIVE" "$NAME"
+# 用 gzip -9 最高压缩（等效 GZIP=-9，但不依赖新版 gzip 已弃用的 GZIP 环境变量）：tar 只负责打包到标准输出，GNU tar 与 bsdtar 行为一致；含数据的包先收紧 umask 再落盘
+if [ "$WITH_DATA" -eq 1 ]; then
+  (umask 077 && tar -C "$STAGE" "${TAR_OWNER[@]}" -cf - "$NAME" | gzip -9 > "$ARCHIVE")
+else
+  tar -C "$STAGE" "${TAR_OWNER[@]}" -cf - "$NAME" | gzip -9 > "$ARCHIVE"
+fi
 if [ "$WITH_DATA" -eq 1 ]; then
   chmod 600 "$ARCHIVE"
 fi

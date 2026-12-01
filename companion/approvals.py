@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
@@ -162,6 +163,16 @@ PENDING = "pending"
 EXECUTED = "executed"
 FAILED = "failed"
 REJECTED = "rejected"
+EXPIRED = "expired"
+
+# 确认卡默认有效期：defer 生成的卡没有自带 expires_at_ms 时补 24 小时。
+DEFAULT_CARD_TTL_MS = _DAY_MS
+EXPIRED_RESULT = "确认已过期，这一步没有执行"
+# 审批历史上限：已完结记录最多保留 500 条且不超过 30 天；pending 永不清理。
+HISTORY_MAX_RECORDS = 500
+HISTORY_MAX_AGE_MS = 30 * _DAY_MS
+# 历史裁剪节流：创建新卡时最多每 10 分钟做一次全量扫描。
+_PRUNE_INTERVAL_MS = 10 * 60 * 1000
 
 
 def approval_action(tool_name: str, arguments: Any = None) -> Optional[str]:
@@ -375,6 +386,23 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def card_expired(record: "ApprovalRecord", now_ms: Optional[int] = None) -> bool:
+    """确认卡带有 ``expires_at_ms`` 且已经过期。"""
+    expires = (record.extra or {}).get("expires_at_ms")
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+        return False
+    return expires <= (_now_ms() if now_ms is None else now_ms)
+
+
+def _copy_record(record: "ApprovalRecord") -> "ApprovalRecord":
+    """缓存里的记录对外只给副本，调用方改动不会污染缓存。"""
+    return dataclasses.replace(
+        record,
+        arguments=dict(record.arguments) if isinstance(record.arguments, dict) else record.arguments,
+        extra=dict(record.extra or {}),
+    )
+
+
 def _open_page() -> Optional[dict[str, Any]]:
     """The page open in the shared browser (``url``, ``title``), if it can be asked."""
     try:
@@ -391,6 +419,12 @@ class ApprovalStore:
     def __init__(self, root: Path):
         self.root = Path(root) / "approvals"
         self._lock = threading.Lock()
+        # 列表查询的内存缓存：approval_id -> ((inode, mtime_ns, size), record)；只重新解析变化过的文件。
+        self._cache: dict[str, tuple[tuple[int, int, int], ApprovalRecord]] = {}
+        self._cache_lock = threading.Lock()
+        self._last_prune_ms = 0
+        # 卡片因过期被自动关闭时的回调（Approvals 用它推送 WS 状态）。
+        self.on_expired: Optional[Callable[[ApprovalRecord], None]] = None
 
     def _path(self, approval_id: str) -> Path:
         return self.root / f"{approval_id}.json"
@@ -409,6 +443,9 @@ class ApprovalStore:
         finally:
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
+            # 自己写过的记录直接让缓存失效，不依赖文件时间戳精度。
+            with self._cache_lock:
+                self._cache.pop(record.id, None)
 
     def create(self, *, session_key: str, call_id: str, tool_name: str, arguments: dict[str, Any],
                action: str, extra: Optional[dict[str, Any]] = None) -> ApprovalRecord:
@@ -419,6 +456,7 @@ class ApprovalStore:
         )
         with self._lock:
             self._write(record)
+        self._maybe_prune(record.created_at_ms)
         return record
 
     def get(self, approval_id: str) -> Optional[ApprovalRecord]:
@@ -433,33 +471,135 @@ class ApprovalStore:
             logger.warning("companion: unreadable approval %s: %s", path, exc)
             return None
 
+    def _scan(self) -> list[ApprovalRecord]:
+        """增量刷新缓存后返回全部记录的副本：目录只做一次 scandir，未变化的文件不再读盘解析。"""
+        try:
+            entries = list(os.scandir(self.root))
+        except OSError:
+            with self._cache_lock:
+                self._cache = {}
+            return []
+        with self._cache_lock:
+            fresh: dict[str, tuple[tuple[int, int, int], ApprovalRecord]] = {}
+            for entry in entries:
+                name = entry.name
+                if not (name.startswith("apv_") and name.endswith(".json")):
+                    continue
+                try:
+                    st = entry.stat()
+                    sig = (int(st.st_ino or 0), int(st.st_mtime_ns), int(st.st_size))
+                except OSError:
+                    continue
+                approval_id = name[: -len(".json")]
+                cached = self._cache.get(approval_id)
+                if cached is not None and cached[0] == sig:
+                    fresh[approval_id] = cached
+                    continue
+                record = self.get(approval_id)
+                if record is not None:
+                    fresh[approval_id] = (sig, record)
+            self._cache = fresh
+            return [_copy_record(record) for _, record in fresh.values()]
+
     def list_all(self) -> list[ApprovalRecord]:
         """Every chat's approvals, newest first (审核记录)."""
-        if not self.root.is_dir():
-            return []
-        records = [r for p in self.root.glob("apv_*.json") if (r := self.get(p.stem))]
-        return sorted(records, key=lambda r: -r.created_at_ms)
+        return sorted(self._scan(), key=lambda r: -r.created_at_ms)
 
     def list_for_session(self, session_key: str) -> list[ApprovalRecord]:
-        if not self.root.is_dir():
-            return []
-        records = [r for p in self.root.glob("apv_*.json") if (r := self.get(p.stem)) and r.session_key == session_key]
+        records = [r for r in self._scan() if r.session_key == session_key]
         return sorted(records, key=lambda r: r.created_at_ms)
 
+    async def list_all_async(self) -> list[ApprovalRecord]:
+        """异步路径专用：磁盘扫描放到线程池，不阻塞事件循环。"""
+        return await asyncio.to_thread(self.list_all)
+
+    async def list_for_session_async(self, session_key: str) -> list[ApprovalRecord]:
+        return await asyncio.to_thread(self.list_for_session, session_key)
+
+    def _mark_expired(self, record: ApprovalRecord, now_ms: int) -> ApprovalRecord:
+        """把过期的 pending 卡落盘为 expired（调用方需持有 ``self._lock``）。"""
+        record.status = EXPIRED
+        record.decided_at_ms = now_ms
+        record.result = EXPIRED_RESULT
+        self._write(record)
+        return record
+
+    def _announce_expired(self, records: list[ApprovalRecord]) -> None:
+        callback = self.on_expired
+        if not callable(callback):
+            return
+        for record in records:
+            with contextlib.suppress(Exception):
+                callback(record)
+
     def claim_pending(self, approval_id: str, status: str) -> Optional[ApprovalRecord]:
-        """Atomically move a pending approval to ``status``; ``None`` if already decided."""
+        """Atomically move a pending approval to ``status``; ``None`` if already decided.
+
+        用户的批准/拒绝遇到已过期的卡：自动标记为 expired（落盘并回调推送），返回 ``None`` 拒绝执行。
+        系统自身的超时/取消（``status == FAILED``）不受过期限制，保持原有收尾语义。"""
+        claimed, expired = self.claim_or_expire(approval_id, status)
+        if expired is not None:
+            self._announce_expired([expired])
+        return claimed
+
+    def claim_or_expire(self, approval_id: str, status: str) -> tuple[Optional[ApprovalRecord], Optional[ApprovalRecord]]:
+        """``(已认领的记录, 本次因过期而关闭的记录)``；两者至多一个非空，过期关闭不触发回调。"""
         with self._lock:
             record = self.get(approval_id)
             if record is None or record.status != PENDING:
-                return None
+                return None, None
+            now = _now_ms()
+            if status != FAILED and card_expired(record, now):
+                return None, self._mark_expired(record, now)
             record.status = status
-            record.decided_at_ms = _now_ms()
+            record.decided_at_ms = now
             self._write(record)
-            return record
+            return record, None
 
     def save(self, record: ApprovalRecord) -> None:
         with self._lock:
             self._write(record)
+
+    def _maybe_prune(self, now_ms: int) -> None:
+        if now_ms - self._last_prune_ms < _PRUNE_INTERVAL_MS:
+            return
+        self._last_prune_ms = now_ms
+        try:
+            self.prune(now_ms)
+        except Exception:
+            logger.exception("companion: pruning approval history failed")
+
+    def prune(self, now_ms: Optional[int] = None, *, max_records: int = HISTORY_MAX_RECORDS,
+              max_age_ms: int = HISTORY_MAX_AGE_MS) -> int:
+        """裁剪审批历史：关闭已过期的 pending 卡（原生 exec 卡由协调器自己超时收尾），
+        删除超过 30 天的已完结记录，并让总数不超过 ``max_records``（pending 不删）。返回删除条数。"""
+        now = _now_ms() if now_ms is None else now_ms
+        newly_expired: list[ApprovalRecord] = []
+        removed = 0
+        with self._lock:
+            records: list[ApprovalRecord] = []
+            for record in self._scan():
+                if record.status == PENDING and not record.extra.get("native_exec") and card_expired(record, now):
+                    fresh = self.get(record.id)
+                    if fresh is not None and fresh.status == PENDING:
+                        record = self._mark_expired(fresh, now)
+                        newly_expired.append(record)
+                records.append(record)
+            pending_count = sum(1 for r in records if r.status == PENDING)
+            finished = sorted((r for r in records if r.status != PENDING), key=lambda r: -r.created_at_ms)
+            doomed = [r for r in finished if now - (r.decided_at_ms or r.created_at_ms) > max_age_ms]
+            doomed_ids = {r.id for r in doomed}
+            kept = [r for r in finished if r.id not in doomed_ids]
+            doomed += kept[max(0, max_records - pending_count):]
+            for record in doomed:
+                with contextlib.suppress(OSError):
+                    self._path(record.id).unlink(missing_ok=True)
+                    removed += 1
+        self._announce_expired(newly_expired)
+        return removed
+
+    async def prune_async(self, now_ms: Optional[int] = None) -> int:
+        return await asyncio.to_thread(self.prune, now_ms)
 
 
 def describe_approval(record: ApprovalRecord) -> str:
@@ -510,6 +650,8 @@ class Approvals:
         self.store = ApprovalStore(root)
         self.grants = GrantStore(root)
         self._native_coordinator: Any = None
+        # 过期自动关闭的卡也要推送 WS 状态，让各端把卡片收起。
+        self.store.on_expired = self._emit_ws_sync
         with contextlib.suppress(Exception):
             from .modules import computer
 
@@ -533,8 +675,10 @@ class Approvals:
             if chat_id
             else self.store.list_all()
         )
+        now = _now_ms()
         return any(
-            r.status == PENDING and (r.action in _BROWSER_ACTIONS or computer.is_browser_tool(r.tool_name))
+            r.status == PENDING and not card_expired(r, now)
+            and (r.action in _BROWSER_ACTIONS or computer.is_browser_tool(r.tool_name))
             for r in records
         )
 
@@ -563,6 +707,8 @@ class Approvals:
                 return "没有这个目标，先用 goal_list 看看现有目标的 id。"
             # The card shows the plan as it is now next to the proposal.
             extra["goal"] = {"title": goal["title"], "steps": goal["steps"]}
+        # 确认卡默认 24 小时内有效（已有值则保留），过期后不能再被批准执行。
+        extra.setdefault("expires_at_ms", _now_ms() + DEFAULT_CARD_TTL_MS)
         record = self.store.create(
             session_key=f"websocket:{chat_id}", call_id=call_id or f"call_{uuid.uuid4().hex[:8]}",
             tool_name=tool_name, action=action, arguments=args, extra=extra,
@@ -627,23 +773,33 @@ class Approvals:
     # -- the user's decision -----------------------------------------------------------------------------
 
     async def decide(self, approval_id: str, approve: bool, scope: str = "once") -> Optional[ApprovalRecord]:
-        record = self.store.claim_pending(approval_id, EXECUTED if approve else REJECTED)
+        # 过期卡在这里被关闭为 expired 并推送状态，返回 None：不执行、不写长期授权。
+        record, expired = self.store.claim_or_expire(approval_id, EXECUTED if approve else REJECTED)
+        if expired is not None:
+            logger.info("companion: approval %s expired before the user's decision", expired.id)
+            await self._emit_ws_async(expired)
+            return None
         if record is None:
             return None
         keys = grant_keys(record.action, record.arguments, _host(record))
-        if approve and scope in SCOPES and scope != "once" and keys:
-            record.scope = scope
-            self.grants.add(keys, scope)
+        wants_grant = approve and scope in SCOPES and scope != "once" and bool(keys)
         if record.extra.get("native_exec"):
             if approve and scope in (*SCOPES, "session"):
                 record.scope = scope
             decided = self._answer_native_exec(record, approve, scope=scope)
+            # 长期授权只在命令真正交给协调器放行之后写入（超时/失败不写）。
+            if wants_grant and decided.status != FAILED:
+                self.grants.add(keys, scope)
             await self._emit_ws_async(decided)
             return decided
         if approve:
             result = await self._execute_record(record)
             record.status = FAILED if _failed(result) else EXECUTED
             record.result = result[:_RESULT_PREVIEW_CHARS]
+            # 执行成功后才写长期授权；执行失败不得留下授权。
+            if wants_grant and record.status == EXECUTED:
+                record.scope = scope
+                self.grants.add(keys, scope)
             self.store.save(record)
         await self._emit_ws_async(record)
         await self._report(record)

@@ -422,11 +422,15 @@ async def delete_message(
         raise ChatBusyError("正在回复中，请先停止当前回复再删除")
 
     def _remove_role_events() -> None:
+        # 删除回复时一并清掉本轮工具阶段的插话（`starts_turn: False` 的 user_message）
         adapter.store.remove_events(
             chat_id,
             lambda e: (
                 e.get("turn_id") == eff_turn
-                and ((e.get("event") == "user_message") == (role == "user"))
+                and (
+                    (e.get("event") == "user_message") == (role == "user")
+                    or (role == "reply" and e.get("event") == "user_message" and e.get("steered_from"))
+                )
                 and e.get("event") != "turn_end"
             ),
         )

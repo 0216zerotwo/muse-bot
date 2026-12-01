@@ -8,6 +8,9 @@ Security architecture:
 - Dual-pass secret scrubbing (`scrub_url_secrets` + 12 high-risk secret/credential patterns) on
   both export and import, plus mandatory `SkillRegistry.save_skill(..., trusted_user=False)` security
   scanning on skill restore to block prompt-injection and secret-exfiltration payloads.
+- Chat transcripts, `chats.json` (incl. per-chat `folder_id`) and `chat_folders.json` (旁聊文件夹) are not
+  part of a profile backup: export never reads them and restore (merge or replace) never writes them, so
+  side-chat folders are preserved losslessly across any profile import.
 """
 
 from __future__ import annotations

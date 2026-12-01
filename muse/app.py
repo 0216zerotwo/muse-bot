@@ -449,16 +449,26 @@ class NativeCompanionAdapter(ChatSink):
                 if staged_path:
                     files.append((staged_path, mime))
 
+        # 工具阶段插话：同步入队并把 user_message 绑定到进行中的 turn（starts_turn=False, steered_from=新 id）
+        actors = getattr(self._engine, "_actors", None)
+        actor = actors.get(chat_id) if isinstance(actors, dict) else None
+        steer_into = actor.try_steer(text, resolved_turn_id, files) if callable(getattr(actor, "try_steer", None)) else None
         user_ev: dict[str, Any] = {
             "event": "user_message",
             "text": text,
-            "turn_id": resolved_turn_id,
-            "starts_turn": True,
+            "turn_id": steer_into or resolved_turn_id,
+            "starts_turn": not steer_into,
             "turn_phase": "user",
+            **({"steered_from": resolved_turn_id} if steer_into else {}),
         }
         if shown:
             user_ev["media_urls"] = shown
         await self._emit(chat_id, user_ev, persist=True)
+        if steer_into:
+            from .turn.helpers import ack_steer
+
+            await ack_steer(self, chat_id)
+            return
         await self._engine.submit_turn(chat_id, text, resolved_turn_id, files=files or None)
 
     async def submit_internal(self, chat_id: str, text: str) -> str:

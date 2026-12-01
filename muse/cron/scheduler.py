@@ -29,6 +29,8 @@ _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 _SNAPSHOT_FILENAME = "monitor_last_output.txt"
 _SELF_TRIGGER_PREFIX = "/api/webui/companion/triggers/"
 _SELF_TRIGGER_SUFFIX = "/state"
+DEFAULT_MAX_CONCURRENT_JOBS = 3
+DEFAULT_JOB_TIMEOUT_S = 1800.0
 
 JobExecutor = Callable[[dict[str, Any], str], Awaitable[str]]
 DeliveryHandler = Callable[[dict[str, Any], str], Awaitable[None]]
@@ -252,7 +254,11 @@ def resolve_delivery_chat_id(job: dict[str, Any]) -> Optional[str]:
 
 
 class CronScheduler:
-    """Single-event-loop cron scheduler with millisecond cross-thread wakeup."""
+    """Single-event-loop cron scheduler with millisecond cross-thread wakeup.
+
+    Due jobs run as background tasks bounded by ``asyncio.Semaphore(max_concurrent_jobs)`` (default 3) with a
+    per-job ``asyncio.wait_for`` timeout, so one slow job never head-of-line blocks the rest of the batch.
+    """
 
     def __init__(
         self,
@@ -261,11 +267,17 @@ class CronScheduler:
         deliver_fn: Optional[DeliveryHandler] = None,
         poll_interval_s: float = 30.0,
         self_base_url: Optional[str] = None,
+        max_concurrent_jobs: int = DEFAULT_MAX_CONCURRENT_JOBS,
+        job_timeout_s: float = DEFAULT_JOB_TIMEOUT_S,
     ) -> None:
         self._run_job_fn = run_job_fn
         self._deliver_fn = deliver_fn
         self._poll_interval_s = max(0.05, float(poll_interval_s))
         self._self_base_url = self_base_url
+        self._max_concurrent = max(1, int(max_concurrent_jobs))
+        self._job_timeout_s = max(0.01, float(job_timeout_s))
+        self._sem: Optional[asyncio.Semaphore] = None
+        self._inflight: set[asyncio.Task[Any]] = set()
         self.wake_event: asyncio.Event = asyncio.Event()
         self._stop_event: asyncio.Event = asyncio.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -304,13 +316,20 @@ class CronScheduler:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+        # 取消在途任务，避免 stop() 被长任务挂死
+        inflight = [t for t in self._inflight if not t.done()]
+        for t in inflight:
+            t.cancel()
+        if inflight:
+            await asyncio.wait(inflight, timeout=5.0)
+        self._inflight.clear()
 
     def _compute_sleep_seconds(self) -> float:
         now_dt = muse_now()
         soonest = self._poll_interval_s
         for job in cron_jobs.list_jobs(include_disabled=False):
             raw = job.get("next_run_at")
-            if not raw:
+            if not raw or str(job.get("id") or "") in self._running_jobs:
                 continue
             try:
                 due_dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
@@ -338,17 +357,44 @@ class CronScheduler:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self.wake_event.wait(), timeout=delay)
 
-    async def tick_once(self) -> list[str]:
-        """Run all currently due jobs once; returns list of job IDs processed."""
+    async def tick_once(self, *, wait: bool = False) -> list[str]:
+        """Launch all currently due jobs as bounded background tasks; returns the job IDs launched.
+
+        ``wait=True`` additionally awaits the launched tasks (tests / one-shot CLI runs).
+        """
         due = cron_jobs.get_due_jobs()
         processed: list[str] = []
+        launched: list[asyncio.Task[Any]] = []
+        if self._sem is None:
+            self._sem = asyncio.Semaphore(self._max_concurrent)
         for job in due:
             jid = str(job.get("id") or "")
             if not jid or jid in self._running_jobs:
                 continue
             processed.append(jid)
-            await self.run_job(job)
+            self._running_jobs.add(jid)  # 立即占位，防止下一轮 tick 重复派发
+            task = asyncio.create_task(self._run_bounded(job), name=f"muse-cron-job-{jid}")
+            self._inflight.add(task)
+            task.add_done_callback(self._on_job_done)
+            launched.append(task)
+        if wait and launched:
+            await asyncio.gather(*launched, return_exceptions=True)
         return processed
+
+    def _on_job_done(self, task: asyncio.Task[Any]) -> None:
+        self._inflight.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("muse.cron: job task crashed: %s", type(task.exception()).__name__)
+        if not self._stop_event.is_set():
+            self.wake_event.set()  # next_run_at 已更新，重新计算睡眠时长
+
+    async def _run_bounded(self, job: dict[str, Any]) -> dict[str, Any]:
+        assert self._sem is not None
+        try:
+            async with self._sem:
+                return await self.run_job(job)
+        finally:
+            self._running_jobs.discard(str(job.get("id") or ""))
 
     async def run_job(self, job: dict[str, Any]) -> dict[str, Any]:
         """Execute one job (including optional monitor_url check, [SILENT] suppression, report)."""
@@ -384,7 +430,13 @@ class CronScheduler:
                 return {"status": "error", "error": "No cron job executor registered"}
 
             try:
-                response = str(await self._run_job_fn(job, prompt) or "").strip()
+                response = str(
+                    await asyncio.wait_for(self._run_job_fn(job, prompt), timeout=self._job_timeout_s) or ""
+                ).strip()
+            except asyncio.TimeoutError:
+                err_msg = f"执行超时（超过 {int(self._job_timeout_s)} 秒），已中止"
+                cron_jobs.mark_job_run(job_id, success=False, error=err_msg, **mark_ctx)
+                return {"status": "error", "error": err_msg}
             except Exception as exc:
                 err_msg = redact_error(f"{type(exc).__name__}: {exc}")
                 cron_jobs.mark_job_run(job_id, success=False, error=err_msg, **mark_ctx)
@@ -394,10 +446,17 @@ class CronScheduler:
             cron_jobs.mark_job_run(job_id, success=True, output=response, silent=silent, **mark_ctx)
 
             chat_id = resolve_delivery_chat_id(job)
+            result: dict[str, Any] = {"status": "ok", "silent": silent, "output": response}
             if not silent and response and chat_id and self._deliver_fn is not None:
-                await self._deliver_fn(job, response)
+                try:  # 投递失败只影响本任务，不波及同批其它任务
+                    await self._deliver_fn(job, response)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("muse.cron: delivery failed for job %s (%s)", job_id, type(exc).__name__)
+                    result["delivery_error"] = redact_error(f"{type(exc).__name__}: {exc}")
 
-            return {"status": "ok", "silent": silent, "output": response}
+            return result
         finally:
             self._running_jobs.discard(job_id)
 

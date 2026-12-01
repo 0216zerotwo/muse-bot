@@ -34,6 +34,11 @@ _ARGUMENT_CHARS = 400
 _RESULT_CHARS = 300
 MAX_SYSTEM_INSTRUCTIONS_CHARS = 4000
 MAX_PINNED_KNOWLEDGE_DOCS = 5
+# 旁聊文件夹（独立存储于 <webui_dir>/chat_folders.json）
+FOLDERS_FILENAME = "chat_folders.json"
+FOLDER_COLORS = ("slate", "blue", "green", "amber", "rose", "violet")
+MAX_FOLDERS = 50
+MAX_FOLDER_NAME_CHARS = 24
 _UNSET = object()
 
 
@@ -130,6 +135,9 @@ class ChatStore:
         self._lock = threading.RLock()
         self._index_cache: Optional[dict[str, dict[str, Any]]] = None
         self._index_sig: Optional[tuple[int, int]] = None
+        self._folders_file = root / FOLDERS_FILENAME
+        self._folders_cache: Optional[list[dict[str, Any]]] = None
+        self._folders_sig: Optional[tuple[int, int]] = None
         self._events_cache: OrderedDict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = OrderedDict()
         self._transcripts.mkdir(parents=True, exist_ok=True)
 
@@ -202,6 +210,7 @@ class ChatStore:
         q = " ".join(str(query or "").split()).casefold()
         with self._lock:
             index = self._read_index_cached_locked()
+            folder_ids = {f["id"] for f in self._read_folders_cached_locked()}
             rows_with_sort: list[tuple[tuple[int, str, str], dict[str, Any]]] = []
             for chat_id, meta in index.items():
                 if not isinstance(meta, dict):
@@ -234,6 +243,7 @@ class ChatStore:
                     "system_instructions": sys_inst,
                     "has_instructions": bool(sys_inst),
                     "pinned_knowledge_ids": pinned_kb,
+                    "folder_id": meta.get("folder_id") if meta.get("folder_id") in folder_ids else None,
                     # A helper's working chat (see modules.helpers): not one of the user's side chats.
                     **({"helper": meta["helper"]} if meta.get("helper") else {}),
                     **({"group": True} if meta.get("group") else {}),
@@ -289,6 +299,8 @@ class ChatStore:
                 entry["model_preset"] = str(src_meta["model_preset"])
             if src_meta.get("reasoning_effort"):
                 entry["reasoning_effort"] = str(src_meta["reasoning_effort"])
+            if src_meta.get("folder_id"):
+                entry["folder_id"] = str(src_meta["folder_id"])
             if src_meta.get("system_instructions"):
                 entry["system_instructions"] = str(src_meta["system_instructions"])
             if src_meta.get("pinned_knowledge_ids"):
@@ -517,8 +529,8 @@ class ChatStore:
                     continue
                 if meta.get("desk") or meta.get("cron") or chat_id.startswith("cron:"):
                     continue
-                if meta.get("helper") or meta.get("group") or meta.get("pinned"):
-                    continue
+                if meta.get("helper") or meta.get("group") or meta.get("pinned") or meta.get("archived") is True:
+                    continue  # 已归档旁聊是用户主动收起的，清理空对话时不动它（与 Web 口径一致）
                 if self._is_empty_chat_locked(chat_id, meta):
                     removed.append(chat_id)
             if not removed:
@@ -543,6 +555,143 @@ class ChatStore:
             path = self._path(chat_id)
             if path.is_file():
                 path.unlink()
+
+    # -- folders ---------------------------------------------------------------
+
+    @staticmethod
+    def _clean_folder(raw: Any) -> Optional[dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        fid, name = str(raw.get("id") or ""), " ".join(str(raw.get("name") or "").split())
+        if not fid.startswith("fld_") or not name:
+            return None
+        color = raw.get("color") if raw.get("color") in FOLDER_COLORS else FOLDER_COLORS[0]
+        order = raw.get("order") if isinstance(raw.get("order"), int) and not isinstance(raw.get("order"), bool) else 0
+        return {"id": fid, "name": name[:MAX_FOLDER_NAME_CHARS], "color": color, "order": order,
+                "created_at": str(raw.get("created_at") or "")}
+
+    def _read_folders_cached_locked(self) -> list[dict[str, Any]]:
+        sig = self._stat_sig(self._folders_file)
+        if self._folders_cache is not None and self._folders_sig == sig:
+            return self._folders_cache
+        try:
+            data = json.loads(self._folders_file.read_text(encoding="utf-8")) if sig else []
+        except (OSError, ValueError):
+            data = []
+        raw = data.get("folders") if isinstance(data, dict) else data
+        seen: set[str] = set()
+        clean: list[dict[str, Any]] = []
+        for item in raw if isinstance(raw, list) else []:
+            if (folder := self._clean_folder(item)) and folder["id"] not in seen:
+                seen.add(folder["id"])
+                clean.append(folder)
+        clean.sort(key=lambda f: (f["order"], f["created_at"], f["id"]))
+        self._folders_cache, self._folders_sig = clean[:MAX_FOLDERS], sig
+        return self._folders_cache
+
+    def _write_folders_locked(self, folders: list[dict[str, Any]]) -> None:
+        folders = sorted(folders, key=lambda f: (f["order"], f["created_at"], f["id"]))
+        _atomic_write_text(self._folders_file, json.dumps({"folders": folders}, ensure_ascii=False, indent=2))
+        self._folders_cache = copy.deepcopy(folders)
+        self._folders_sig = self._stat_sig(self._folders_file)
+
+    @staticmethod
+    def _folder_name(name: Any) -> str:
+        clean = " ".join(str(name or "").split()) if isinstance(name, str) else ""
+        if not clean:
+            raise ValueError("文件夹名称不能为空")
+        if len(clean) > MAX_FOLDER_NAME_CHARS:
+            raise ValueError(f"文件夹名称最多 {MAX_FOLDER_NAME_CHARS} 个字")
+        return clean
+
+    @staticmethod
+    def _folder_color(color: Any, fallback: str) -> str:
+        if color is None or color == "":
+            return fallback
+        if color not in FOLDER_COLORS:
+            raise ValueError("文件夹颜色不正确")
+        return str(color)
+
+    def list_folders(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return copy.deepcopy(self._read_folders_cached_locked())
+
+    def create_folder(self, name: Any, color: Any = None) -> dict[str, Any]:
+        clean, tint = self._folder_name(name), self._folder_color(color, FOLDER_COLORS[0])
+        with self._lock:
+            folders = copy.deepcopy(self._read_folders_cached_locked())
+            if len(folders) >= MAX_FOLDERS:
+                raise ValueError(f"最多只能建 {MAX_FOLDERS} 个文件夹")
+            folder = {"id": f"fld_{uuid.uuid4().hex[:12]}", "name": clean, "color": tint,
+                      "order": max((f["order"] for f in folders), default=-1) + 1, "created_at": _now_iso()}
+            self._write_folders_locked([*folders, folder])
+            return dict(folder)
+
+    def rename_folder(self, folder_id: str, name: Any, color: Any = None) -> dict[str, Any]:
+        clean = self._folder_name(name)
+        with self._lock:
+            folders = copy.deepcopy(self._read_folders_cached_locked())
+            target = next((f for f in folders if f["id"] == folder_id), None)
+            if target is None:
+                raise LookupError("找不到这个文件夹")
+            target["name"], target["color"] = clean, self._folder_color(color, target["color"])
+            self._write_folders_locked(folders)
+            return dict(target)
+
+    def delete_folder(self, folder_id: str) -> int:
+        """Delete a folder; its chats go back to “未分组” (never deleted). Returns how many were released."""
+        with self._lock:
+            folders = self._read_folders_cached_locked()
+            if not any(f["id"] == folder_id for f in folders):
+                raise LookupError("找不到这个文件夹")
+            self._write_folders_locked([dict(f) for f in folders if f["id"] != folder_id])
+            index = self._read_index()
+            released = 0
+            for meta in index.values():
+                if isinstance(meta, dict) and meta.get("folder_id") == folder_id:
+                    meta.pop("folder_id", None)
+                    released += 1
+            if released:
+                self._write_index(index)
+            return released
+
+    def reorder_folders(self, folder_ids: list[str]) -> list[dict[str, Any]]:
+        """Listed folders take positions 0..n-1 in the given order; unlisted ones keep their relative order after."""
+        with self._lock:
+            folders = copy.deepcopy(self._read_folders_cached_locked())
+            by_id = {f["id"]: f for f in folders}
+            ordered = [by_id.pop(fid) for fid in dict.fromkeys(folder_ids) if fid in by_id]
+            ordered.extend(f for f in folders if f["id"] in by_id)
+            for pos, folder in enumerate(ordered):
+                folder["order"] = pos
+            self._write_folders_locked(ordered)
+            return copy.deepcopy(ordered)
+
+    def move_to_folder(
+        self, chat_ids: list[str], folder_id: Optional[str], *, skip_ids: Optional[set[str]] = None,
+    ) -> tuple[list[str], list[str]]:
+        """Put side chats in ``folder_id`` (``None`` = 未分组); returns ``(changed, skipped)`` chat IDs."""
+        with self._lock:
+            if folder_id is not None and not any(f["id"] == folder_id for f in self._read_folders_cached_locked()):
+                raise LookupError("找不到这个文件夹")
+            index = self._read_index()
+            changed: list[str] = []
+            skipped: list[str] = []
+            for cid in dict.fromkeys(chat_ids):
+                meta = index.get(cid)
+                if (not isinstance(meta, dict) or cid in (skip_ids or ()) or cid.startswith("cron:")
+                        or meta.get("desk") or meta.get("cron") or meta.get("helper") or meta.get("group")):
+                    skipped.append(cid)
+                    continue
+                if meta.get("folder_id") != folder_id:
+                    if folder_id is None:
+                        meta.pop("folder_id", None)
+                    else:
+                        meta["folder_id"] = folder_id
+                changed.append(cid)
+            if changed:
+                self._write_index(index)
+            return changed, skipped
 
     # -- transcripts -----------------------------------------------------------
 

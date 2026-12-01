@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .notices import render_notice
+from .security.log_privacy import scrub_text_secrets
 from .tools.citations import get_turn_citations
 
 APPROVE_COMMAND = "/approve"
 CANCEL_COMMAND = "/cancel"
+MAX_PERSISTED_REASONING_CHARS = 20_000
 
 _RECOMMENDED_RE = re.compile(r"\s*[（(]\s*(?:recommended|推荐)\s*[)）]\s*$", re.IGNORECASE)
 _FENCE_RE = re.compile(r"```(?:card|json|ui)[ \t]*\n([\s\S]*?)\n```")
@@ -254,6 +256,8 @@ class DraftSegmentStreamer:
         self.emitted_text = ""
         self.emitted_any_text = False
         self.reasoning_open = False
+        self._reasoning_parts: list[str] = []
+        self._reasoning_len = 0
         self.closed_segments: list[str] = []
 
     def _filter_live(self, raw_content: str) -> str:
@@ -269,6 +273,9 @@ class DraftSegmentStreamer:
         if not self.reasoning_open:
             self.reasoning_open = True
             self.reasoning_stream_id = f"reason-{self.draft_id}-{uuid.uuid4().hex[:8]}"
+        if (room := MAX_PERSISTED_REASONING_CHARS - self._reasoning_len) > 0:
+            self._reasoning_parts.append(chunk[:room])
+            self._reasoning_len += min(len(chunk), room)
         await self._ws_emit(
             "reasoning_delta", text=chunk, stream_id=self.reasoning_stream_id, turn_phase="reasoning",
         )
@@ -278,6 +285,12 @@ class DraftSegmentStreamer:
             return
         self.reasoning_open, sid, self.reasoning_stream_id = False, self.reasoning_stream_id, None
         await self._ws_emit("reasoning_end", stream_id=sid, turn_phase="reasoning")
+        full, self._reasoning_parts, self._reasoning_len = "".join(self._reasoning_parts), [], 0
+        if full := scrub_text_secrets(full).strip()[:MAX_PERSISTED_REASONING_CHARS]:
+            # Store-only (refresh / other devices / export); live WS already carried the deltas.
+            with contextlib.suppress(Exception):
+                self.sink.append_store(self.chat_id, {"event": "reasoning_delta", "turn_id": self.turn_id, "text": full})
+                self.sink.append_store(self.chat_id, {"event": "reasoning_end", "turn_id": self.turn_id})
 
     async def push_delta(self, chunk: str) -> None:
         if chunk:
