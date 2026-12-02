@@ -1,5 +1,24 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { BellRing, Brain, ChevronDown, ChevronRight, ChevronUp, Cpu, ListChecks, ListTree, Quote, Sparkles, Star, Target } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowUpRight,
+  BellRing,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Compass,
+  Cpu,
+  ListChecks,
+  ListTodo,
+  ListTree,
+  PenLine,
+  Quote,
+  Sparkles,
+  Star,
+  Target,
+} from "lucide-react";
 
 import { MarkdownText } from "@/components/MarkdownText";
 import { formatQuotedUserMessage, parseQuotedUserMessage } from "@/lib/user-message-quote";
@@ -27,6 +46,33 @@ function hello(now = new Date()): string {
   return hour < 5 ? "这么晚还没睡？" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
 }
 
+export type StarterIconName = "list" | "compass" | "target" | "pen" | "sparkles";
+
+export interface EmptyThreadStarter {
+  label: string;
+  prompt: string;
+  subtitle?: string;
+  icon?: StarterIconName | ReactNode;
+}
+
+function renderStarterIcon(icon: StarterIconName | ReactNode | undefined, index: number): ReactNode {
+  if (icon && typeof icon !== "string") return icon;
+  const fallback: StarterIconName[] = ["list", "compass", "target", "pen"];
+  const key = (typeof icon === "string" ? icon : fallback[index % fallback.length]) as StarterIconName;
+  switch (key) {
+    case "list":
+      return <ListTodo className="h-[18px] w-[18px]" aria-hidden="true" />;
+    case "compass":
+      return <Compass className="h-[18px] w-[18px]" aria-hidden="true" />;
+    case "target":
+      return <Target className="h-[18px] w-[18px]" aria-hidden="true" />;
+    case "pen":
+      return <PenLine className="h-[18px] w-[18px]" aria-hidden="true" />;
+    default:
+      return <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />;
+  }
+}
+
 export function EmptyThread({
   avatar,
   face,
@@ -40,31 +86,85 @@ export function EmptyThread({
   /** When true, the floating MuseHeader already displays the companion pet, so skip a second PetStage. */
   hasHeaderPet?: boolean;
   hint?: string;
-  starters?: ReadonlyArray<{ label: string; prompt: string }>;
+  starters?: ReadonlyArray<EmptyThreadStarter>;
   onSend?: (prompt: string) => void;
 }) {
   const petPx = usePetScale();
   const showPet = !face && !hasHeaderPet;
+  const hasStarters = Boolean(starters && starters.length > 0 && onSend);
+  const subtitle = hint ?? (hasStarters ? "挑一张灵感卡片快速开始，或直接告诉我你想做什么" : undefined);
+
   return (
     <div
       data-testid="empty-thread"
-      className="c-rise flex min-h-full flex-col items-center justify-center px-6 pb-8 text-center"
+      className="c-rise relative z-10 flex min-h-full flex-col items-center justify-center px-5 pb-10 pt-2 text-center"
     >
       {face ?? (showPet ? <PetStage value={avatar} size={petPx(120)} /> : null)}
-      <h2 className={`${face || showPet ? "mt-4" : "mt-2"} text-[22px] font-semibold`}>{hello()}</h2>
-      {hint && <p className="c-muted mt-1.5 max-w-xs text-[14.5px] leading-relaxed">{hint}</p>}
-      {starters && starters.length > 0 && onSend && (
-        <div className="mt-5 flex max-w-md flex-wrap justify-center gap-2">
-          {starters.map((starter) => (
+      <h2
+        className={`${face || showPet ? "mt-4" : "mt-2"} text-[28px] font-semibold leading-tight tracking-[-0.02em] sm:text-[32px]`}
+      >
+        {hello()}
+      </h2>
+      {subtitle && <p className="c-muted mt-2 max-w-md text-[14.5px] leading-relaxed">{subtitle}</p>}
+      {hasStarters && starters && onSend && (
+        <div
+          data-testid="empty-bento-grid"
+          className="mt-7 grid w-full max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-2"
+        >
+          {starters.map((starter, index) => (
             <button
               key={starter.label}
               type="button"
               onClick={() => onSend(starter.prompt)}
-              className="c-card c-pressable rounded-full px-3.5 py-2 text-[13.5px] leading-snug"
+              className="c-card c-card-interactive c-pressable group flex items-start gap-3 rounded-[20px] p-3.5 text-left"
             >
-              {starter.label}
+              <span
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl"
+                style={{
+                  background: "var(--c-accent-soft)",
+                  color: "var(--c-primary)",
+                }}
+              >
+                {renderStarterIcon(starter.icon, index)}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14.5px] font-semibold leading-snug">{starter.label}</span>
+                {starter.subtitle && (
+                  <span className="c-muted mt-0.5 block text-[12.5px] leading-relaxed">{starter.subtitle}</span>
+                )}
+              </span>
+              <ArrowUpRight
+                className="c-muted mt-0.5 h-4 w-4 shrink-0 opacity-45 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-90 motion-reduce:transition-none"
+                aria-hidden="true"
+              />
             </button>
           ))}
+        </div>
+      )}
+      {hasStarters && (
+        <div
+          data-testid="empty-shortcut-hints"
+          className="c-muted mt-6 hidden items-center gap-2.5 text-[12px] sm:flex"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <kbd
+              className="rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none"
+              style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+            >
+              /
+            </kbd>
+            快捷指令
+          </span>
+          <span className="opacity-45" aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1.5">
+            <kbd
+              className="rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none"
+              style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+            >
+              ⌘K
+            </kbd>
+            全局面板
+          </span>
         </div>
       )}
     </div>
@@ -345,7 +445,7 @@ function AnsweredBy({ route }: { route: ReplyRoute }) {
   );
 }
 
-/** Collapsible thinking disclosure rendered above an assistant reply when `message.reasoning` is present. */
+/** Collapsible Claude-style thinking disclosure rendered above an assistant reply when `message.reasoning` is present. */
 export function ReasoningBlock({
   reasoning,
   streaming = false,
@@ -364,10 +464,11 @@ export function ReasoningBlock({
     <div
       data-testid="reasoning-block"
       data-reasoning-streaming={streaming ? "true" : "false"}
-      className="c-card mb-0.5 flex max-w-[85%] flex-col overflow-hidden rounded-2xl border text-[12.5px]"
+      className="c-card mb-1 flex w-full max-w-[92%] flex-col overflow-hidden rounded-2xl border border-l-[2.5px] text-[12.5px] sm:max-w-[88%]"
       style={{
         borderColor: "var(--c-border)",
-        background: "color-mix(in srgb, var(--c-fill) 55%, var(--c-surface))",
+        borderLeftColor: "var(--c-primary)",
+        background: "color-mix(in oklab, var(--c-accent-soft) 24%, var(--c-surface))",
       }}
     >
       <button
@@ -375,7 +476,7 @@ export function ReasoningBlock({
         data-testid="reasoning-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="c-pressable flex w-full items-center gap-2 px-3 py-2 text-left"
+        className="c-pressable flex w-full items-center gap-2 px-3.5 py-2 text-left"
       >
         {streaming ? (
           <span
@@ -396,7 +497,7 @@ export function ReasoningBlock({
         </span>
         <span className="c-muted shrink-0 text-[11px] tabular-nums">{trimmed.length} 字</span>
         <ChevronDown
-          className={`c-muted h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
+          className={`c-muted h-3.5 w-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`}
           aria-hidden="true"
         />
       </button>
@@ -404,53 +505,100 @@ export function ReasoningBlock({
       {streaming && !expanded && (
         <p
           data-testid="reasoning-live-preview"
-          className="c-muted line-clamp-2 border-t px-3 py-1.5 text-[12px] leading-relaxed"
+          className="c-muted line-clamp-2 border-t px-3.5 py-2 text-[12px] leading-relaxed"
           style={{ borderColor: "var(--c-border)" }}
         >
           {livePreview}
         </p>
       )}
 
-      {expanded && (
-        <div
-          data-testid="reasoning-content"
-          className="c-muted max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t px-3 py-2.5 text-[12.5px] leading-relaxed"
-          style={{ borderColor: "var(--c-border)" }}
-        >
-          {trimmed}
+      <div className="c-disclosure" data-open={expanded ? "true" : "false"}>
+        <div className="c-disclosure-inner" aria-hidden={!expanded}>
+          <div
+            data-testid={expanded ? "reasoning-content" : undefined}
+            className="c-muted max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t px-3.5 py-2.5 text-[12.5px] leading-relaxed"
+            style={{ borderColor: "var(--c-border)" }}
+          >
+            {trimmed}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }
 
-/** Under a reply that took steps: how many and how long; a tap lists them (as 做过的事 does). */
+/** Under a reply that took steps: compact summary pill that expands into a structured vertical timeline card. */
 function TaskChip({ task }: { task: TurnTask }) {
   const [open, setOpen] = useState(false);
   const failed = task.steps.some((step) => step.failed);
   return (
-    <div className="flex flex-col items-start gap-1 px-1">
+    <div className="flex w-full max-w-[92%] flex-col items-start gap-1.5 px-0.5 sm:max-w-[88%]">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="c-muted c-pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px]"
-        style={{ background: "var(--c-fill)" }}
+        className="c-muted c-pressable inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors"
+        style={{ background: "var(--c-fill)", borderColor: "var(--c-border)" }}
       >
-        <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
-        做了 {task.steps.length} 步{task.ms >= 1000 ? ` · 用时 ${elapsedWords(task.ms)}` : ""}
-        {failed ? " · 有一步出错" : ""}
-        <ChevronDown className={`h-3 w-3 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden="true" />
+        <ListChecks className="h-3.5 w-3.5 shrink-0" style={{ color: failed ? "var(--c-danger)" : "var(--c-primary)" }} aria-hidden="true" />
+        <span>
+          做了 {task.steps.length} 步{task.ms >= 1000 ? ` · 用时 ${elapsedWords(task.ms)}` : ""}
+          {failed ? " · 有一步出错" : ""}
+        </span>
+        <ChevronDown
+          className={`h-3 w-3 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
       </button>
       {open && (
-        <ol className="c-muted ml-2 flex list-decimal flex-col gap-0.5 pl-4 text-[13px] leading-snug">
-          {task.steps.map((step) => (
-            <li key={step.id} className={step.failed ? "c-danger" : ""}>
-              {step.title}
-              {step.failed ? "（出错了）" : ""}
-            </li>
-          ))}
-        </ol>
+        <div
+          data-testid="task-timeline-card"
+          className="c-card c-rise w-full max-w-lg rounded-2xl px-3.5 py-3"
+        >
+          <ol data-testid="task-timeline" className="relative flex flex-col gap-2.5 text-[13px] leading-snug">
+            {task.steps.length > 1 && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-2.5 left-[9px] top-2.5 w-[1.5px] rounded-full"
+                style={{ background: "var(--c-border-strong)" }}
+              />
+            )}
+            {task.steps.map((step, idx) => (
+              <li key={step.id} className="relative flex items-start gap-2.5">
+                <span
+                  className="relative z-10 mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border"
+                  style={
+                    step.failed
+                      ? {
+                          background: "color-mix(in oklab, var(--c-danger) 16%, var(--c-surface))",
+                          borderColor: "color-mix(in oklab, var(--c-danger) 40%, transparent)",
+                          color: "var(--c-danger)",
+                        }
+                      : {
+                          background: "color-mix(in oklab, var(--c-online) 16%, var(--c-surface))",
+                          borderColor: "color-mix(in oklab, var(--c-online) 40%, transparent)",
+                          color: "var(--c-online)",
+                        }
+                  }
+                  aria-hidden="true"
+                >
+                  {step.failed ? (
+                    <AlertCircle className="h-3 w-3" />
+                  ) : (
+                    <Check className="h-3 w-3 stroke-[2.5]" />
+                  )}
+                </span>
+                <span className={`min-w-0 flex-1 pt-0.5 ${step.failed ? "c-danger font-medium" : ""}`}>
+                  {step.title}
+                  {step.failed ? "（出错了）" : ""}
+                </span>
+                <span className="c-muted shrink-0 pt-0.5 font-mono text-[11px] tabular-nums opacity-65">
+                  {String(idx + 1).padStart(2, "0")}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
     </div>
   );
@@ -583,7 +731,7 @@ function ReplyTurn({
       {showLongControls && (
         <div
           data-testid="reply-outline-bar"
-          className="flex max-w-[85%] flex-col items-start gap-1.5 pb-0.5"
+          className="flex max-w-[92%] flex-col items-start gap-1.5 pb-0.5 sm:max-w-[88%]"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             {hasOutline && (
@@ -661,7 +809,7 @@ function ReplyTurn({
             <div
               key={key}
               data-reply-body="true"
-              className={`c-bubble-agent c-bubble-text relative max-w-[85%] rounded-[20px] px-4 py-2.5 ${corners} ${
+              className={`c-bubble-agent c-bubble-text relative max-w-[92%] rounded-[22px] px-4 py-3 sm:max-w-[88%] sm:px-5 sm:py-3.5 ${corners} ${
                 streaming
                   ? "[&>div:first-child:not(:has(*))]:inline [&>div:first-child:has(>p:last-child)]:contents [&>div:first-child>p:has(+p:last-child)]:mb-[0.5em] [&>div:first-child>p:last-child]:inline"
                   : ""
@@ -683,8 +831,8 @@ function ReplyTurn({
         {collapsed && (
           <div
             data-testid="reply-collapsed-fade"
-            className="pointer-events-none absolute inset-x-0 bottom-0 flex max-w-[85%] items-end justify-center pb-2 pt-12"
-            style={{ background: "linear-gradient(to top, var(--c-bg) 35%, transparent)" }}
+            className="pointer-events-none absolute inset-x-0 bottom-0 flex max-w-[92%] items-end justify-center pb-2 pt-12 sm:max-w-[88%]"
+            style={{ background: "linear-gradient(to top var(--in-oklab), var(--c-bg) 35%, transparent)" }}
           >
             <button
               type="button"

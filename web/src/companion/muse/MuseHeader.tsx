@@ -51,11 +51,16 @@ export function MuseHeader({
     <header
       ref={headerRef}
       className={cn("relative shrink-0 pb-1", scrim ? "c-fade-top pointer-events-none" : "bg-om-bg", className)}
-      style={{ paddingTop: "max(0.375rem, env(safe-area-inset-top))" }}
+      style={{ paddingTop: "max(0.25rem, env(safe-area-inset-top))" }}
     >
       <div className="flex flex-col items-center px-16">
         <div className="relative">
-          <button type="button" onClick={onAvatar} aria-label={`${name}${statusLine ? `，${statusLine}` : ""}`} className="pointer-events-auto relative rounded-full">
+          <button
+            type="button"
+            onClick={onAvatar}
+            aria-label={`${name}${statusLine ? `，${statusLine}` : ""}`}
+            className="pointer-events-auto relative rounded-full transition-transform duration-150 ease-out active:scale-95 motion-reduce:transition-none"
+          >
             {face}
             {badge !== undefined && badge > 0 && (
               <span className="pointer-events-none absolute -right-0.5 top-0 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-om-bg bg-om-danger px-1 text-[10.5px] font-bold text-white">
@@ -66,8 +71,8 @@ export function MuseHeader({
           {/* Beside the face, not inside its button: the pen (改名字 / 换形象). */}
           {faceBadge}
         </div>
-        {/* The tag rides up over the chin; its area is fixed so the bar keeps its height. */}
-        <div className="relative z-10 -mt-2.5 flex min-h-[44px] flex-col items-center">
+        {/* The single-row tag rides up over the chin so the floating header stays compact (<12% viewport height). */}
+        <div className="relative z-10 -mt-2.5 flex min-h-[30px] flex-col items-center">
           <MuseNamePill name={name} statusLine={statusLine} statusTone={statusTone} spinning={spinning} onClick={onAvatar} />
           {under && <div className="pointer-events-auto mt-1.5 flex w-full max-w-md items-center">{under}</div>}
         </div>
@@ -86,7 +91,7 @@ export function MuseHeader({
   );
 }
 
-/** Muse's name tag: the name in regular weight, the status as a smaller line inside the same tag. */
+/** Muse's name tag: frosted glass pill with name and subtle live status indicator. */
 export function MuseNamePill({
   name,
   statusLine,
@@ -101,26 +106,43 @@ export function MuseNamePill({
   onClick?: () => void;
 }) {
   const inner = (
-    <>
-      <span className="max-w-[240px] truncate text-[14px] leading-[18px] text-om-fg">{name}</span>
+    <span className="flex max-w-[260px] items-center gap-1.5">
+      <span className="truncate text-[13.5px] font-medium leading-[18px] text-om-fg">{name}</span>
       {statusLine && (
         <span
           className={cn(
-            "mt-0.5 flex max-w-[240px] items-center gap-1 text-[11.5px] leading-[14px]",
+            "flex min-w-0 items-center gap-1 text-[11.5px] leading-[16px]",
             statusTone === "accent" ? "text-om-accent" : "text-om-muted",
           )}
           aria-live="polite"
         >
-          {spinning && (
+          <span className="opacity-45" aria-hidden="true">·</span>
+          {spinning ? (
             <span className="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
+          ) : (
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{
+                background:
+                  statusTone === "accent"
+                    ? "var(--c-primary)"
+                    : statusLine === "在线"
+                      ? "var(--c-online)"
+                      : "var(--c-text-muted)",
+              }}
+              aria-hidden="true"
+            />
           )}
           <span className="truncate">{statusLine}</span>
         </span>
       )}
-    </>
+    </span>
   );
-  const cls =
-    "pointer-events-auto flex flex-col items-center rounded-[14px] bg-om-surface px-3 py-1 shadow-[0_1px_4px_rgba(0,0,0,0.16)] dark:border dark:border-om-border dark:shadow-none";
+  const cls = cn(
+    "pointer-events-auto c-float inline-flex items-center rounded-full px-3 py-1",
+    onClick &&
+      "c-pressable transition-transform duration-150 ease-out [@media(hover:hover)]:hover:-translate-y-px active:scale-[0.98] motion-reduce:transition-none",
+  );
   return onClick ? (
     <button type="button" onClick={onClick} className={cls} tabIndex={-1} aria-hidden="true">
       {inner}
@@ -130,7 +152,7 @@ export function MuseNamePill({
   );
 }
 
-/** Muse's corner button: a disc with one glyph, lifted by a soft shadow (a hairline in the dark). */
+/** Muse's corner button: frosted glass disc with soft hover lift and crisp rim in light & dark themes. */
 export function MuseRoundButton({
   onClick,
   label,
@@ -156,7 +178,7 @@ export function MuseRoundButton({
       aria-haspopup={expanded === undefined ? undefined : "menu"}
       aria-expanded={expanded}
       className={cn(
-        "relative flex h-11 w-11 items-center justify-center rounded-full bg-om-surface text-om-fg shadow-[0_1px_4px_rgba(0,0,0,0.14)] transition-transform active:scale-95 active:bg-om-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-primary)] motion-reduce:transition-none dark:border dark:border-om-border dark:shadow-none",
+        "c-float c-pressable relative flex h-11 w-11 items-center justify-center rounded-full text-om-fg transition-transform duration-150 ease-out [@media(hover:hover)]:hover:-translate-y-px active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-primary)] motion-reduce:transition-none",
         className,
       )}
     >

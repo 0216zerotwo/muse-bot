@@ -35,7 +35,7 @@ export function contextPercent(usage: ChatContextUsage): number {
   return Math.min(100, Math.round(usage.usage_ratio * 100));
 }
 
-/** Compact per-chat model/reasoning capsule and context watermark meter above the Composer. */
+/** Compact per-chat model/reasoning micro-pills, context ring, and instructions control embedded in the Composer. */
 export function ChatModelBar({
   chatId,
   session,
@@ -44,6 +44,7 @@ export function ChatModelBar({
   hasMessages,
   streaming,
   connected,
+  embedded = false,
   onModelChanged,
   onCompact,
   onOpenInstructions,
@@ -57,6 +58,8 @@ export function ChatModelBar({
   hasMessages: boolean;
   streaming: boolean;
   connected: boolean;
+  /** True when nested inside the unified Composer command deck lower bar. */
+  embedded?: boolean;
   onModelChanged?: (next: { model_preset: string | null; reasoning_effort: string | null }) => void;
   onCompact?: () => void;
   /** Opens the lazy ChatInstructionsSheet for this session. */
@@ -200,8 +203,15 @@ export function ChatModelBar({
         ? "#d97706"
         : "var(--c-online)";
 
+  const pillBaseBg = embedded ? "color-mix(in oklab, var(--c-fill) 62%, transparent)" : "var(--c-fill)";
+  const pillBorder = embedded ? "var(--c-border)" : "transparent";
+
   return (
-    <div ref={rootRef} className="relative flex flex-wrap items-center gap-1.5 px-1">
+    <div
+      ref={rootRef}
+      data-embedded={embedded ? "true" : undefined}
+      className={`relative flex flex-wrap items-center gap-1.5 ${embedded ? "" : "px-1"}`}
+    >
       {hasModelPicker && (
         <button
           type="button"
@@ -210,11 +220,19 @@ export function ChatModelBar({
           aria-haspopup="dialog"
           aria-label={`当前会话模型：${displayModel}${effortText ? `，思考强度${effortText}` : ""}`}
           data-testid="chat-model-capsule"
-          className="c-pressable inline-flex h-7 max-w-[230px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors"
+          className="c-pressable inline-flex h-8 max-w-[230px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors"
           style={
             isOverridden
-              ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
-              : { background: "var(--c-fill)", color: "var(--c-text-muted)" }
+              ? {
+                  background: "var(--c-accent-soft)",
+                  color: "var(--c-primary)",
+                  borderColor: "color-mix(in oklab, var(--c-primary) 26%, transparent)",
+                }
+              : {
+                  background: pillBaseBg,
+                  color: "var(--c-text-muted)",
+                  borderColor: pillBorder,
+                }
           }
         >
           {saving ? (
@@ -239,9 +257,13 @@ export function ChatModelBar({
           aria-haspopup="dialog"
           aria-label={`上下文占用 ${pct}%`}
           data-testid="chat-context-capsule"
-          className="c-pressable inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium tabular-nums transition-colors"
+          className="c-pressable inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium tabular-nums transition-colors"
           style={{
-            background: "var(--c-fill)",
+            background: pillBaseBg,
+            borderColor:
+              ctxTone === "normal"
+                ? pillBorder
+                : `color-mix(in oklab, ${ctxColor} 32%, transparent)`,
             color: ctxTone === "normal" ? "var(--c-text-muted)" : ctxColor,
           }}
         >
@@ -280,11 +302,19 @@ export function ChatModelBar({
           }}
           aria-label={`会话指令与置顶知识：${instructionsActive ? instructionsLabel : "未设置"}`}
           data-testid="chat-instructions-capsule"
-          className="c-pressable inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors"
+          className="c-pressable inline-flex h-8 max-w-[180px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors"
           style={
             instructionsActive
-              ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
-              : { background: "var(--c-fill)", color: "var(--c-text-muted)" }
+              ? {
+                  background: "var(--c-accent-soft)",
+                  color: "var(--c-primary)",
+                  borderColor: "color-mix(in oklab, var(--c-primary) 26%, transparent)",
+                }
+              : {
+                  background: pillBaseBg,
+                  color: "var(--c-text-muted)",
+                  borderColor: pillBorder,
+                }
           }
         >
           <BookMarked className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -297,7 +327,7 @@ export function ChatModelBar({
           role="dialog"
           aria-label="当前会话模型与思考强度"
           data-testid="chat-model-popover"
-          className="c-card c-rise absolute bottom-full left-0 z-30 mb-2 w-[280px] max-w-[calc(100vw-2rem)] rounded-[20px] p-3 shadow-xl"
+          className="c-glass-panel c-rise absolute bottom-full left-0 z-30 mb-3 w-[284px] max-w-[calc(100vw-2rem)] rounded-[22px] p-3"
         >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[13px] font-semibold">本会话模型预设</span>
@@ -410,7 +440,7 @@ export function ChatModelBar({
           role="dialog"
           aria-label="上下文占用详情"
           data-testid="chat-context-popover"
-          className="c-card c-rise absolute bottom-full left-0 z-30 mb-2 w-[276px] max-w-[calc(100vw-2rem)] rounded-[20px] p-3.5 shadow-xl"
+          className="c-glass-panel c-rise absolute bottom-full left-0 z-30 mb-3 w-[280px] max-w-[calc(100vw-2rem)] rounded-[22px] p-3.5"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">

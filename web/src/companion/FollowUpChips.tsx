@@ -1,4 +1,4 @@
-import { Sparkles } from "lucide-react";
+import { ArrowUpRight, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useClient } from "@/providers/ClientProvider";
@@ -105,16 +105,20 @@ export function FollowUpChips({
   if (!enabled || !turnId || suggestions.length === 0) return null;
 
   return (
-    <div className="c-rise mt-2 flex flex-wrap items-center gap-1.5 px-4 pb-2" aria-label="继续追问">
+    <div className="c-rise mt-2.5 flex flex-wrap items-center gap-2 px-4 pb-2" aria-label="继续追问">
       {suggestions.map((item) => (
         <button
           key={item}
           type="button"
           onClick={() => onSelect(item)}
-          className="c-card c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-left text-[13px] leading-snug transition-transform active:scale-95 motion-reduce:transition-none"
+          className="c-card c-card-interactive c-pressable group inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-left text-[13px] leading-snug"
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
           <span>{item}</span>
+          <ArrowUpRight
+            className="c-muted h-3.5 w-3.5 shrink-0 opacity-45 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-90 motion-reduce:transition-none"
+            aria-hidden="true"
+          />
         </button>
       ))}
     </div>

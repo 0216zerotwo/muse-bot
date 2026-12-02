@@ -101,9 +101,30 @@ const STICKY_BOTTOM_PX = 160;
 /** Reload history after the app was in the background this long (iOS drops the socket). */
 const RESUME_REFRESH_MS = 15_000;
 const HOME_STARTERS = [
-  { label: "帮我理一下今天要做的事", prompt: "帮我理一下今天最重要的几件事，排个轻重缓急。" },
-  { label: "看看最近有什么值得关注的新动态", prompt: "帮我看看最近我关心的领域有什么值得留意的新消息。" },
-  { label: "帮我拆解一个近期目标", prompt: "我想定一个近期目标，你先问我几个关键问题，再帮我拆成可执行的步骤。" },
+  {
+    label: "帮我理一下今天要做的事",
+    subtitle: "梳理轻重缓急，排一份清晰日程",
+    prompt: "帮我理一下今天最重要的几件事，排个轻重缓急。",
+    icon: "list",
+  },
+  {
+    label: "看看最近有什么值得关注的新动态",
+    subtitle: "汇总我关心领域的新进展与要点",
+    prompt: "帮我看看最近我关心的领域有什么值得留意的新消息。",
+    icon: "compass",
+  },
+  {
+    label: "帮我拆解一个近期目标",
+    subtitle: "几轮对话把大想法落成可执行步骤",
+    prompt: "我想定一个近期目标，你先问我几个关键问题，再帮我拆成可执行的步骤。",
+    icon: "target",
+  },
+  {
+    label: "润色文字或构思新方案",
+    subtitle: "打磨邮件、总结文档或快速起草思路",
+    prompt: "帮我打磨一段文字或构思一份方案，先问问我要写什么主题和对象。",
+    icon: "pen",
+  },
 ] as const;
 
 function useConnectionStatus(): ConnectionStatus {
@@ -1195,6 +1216,7 @@ export function LiveScreen({
       onDragLeave={onScreenDragLeave}
       onDrop={onScreenDrop}
     >
+      <div className="c-ambient-bg" aria-hidden="true" />
       <div
         ref={chatScrollRef}
         onScroll={onChatScroll}
@@ -1202,7 +1224,7 @@ export function LiveScreen({
         className="absolute inset-0 overflow-y-auto overscroll-contain"
         style={{ paddingTop: insets.top, paddingBottom: insets.bottom + 8 }}
       >
-        <div className="mx-auto min-h-full max-w-2xl">
+        <div className="mx-auto min-h-full max-w-3xl">
           {!ready ? null : items.length === 0 && !typing && chatApp ? (
             <MessengerEmpty face={chatApp.bigFace} title={chatApp.title} hint={chatApp.hint} starters={chatApp.starters} onSend={(text) => void submit(text)} />
           ) : items.length === 0 && !typing ? (
@@ -1276,7 +1298,7 @@ export function LiveScreen({
             className="absolute inset-0 overflow-y-auto overscroll-contain"
             style={{ paddingTop: insets.top, paddingBottom: insets.bottom + 16 }}
           >
-            <div className="mx-auto max-w-2xl">
+            <div className="mx-auto max-w-3xl">
               <LazyBoundary>
                 {key === "feed" && (
                   <FeedScreen
@@ -1340,8 +1362,8 @@ export function LiveScreen({
       <MuseHeader
         headerRef={headerRef}
         scrim
-        className="absolute inset-x-0 top-0 z-20 pb-4"
-        face={sideFace ?? <PetView value={companion.avatar} animation={pet.animation} loop={pet.loop} onDone={pet.onDone} size={petPx(64)} />}
+        className="absolute inset-x-0 top-0 z-20 pb-1"
+        face={sideFace ?? <PetView value={companion.avatar} animation={pet.animation} loop={pet.loop} onDone={pet.onDone} size={petPx(46)} />}
         name={sideName ?? companion.name}
         statusLine={side && status === "在线" ? side : status}
         statusTone={statusTone}
@@ -1371,13 +1393,13 @@ export function LiveScreen({
                   onClick={onOpenPalette}
                   aria-label="全局搜索与指令 (⌘K)"
                   data-testid="desktop-cmdk-button"
-                  className="c-pressable hidden h-11 items-center gap-2 rounded-full bg-om-surface px-3.5 text-[13px] text-om-muted shadow-[0_1px_4px_rgba(0,0,0,0.14)] transition-transform active:scale-95 hover:text-om-fg dark:border dark:border-om-border dark:shadow-none sm:inline-flex"
+                  className="c-float c-pressable hidden h-11 items-center gap-2 rounded-full px-3.5 text-[13px] text-om-muted transition-transform duration-150 ease-out [@media(hover:hover)]:hover:-translate-y-px hover:text-om-fg active:scale-95 motion-reduce:transition-none sm:inline-flex"
                 >
                   <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>搜索</span>
                   <kbd
                     className="rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none"
-                    style={{ borderColor: "var(--c-border)" }}
+                    style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
                   >
                     ⌘K
                   </kbd>
@@ -1401,17 +1423,22 @@ export function LiveScreen({
 
       <div
         ref={dockRef}
-        className="c-fade-bottom absolute inset-x-0 bottom-0 z-20 px-3 pt-6"
+        className="c-fade-bottom absolute inset-x-0 bottom-0 z-20 px-3 pt-5"
         style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
       >
-        <div className="mx-auto flex max-w-2xl flex-col gap-2">
+        <div className="mx-auto flex max-w-3xl flex-col gap-2">
           {tab === "chat" && !atBottom && items.length > 0 && (
             <div className="pointer-events-none flex justify-center">
               <button
                 type="button"
                 onClick={scrollToLatest}
                 aria-label={unreadReplies > 0 ? `回到最新，${unreadReplies} 条新回复` : "回到最新"}
-                className="c-float c-pressable c-rise pointer-events-auto inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium shadow-sm transition-transform active:scale-95 motion-reduce:transition-none"
+                className="c-float c-pressable c-rise pointer-events-auto inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-transform duration-150 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 active:scale-95 motion-reduce:transition-none"
+                style={
+                  unreadReplies > 0
+                    ? { borderColor: "var(--c-primary)", color: "var(--c-primary)" }
+                    : undefined
+                }
               >
                 <ArrowDown className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
                 <span style={unreadReplies > 0 ? { color: "var(--c-primary)" } : undefined}>
@@ -1505,26 +1532,8 @@ export function LiveScreen({
               sentHistory={sentHistory}
               mentionScope={groupMembers}
               isHelperChat={Boolean(chatApp)}
-              toolbar={
-                !chatApp ? (
-                  <ChatModelBar
-                    chatId={chatId}
-                    session={effectiveSession}
-                    models={modelsData}
-                    contextUsage={contextUsage}
-                    hasMessages={hasConversationMessages}
-                    streaming={isStreaming}
-                    connected={connected && ready}
-                    onModelChanged={() => {
-                      onSessionChanged?.();
-                      setContextTick((n) => n + 1);
-                    }}
-                    onCompact={() => void submit("/compact")}
-                    onOpenInstructions={() => setInstructionsOpen(true)}
-                    hasInstructions={effectiveHasInstructions}
-                    pinnedKnowledgeCount={effectivePinnedKnowledgeIds.length}
-                  />
-                ) : groupMembers && groupMembers.length > 0 ? (
+              aboveBar={
+                chatApp && groupMembers && groupMembers.length > 0 ? (
                   <div
                     data-testid="group-mention-bar"
                     aria-label="快捷点名群成员"
@@ -1550,6 +1559,28 @@ export function LiveScreen({
                       </button>
                     ))}
                   </div>
+                ) : undefined
+              }
+              toolbar={
+                !chatApp ? (
+                  <ChatModelBar
+                    chatId={chatId}
+                    session={effectiveSession}
+                    models={modelsData}
+                    contextUsage={contextUsage}
+                    hasMessages={hasConversationMessages}
+                    streaming={isStreaming}
+                    connected={connected && ready}
+                    embedded
+                    onModelChanged={() => {
+                      onSessionChanged?.();
+                      setContextTick((n) => n + 1);
+                    }}
+                    onCompact={() => void submit("/compact")}
+                    onOpenInstructions={() => setInstructionsOpen(true)}
+                    hasInstructions={effectiveHasInstructions}
+                    pinnedKnowledgeCount={effectivePinnedKnowledgeIds.length}
+                  />
                 ) : undefined
               }
             />

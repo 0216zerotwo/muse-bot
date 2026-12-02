@@ -3,7 +3,7 @@
  * box), 复制, 删除. As in a chat app: a small bar floats by the message until a choice or a tap
  * elsewhere.
  */
-import { ChevronDown, Copy, Cpu, GitBranch, Loader2, Pencil, Quote, RotateCcw, Square, Star, Trash2, Volume2 } from "lucide-react";
+import { Check, ChevronDown, Copy, Cpu, GitBranch, Loader2, Pencil, Quote, RotateCcw, Square, Star, Trash2, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { androidShell } from "./android-shell";
@@ -52,8 +52,17 @@ export function Pressable({
 }) {
   const [open, setOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const press = useRef<{ x: number; y: number; timer: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open && !modelMenuOpen) return;
@@ -86,6 +95,14 @@ export function Pressable({
   const choose = (action: MessageAction) => {
     setOpen(false);
     setModelMenuOpen(false);
+    if (action === "copy") {
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1_200);
+    }
     if (action === "copy" || action === "fork" || action === "edit" || action === "bookmark") {
       androidShell()?.haptic?.("light");
     }
@@ -166,7 +183,7 @@ export function Pressable({
         <div
           role="toolbar"
           aria-label="快捷操作"
-          className={`c-float pointer-events-none hidden items-center gap-0.5 rounded-full px-1 py-0.5 opacity-0 transition-opacity duration-150 motion-reduce:transition-none [@media(hover:hover)]:flex [@media(hover:hover)]:group-hover/msg:pointer-events-auto [@media(hover:hover)]:group-hover/msg:opacity-100 [@media(hover:hover)]:group-focus-within/msg:pointer-events-auto [@media(hover:hover)]:group-focus-within/msg:opacity-100 ${
+          className={`c-glass-panel pointer-events-none hidden items-center gap-0.5 rounded-full px-1.5 py-0.5 opacity-0 transition-opacity duration-150 motion-reduce:transition-none [@media(hover:hover)]:flex [@media(hover:hover)]:group-hover/msg:pointer-events-auto [@media(hover:hover)]:group-hover/msg:opacity-100 [@media(hover:hover)]:group-focus-within/msg:pointer-events-auto [@media(hover:hover)]:group-focus-within/msg:opacity-100 ${
             align === "end" ? "self-end" : "self-start"
           }`}
         >
@@ -177,7 +194,19 @@ export function Pressable({
           {extra.includes("fork") && (
             <ToolbarButton icon={<GitBranch className="h-3.5 w-3.5" />} label="从这里分叉旁聊" onClick={() => choose("fork")} />
           )}
-          <ToolbarButton icon={<Copy className="h-3.5 w-3.5" />} label="复制" onClick={() => choose("copy")} />
+          <ToolbarButton
+            icon={
+              copied ? (
+                <Check className="h-3.5 w-3.5" style={{ color: "var(--c-online)" }} aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )
+            }
+            label="复制"
+            title={copied ? "已复制" : "复制"}
+            copied={copied}
+            onClick={() => choose("copy")}
+          />
           {extra.includes("bookmark") && (
             <ToolbarButton icon={bookmarkToolbarIcon} label={bookmarkLabel} onClick={() => choose("bookmark")} />
           )}
@@ -208,7 +237,7 @@ export function Pressable({
       )}
       {open && (
         <div
-          className={`c-float c-rise flex flex-wrap items-center gap-0.5 rounded-full p-1 ${align === "end" ? "self-end" : "self-start"}`}
+          className={`c-glass-panel c-rise flex flex-wrap items-center gap-0.5 rounded-full p-1 ${align === "end" ? "self-end" : "self-start"}`}
           role="menu"
           aria-label="这条消息"
         >
@@ -258,7 +287,7 @@ export function Pressable({
           role="menu"
           aria-label="选择模型重新生成"
           data-testid="regenerate-model-menu"
-          className={`c-card c-rise z-20 flex w-64 max-w-[85vw] flex-col gap-0.5 rounded-2xl p-1.5 shadow-lg ${
+          className={`c-glass-panel c-rise z-20 flex w-64 max-w-[85vw] flex-col gap-0.5 rounded-2xl p-1.5 ${
             align === "end" ? "self-end" : "self-start"
           }`}
         >
@@ -348,14 +377,34 @@ function ActionButton({ icon, label, danger, onClick }: { icon: ReactNode; label
   );
 }
 
-function ToolbarButton({ icon, label, danger, onClick }: { icon: ReactNode; label: string; danger?: boolean; onClick: () => void }) {
+function ToolbarButton({
+  icon,
+  label,
+  title,
+  danger,
+  copied,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  title?: string;
+  danger?: boolean;
+  copied?: boolean;
+  onClick: () => void;
+}) {
   return (
     <button
       type="button"
       aria-label={label}
-      title={label}
+      title={title ?? label}
+      data-copied={copied ? "true" : undefined}
       onClick={onClick}
       className={`c-pressable grid h-7 w-7 place-items-center rounded-full transition-transform active:scale-90 motion-reduce:transition-none ${danger ? "c-danger" : ""}`}
+      style={
+        copied
+          ? { background: "color-mix(in oklab, var(--c-online) 16%, transparent)" }
+          : undefined
+      }
     >
       {icon}
     </button>

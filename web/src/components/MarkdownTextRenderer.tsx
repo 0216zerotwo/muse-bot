@@ -507,7 +507,7 @@ function MarkdownTableCard({
       tabIndex={0}
       aria-label={ariaLabel}
       className={cn(
-        "not-prose mb-5 mt-3 w-full max-w-full overflow-hidden rounded-lg",
+        "not-prose mb-5 mt-3 w-full max-w-full overflow-hidden rounded-xl",
         "border border-border/65 bg-muted/20",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       )}
@@ -515,13 +515,13 @@ function MarkdownTableCard({
       {colCount > 0 && (
         <div
           data-testid="markdown-table-toolbar"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-muted/35 px-3 py-1.5 text-[11.5px] text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-muted/35 px-3 py-2 text-[11.5px] text-muted-foreground"
         >
           <span
-            className="inline-flex items-center gap-1 font-medium tabular-nums"
+            className="inline-flex items-center gap-1.5 font-medium tabular-nums"
             aria-label={`表格尺寸 ${rowCount} 行 ${colCount} 列`}
           >
-            <Table2 className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+            <Table2 className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
             {rowCount}×{colCount}
           </span>
           <div className="flex items-center gap-1">
@@ -565,10 +565,10 @@ function MarkdownTableCard({
           className={cn(
             "w-full table-fixed border-collapse text-[13px] leading-5",
             "[&_thead]:bg-muted/45 [&_thead]:text-muted-foreground",
-            "[&_th]:border-b [&_th]:border-border/65 [&_th]:px-3 [&_th]:py-2",
-            "[&_th]:text-left [&_th]:font-medium [&_th]:whitespace-normal",
+            "[&_th]:border-b [&_th]:border-border/65 [&_th]:px-3.5 [&_th]:py-2.5",
+            "[&_th]:text-left [&_th]:font-semibold [&_th]:whitespace-normal",
             "[&_th]:[overflow-wrap:anywhere]",
-            "[&_td]:border-b [&_td]:border-border/55 [&_td]:px-3 [&_td]:py-2",
+            "[&_td]:border-b [&_td]:border-border/55 [&_td]:px-3.5 [&_td]:py-2.5",
             "[&_td]:whitespace-normal [&_td]:[overflow-wrap:anywhere]",
             "[&_th:not(:last-child)]:border-r [&_th:not(:last-child)]:border-border/45",
             "[&_td:not(:last-child)]:border-r [&_td:not(:last-child)]:border-border/45",

@@ -100,6 +100,7 @@ export function Composer({
   droppedFiles = null,
   sentHistory,
   toolbar,
+  aboveBar,
   mentionScope,
   isHelperChat = false,
 }: {
@@ -123,8 +124,10 @@ export function Composer({
   droppedFiles?: { files: File[]; seq: number } | null;
   /** Recent user messages sent in this chat (oldest -> newest) for desktop Up/Down recall. */
   sentHistory?: string[];
-  /** Optional compact bar rendered directly above the composer pill (e.g. model/context picker). */
+  /** Compact inline tool pills embedded inside the lower command bar (e.g. ChatModelBar). */
   toolbar?: ReactNode;
+  /** Optional compact bar rendered directly above the composer shell (e.g. group @ mention strip). */
+  aboveBar?: ReactNode;
   /** When inside a group chat, restrict @ mentions strictly to this member list without truncating. */
   mentionScope?: Helper[];
   /** Inside helper or group chats, hide main-thread-only control commands while keeping prompt snippets & skills. */
@@ -683,10 +686,10 @@ export function Composer({
       {dragging && (
         <div
           data-testid="composer-drop-overlay"
-          className="c-card pointer-events-none flex items-center justify-center rounded-2xl border-2 border-dashed px-4 py-2.5 text-[13px] font-medium"
+          className="c-glass-panel pointer-events-none flex items-center justify-center rounded-2xl border-2 border-dashed px-4 py-2.5 text-[13px] font-medium"
           style={{
             borderColor: "var(--c-primary)",
-            background: "color-mix(in srgb, var(--c-surface) 88%, transparent)",
+            background: "color-mix(in oklab, var(--c-surface) 88%, transparent)",
           }}
         >
           松开即可上传图片或文件
@@ -698,85 +701,176 @@ export function Composer({
         </p>
       )}
       {pickable.length > 0 && (
-        <ul ref={slashListRef} className="c-float max-h-[40vh] overflow-y-auto rounded-[22px] py-1" aria-label="快捷指令">
-          {pickable.map((preset, index) => {
-            const active = index === slashIndex;
-            return (
-              <li key={preset.id}>
-                <button
-                  type="button"
-                  data-active={active ? "true" : undefined}
-                  aria-current={active ? "true" : undefined}
-                  onPointerDown={keepFocus}
-                  onMouseEnter={() => setSlashIndex(index)}
-                  onClick={() => pickPreset(preset)}
-                  className="c-pressable flex w-full items-baseline gap-2 px-4 py-2 text-left"
-                  style={active ? { background: "color-mix(in srgb, var(--c-primary) 13%, transparent)" } : undefined}
-                >
-                  <span className="inline-flex shrink-0 items-center gap-1 text-[15px] font-medium">
-                    {preset.pinned && <Pin className="h-3 w-3" style={{ color: "var(--c-primary)" }} aria-hidden="true" />}
-                    {preset.label}
-                  </span>
-                  <span className="c-muted min-w-0 flex-1 truncate text-[12.5px]">{preset.detail}</span>
-                  <span className="c-muted shrink-0 font-mono text-[12px]">/{preset.key}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="c-glass-panel c-rise overflow-hidden rounded-[22px]">
+          <div
+            data-testid="slash-menu-header"
+            className="c-muted flex items-center justify-between gap-2 border-b px-3.5 py-2 text-[11.5px]"
+            style={{ borderColor: "var(--c-border)" }}
+          >
+            <span className="font-medium">快捷指令</span>
+            <span className="hidden items-center gap-1.5 sm:inline-flex" aria-hidden="true">
+              <kbd
+                className="rounded border px-1 py-0.5 font-mono text-[10.5px] leading-none"
+                style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+              >
+                ↑↓
+              </kbd>
+              <span>选择</span>
+              <span className="opacity-45">·</span>
+              <kbd
+                className="rounded border px-1 py-0.5 font-mono text-[10.5px] leading-none"
+                style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+              >
+                Enter
+              </kbd>
+              <span>确认</span>
+            </span>
+          </div>
+          <ul ref={slashListRef} className="max-h-[38vh] overflow-y-auto p-1.5" aria-label="快捷指令">
+            {pickable.map((preset, index) => {
+              const active = index === slashIndex;
+              return (
+                <li key={preset.id}>
+                  <button
+                    type="button"
+                    data-active={active ? "true" : undefined}
+                    aria-current={active ? "true" : undefined}
+                    onPointerDown={keepFocus}
+                    onMouseEnter={() => setSlashIndex(index)}
+                    onClick={() => pickPreset(preset)}
+                    className="c-pressable flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors"
+                    style={
+                      active
+                        ? { background: "color-mix(in oklab, var(--c-primary) 13%, transparent)" }
+                        : undefined
+                    }
+                  >
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[14.5px] font-medium">
+                      {preset.pinned && <Pin className="h-3 w-3" style={{ color: "var(--c-primary)" }} aria-hidden="true" />}
+                      {preset.label}
+                    </span>
+                    <span className="c-muted min-w-0 flex-1 truncate text-[12.5px]">{preset.detail}</span>
+                    <kbd
+                      className="c-muted shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[11.5px] leading-none"
+                      style={{
+                        borderColor: active ? "color-mix(in oklab, var(--c-primary) 30%, transparent)" : "var(--c-border)",
+                        background: active ? "color-mix(in oklab, var(--c-surface) 75%, transparent)" : "var(--c-fill)",
+                        color: active ? "var(--c-primary)" : undefined,
+                      }}
+                    >
+                      /{preset.key}
+                    </kbd>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       {mentionable.length > 0 && (
-        <ul ref={mentionListRef} className="c-float max-h-[40vh] overflow-y-auto rounded-[22px] py-1" aria-label="叫哪个帮手">
-          {mentionable.map((helper, index) => {
-            const active = index === mentionIndex;
-            return (
-              <li key={helper.id}>
-                <button
-                  type="button"
-                  data-active={active ? "true" : undefined}
-                  aria-current={active ? "true" : undefined}
-                  onPointerDown={keepFocus}
-                  onMouseEnter={() => setMentionIndex(index)}
-                  onClick={() => pickHelper(helper)}
-                  className="c-pressable flex w-full items-center gap-3 px-4 py-2 text-left"
-                  style={active ? { background: "color-mix(in srgb, var(--c-primary) 13%, transparent)" } : undefined}
-                >
-                  <span className="text-[20px]" aria-hidden="true">{helper.emoji}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-medium">{helper.name}</span>
-                    {helper.title && <span className="c-muted block truncate text-[12.5px]">{helper.title}</span>}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="c-glass-panel c-rise overflow-hidden rounded-[22px]">
+          <div
+            data-testid="mention-menu-header"
+            className="c-muted flex items-center justify-between gap-2 border-b px-3.5 py-2 text-[11.5px]"
+            style={{ borderColor: "var(--c-border)" }}
+          >
+            <span className="font-medium">提及帮手</span>
+            <span className="hidden items-center gap-1.5 sm:inline-flex" aria-hidden="true">
+              <kbd
+                className="rounded border px-1 py-0.5 font-mono text-[10.5px] leading-none"
+                style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+              >
+                ↑↓
+              </kbd>
+              <span>选择</span>
+              <span className="opacity-45">·</span>
+              <kbd
+                className="rounded border px-1 py-0.5 font-mono text-[10.5px] leading-none"
+                style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+              >
+                Enter
+              </kbd>
+              <span>确认</span>
+            </span>
+          </div>
+          <ul ref={mentionListRef} className="max-h-[38vh] overflow-y-auto p-1.5" aria-label="叫哪个帮手">
+            {mentionable.map((helper, index) => {
+              const active = index === mentionIndex;
+              return (
+                <li key={helper.id}>
+                  <button
+                    type="button"
+                    data-active={active ? "true" : undefined}
+                    aria-current={active ? "true" : undefined}
+                    onPointerDown={keepFocus}
+                    onMouseEnter={() => setMentionIndex(index)}
+                    onClick={() => pickHelper(helper)}
+                    className="c-pressable flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors"
+                    style={
+                      active
+                        ? { background: "color-mix(in oklab, var(--c-primary) 13%, transparent)" }
+                        : undefined
+                    }
+                  >
+                    <span className="text-[20px]" aria-hidden="true">{helper.emoji}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[14.5px] font-medium">{helper.name}</span>
+                      {helper.title && <span className="c-muted block truncate text-[12.5px]">{helper.title}</span>}
+                    </span>
+                    <kbd
+                      className="c-muted shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none"
+                      style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+                    >
+                      @{helper.name}
+                    </kbd>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
-      {toolbar}
-      <div className="c-float flex flex-col rounded-[26px]">
+      {aboveBar}
+      <div data-testid="composer-command-deck" className="c-float c-composer-shell flex flex-col rounded-[26px]">
         {quote && (
-          <div className="flex items-center gap-2 px-3 pt-2.5">
-            <Quote className="c-muted h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="c-muted min-w-0 flex-1 truncate text-[13px]">{quote}</span>
-            <button
-              type="button"
-              aria-label="不引用了"
-              onPointerDown={keepFocus}
-              onClick={onClearQuote}
-              className="c-pressable grid h-8 w-8 place-items-center rounded-full"
+          <div className="px-3 pt-2.5">
+            <div
+              className="flex items-center gap-2 rounded-xl border-l-[3px] py-1.5 pl-2.5 pr-1"
+              style={{
+                borderLeftColor: "var(--c-primary)",
+                background: "color-mix(in oklab, var(--c-accent-soft) 32%, var(--c-fill))",
+              }}
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+              <Quote className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
+              <span className="c-muted min-w-0 flex-1 truncate text-[13px]">{quote}</span>
+              <button
+                type="button"
+                aria-label="不引用了"
+                onPointerDown={keepFocus}
+                onClick={onClearQuote}
+                className="c-pressable grid h-7 w-7 shrink-0 place-items-center rounded-full"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
         {images.length > 0 && (
-          <div className="flex gap-2 overflow-x-auto px-3 pt-3">
+          <div className="flex gap-2 overflow-x-auto px-3.5 pt-3">
             {images.map((image, index) => (
               <div key={index} className="c-rise relative shrink-0 motion-reduce:animate-none">
                 {image.preview.kind === "image" ? (
-                  <img src={image.preview.url} alt={image.preview.name ?? "图片"} className="h-16 w-16 rounded-2xl object-cover" />
+                  <img
+                    src={image.preview.url}
+                    alt={image.preview.name ?? "图片"}
+                    className="h-16 w-16 rounded-2xl border object-cover"
+                    style={{ borderColor: "var(--c-border)" }}
+                  />
                 ) : (
-                  <span className="flex h-16 w-28 flex-col justify-center gap-1 rounded-2xl px-2.5" style={{ background: "var(--c-fill)" }}>
+                  <span
+                    className="flex h-16 w-28 flex-col justify-center gap-1 rounded-2xl border px-2.5"
+                    style={{ background: "var(--c-fill)", borderColor: "var(--c-border)" }}
+                  >
                     <FileText className="c-muted h-4 w-4" aria-hidden="true" />
                     <span className="line-clamp-2 text-[11.5px] leading-tight">{image.preview.name}</span>
                   </span>
@@ -794,28 +888,9 @@ export function Composer({
             ))}
           </div>
         )}
-        <div className="flex items-end gap-1 p-1">
-          <button
-            type="button"
-            aria-label="添加文件"
-            onClick={pickFiles}
-            disabled={!connected}
-            className="c-pressable grid h-11 w-11 shrink-0 place-items-center rounded-full transition-transform active:scale-95 disabled:opacity-40 motion-reduce:transition-none"
-          >
-            <Plus className="h-5 w-5" aria-hidden="true" />
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(event) => {
-              void addFiles(event.target.files);
-              event.target.value = "";
-            }}
-          />
+        <div className="px-4 pb-1 pt-2.5">
           {recording ? (
-            <p className="c-danger flex h-11 flex-1 items-center gap-2 text-[15px]" role="status">
+            <p className="c-danger flex min-h-[36px] items-center gap-2 text-[15px]" role="status">
               <span className="c-dot h-2 w-2 rounded-full bg-current" aria-hidden="true" />
               正在听… {voice.elapsedLabel}
             </p>
@@ -846,65 +921,105 @@ export function Composer({
               placeholder={transcribing ? "正在转成文字…" : value.startsWith(GOAL_COMMAND) ? "想达成什么？说得越具体越好" : "发消息"}
               aria-label="发消息"
               // 16px keeps iOS from zooming into the field on focus.
-              className="min-h-11 flex-1 resize-none bg-transparent px-1 py-[11px] text-[16px] leading-[22px] outline-none placeholder:text-[color:var(--c-text-muted)]"
+              className="min-h-[36px] w-full resize-none bg-transparent py-1 text-[16px] leading-[24px] outline-none placeholder:text-[color:var(--c-text-muted)]"
             />
           )}
-          {streaming ? (
-            <button
-              type="button"
-              aria-label="停止"
-              onPointerDown={keepFocus}
-              onClick={() => {
-                tapHaptic(10);
-                onStop();
-              }}
-              className="c-pressable group grid h-11 w-11 shrink-0 place-items-center rounded-full"
-            >
-              <span
-                className="grid h-8 w-8 place-items-center rounded-full transition-transform duration-150 group-active:scale-90 motion-reduce:transition-none"
-                style={{ background: "var(--c-danger-fill)" }}
-              >
-                <Square className="h-3 w-3 text-white" style={{ fill: "currentColor" }} aria-hidden="true" />
-              </span>
-            </button>
-          ) : canSend ? (
-            <button
-              type="button"
-              aria-label="发送"
-              onPointerDown={keepFocus}
-              onClick={submit}
-              className="c-pressable group grid h-11 w-11 shrink-0 place-items-center rounded-full"
-            >
-              <span className="c-primary grid h-8 w-8 place-items-center rounded-full shadow-sm transition-transform duration-150 group-active:scale-90 motion-reduce:transition-none">
-                <ArrowUp className="h-[18px] w-[18px]" aria-hidden="true" />
-              </span>
-            </button>
-          ) : voiceEnabled ? (
-            <button
-              type="button"
-              aria-label={recording ? "停止录音" : "语音输入"}
-              onPointerDown={keepFocus}
-              aria-pressed={recording}
-              onClick={voice.handleClick}
-              disabled={voice.buttonDisabled}
-              className={`c-pressable grid h-11 w-11 shrink-0 place-items-center rounded-full transition-transform active:scale-95 disabled:opacity-40 motion-reduce:transition-none ${recording ? "c-danger" : ""}`}
-            >
-              {transcribing ? (
-                <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              ) : (
-                <Mic className="h-5 w-5" aria-hidden="true" />
-              )}
-            </button>
-          ) : null}
         </div>
-        {value.length > CHAR_COUNT_THRESHOLD && !recording && (
-          <div
-            data-testid="composer-char-count"
-            className="c-muted flex justify-end px-4 pb-1.5 text-[11px] tabular-nums"
-          >
-            {value.length.toLocaleString()} 字
+        <div data-testid="composer-toolbar" className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="添加文件"
+              onClick={pickFiles}
+              disabled={!connected}
+              className="c-pressable grid h-9 w-9 shrink-0 place-items-center rounded-full border transition-colors active:scale-95 disabled:opacity-40 motion-reduce:transition-none"
+              style={{
+                borderColor: "var(--c-border)",
+                background: "color-mix(in oklab, var(--c-fill) 65%, transparent)",
+              }}
+            >
+              <Plus className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                void addFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
+            {toolbar}
           </div>
-        )}
+          <div className="flex shrink-0 items-center gap-2">
+            {value.length > CHAR_COUNT_THRESHOLD && !recording ? (
+              <span data-testid="composer-char-count" className="c-muted text-[11px] tabular-nums">
+                {value.length.toLocaleString()} 字
+              </span>
+            ) : !recording && !streaming ? (
+              <span
+                className="c-muted hidden select-none items-center gap-1 text-[11px] opacity-75 sm:inline-flex"
+                aria-hidden="true"
+              >
+                <kbd
+                  className="rounded border px-1 py-0.5 font-mono text-[10px] leading-none"
+                  style={{ borderColor: "var(--c-border)", background: "var(--c-fill)" }}
+                >
+                  Enter
+                </kbd>
+                <span>发送</span>
+              </span>
+            ) : null}
+            {streaming ? (
+              <button
+                type="button"
+                aria-label="停止"
+                onPointerDown={keepFocus}
+                onClick={() => {
+                  tapHaptic(10);
+                  onStop();
+                }}
+                className="c-pressable group grid h-9 w-9 shrink-0 place-items-center rounded-full"
+              >
+                <span
+                  className="grid h-8 w-8 place-items-center rounded-full transition-transform duration-150 group-active:scale-90 motion-reduce:transition-none"
+                  style={{ background: "var(--c-danger-fill)" }}
+                >
+                  <Square className="h-3 w-3 text-white" style={{ fill: "currentColor" }} aria-hidden="true" />
+                </span>
+              </button>
+            ) : canSend ? (
+              <button
+                type="button"
+                aria-label="发送"
+                onPointerDown={keepFocus}
+                onClick={submit}
+                className="c-pressable group grid h-9 w-9 shrink-0 place-items-center rounded-full"
+              >
+                <span className="c-primary grid h-8 w-8 place-items-center rounded-full shadow-sm transition-transform duration-150 group-active:scale-90 motion-reduce:transition-none">
+                  <ArrowUp className="h-[18px] w-[18px]" aria-hidden="true" />
+                </span>
+              </button>
+            ) : voiceEnabled ? (
+              <button
+                type="button"
+                aria-label={recording ? "停止录音" : "语音输入"}
+                onPointerDown={keepFocus}
+                aria-pressed={recording}
+                onClick={voice.handleClick}
+                disabled={voice.buttonDisabled}
+                className={`c-pressable grid h-9 w-9 shrink-0 place-items-center rounded-full transition-transform active:scale-95 disabled:opacity-40 motion-reduce:transition-none ${recording ? "c-danger" : ""}`}
+              >
+                {transcribing ? (
+                  <Loader2 className="h-[18px] w-[18px] animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-[18px] w-[18px]" aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
     </div>
   );

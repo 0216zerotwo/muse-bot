@@ -110,12 +110,14 @@ export function themeFromAccent(accent: string): { light: ThemeTokens; dark: The
   const light: ThemeTokens = {
     "--c-bg": lightBg,
     "--c-surface": oklch(0.997, tint(0.03, 0.004), h),
+    "--c-surface-elevated": oklch(1, tint(0.015, 0.002), h),
     "--c-surface-pressed": oklch(0.945, tint(0.1, 0.011), h + 12),
-    "--c-glass": rgba(oklch(0.995, tint(0.04, 0.006), h), 0.6),
-    "--c-glass-soft": rgba(oklch(0.997, tint(0.03, 0.004), h), 0.68),
+    "--c-glass": rgba(oklch(0.995, tint(0.04, 0.006), h), 0.68),
+    "--c-glass-soft": rgba(oklch(0.997, tint(0.03, 0.004), h), 0.74),
     "--c-text": ink,
     "--c-text-muted": oklch(0.5, tint(0.15, 0.024), h),
     "--c-border": rgba(ink, 0.085),
+    "--c-border-strong": rgba(ink, 0.145),
     "--c-hairline": rgba(ink, 0.06),
     "--c-bubble-agent": oklch(0.997, tint(0.03, 0.004), h),
     "--c-bubble-user": oklch(0.285, tint(0.12, 0.02), h),
@@ -134,6 +136,9 @@ export function themeFromAccent(accent: string): { light: ThemeTokens; dark: The
     "--c-danger-fill": "#c0392b",
     "--c-online": "#4f8a5b",
     "--c-shadow": `0 1px 1px ${rgba(ink, 0.04)}, 0 3px 8px ${rgba(ink, 0.05)}, 0 14px 32px ${rgba(ink, 0.07)}`,
+    "--c-card-shadow": `0 1px 2px ${rgba(ink, 0.035)}, 0 4px 12px ${rgba(ink, 0.045)}, 0 12px 24px -8px ${rgba(ink, 0.05)}`,
+    "--c-card-shadow-hover": `0 2px 4px ${rgba(ink, 0.045)}, 0 8px 20px ${rgba(ink, 0.065)}, 0 18px 34px -10px ${rgba(ink, 0.08)}`,
+    "--c-composer-shadow": `0 2px 4px ${rgba(ink, 0.04)}, 0 8px 22px ${rgba(ink, 0.075)}, 0 22px 48px -12px ${rgba(ink, 0.1)}`,
     "--c-scrim": rgba(ink, 0.36),
   };
 
@@ -142,12 +147,14 @@ export function themeFromAccent(accent: string): { light: ThemeTokens; dark: The
   const dark: ThemeTokens = {
     "--c-bg": oklch(0.165, tint(0.08, 0.01), h),
     "--c-surface": oklch(0.215, tint(0.08, 0.011), h),
+    "--c-surface-elevated": oklch(0.255, tint(0.09, 0.012), h),
     "--c-surface-pressed": oklch(0.265, tint(0.1, 0.013), h),
-    "--c-glass": rgba(oklch(0.22, tint(0.08, 0.011), h), 0.58),
-    "--c-glass-soft": rgba(oklch(0.235, tint(0.08, 0.011), h), 0.66),
+    "--c-glass": rgba(oklch(0.22, tint(0.08, 0.011), h), 0.66),
+    "--c-glass-soft": rgba(oklch(0.235, tint(0.08, 0.011), h), 0.74),
     "--c-text": paper,
     "--c-text-muted": oklch(0.74, tint(0.12, 0.02), h),
     "--c-border": rgba(paper, 0.1),
+    "--c-border-strong": rgba(paper, 0.175),
     "--c-hairline": rgba(paper, 0.07),
     "--c-bubble-agent": oklch(0.235, tint(0.08, 0.011), h),
     "--c-bubble-user": readableFill(0.42, tint(0.55, 0.09), h, oklch(0.97, tint(0.05, 0.008), h), -0.02),
@@ -165,6 +172,9 @@ export function themeFromAccent(accent: string): { light: ThemeTokens; dark: The
     "--c-danger-fill": "#d93636",
     "--c-online": "#7fbf8a",
     "--c-shadow": "0 1px 1px rgb(0 0 0 / 0.3), 0 4px 10px rgb(0 0 0 / 0.28), 0 16px 36px rgb(0 0 0 / 0.32)",
+    "--c-card-shadow": "0 1px 2px rgb(0 0 0 / 0.28), 0 6px 16px rgb(0 0 0 / 0.24), 0 14px 28px -8px rgb(0 0 0 / 0.3)",
+    "--c-card-shadow-hover": "0 2px 6px rgb(0 0 0 / 0.34), 0 10px 24px rgb(0 0 0 / 0.32), 0 20px 38px -10px rgb(0 0 0 / 0.38)",
+    "--c-composer-shadow": "0 2px 6px rgb(0 0 0 / 0.36), 0 10px 28px rgb(0 0 0 / 0.38), 0 24px 52px -12px rgb(0 0 0 / 0.48)",
     "--c-scrim": "rgb(0 0 0 / 0.55)",
   };
   return { light, dark };
