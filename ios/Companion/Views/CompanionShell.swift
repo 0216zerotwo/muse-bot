@@ -557,8 +557,16 @@ struct CompanionRootView: View {
         }
     }
     private func roundButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).liquidSurface(radius: 22) }
-            .buttonStyle(.plain).accessibilityLabel(label)
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .liquidSurface(radius: 22)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
+        .accessibilityLabel(label)
     }
     private func select(_ tab: CompanionTab) {
         Haptics.selection(); selectedTab = tab

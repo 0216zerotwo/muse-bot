@@ -776,6 +776,7 @@ struct SideMenuSurface: View {
             .background(shape.fill(CompanionPalette.background.opacity(0.4))
                 .shadow(color: CompanionPalette.shadow, radius: 24, x: 8, y: 0))
             .ignoresSafeArea()
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 

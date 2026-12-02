@@ -108,6 +108,7 @@ struct SettingsIconLabel: LabelStyle {
                 .foregroundStyle(CompanionPalette.primary)
                 .frame(width: 28, height: 28)
                 .background(CompanionPalette.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityHidden(true)
             configuration.title
         }
     }

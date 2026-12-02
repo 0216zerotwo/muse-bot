@@ -114,10 +114,16 @@ struct LiquidSurface: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(iOS 26.0, *) {
             content
-                .glassEffect(glass, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .background {
+                    Color.clear
+                        .glassEffect(glass, in: shape)
+                        .allowsHitTesting(false)
+                }
                 .modifier(SpecularRim(radius: radius, intensity: highlighted ? 1 : 0.45))
+                .contentShape(shape)
         } else {
             content
                 .modifier(FloatingPanel(radius: radius))
@@ -127,6 +133,7 @@ struct LiquidSurface: ViewModifier {
                         .fill(fallbackFill)
                         .shadow(color: CompanionPalette.shadow, radius: 14, x: 0, y: 8)
                 )
+                .contentShape(shape)
         }
     }
 
