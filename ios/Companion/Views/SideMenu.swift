@@ -109,16 +109,23 @@ struct SideMenu: View {
     }
 
     private var menuHeader: some View {
-        HStack(alignment: .top) {
-            Text(store.companionName)
-                .font(.system(size: 32, weight: .bold))
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .center, spacing: 12) {
+            SideMenuAvatarBadge(name: store.companionName, online: store.connected, thinking: store.running)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.companionName)
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Text(store.connected ? (store.running ? store.activityLabel : "在线") : "等待连接")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onClose) {
-                Image(systemName: "xmark").frame(width: 44, height: 44)
+                Image(systemName: "xmark").font(.system(size: 15, weight: .semibold))
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel("关闭菜单")
         }
-        .padding(.horizontal, 24).padding(.top, 32).padding(.bottom, 20)
+        .padding(.horizontal, 20).padding(.top, 28).padding(.bottom, 16)
         .gesture(DragGesture(minimumDistance: 25).onEnded { if $0.translation.width < -65 { onClose() } })
     }
 
@@ -251,12 +258,7 @@ struct SideMenu: View {
                     if tab == .chat && !store.mainChatID.isEmpty { Task { await store.changeChat(store.mainChatID) } }
                     onClose()
                 } label: {
-                    Label { Text(tab.rawValue).font(.system(size: 18)) } icon: {
-                        Image(systemName: tab.icon).font(.system(size: 24)).frame(width: 32)
-                    }.foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .background(selectedTab == tab && (tab != .chat || store.currentChatID == store.mainChatID) ? CompanionPalette.elevated : .clear, in: Capsule())
+                    tabRowLabel(tab, active: selectedTab == tab && (tab != .chat || store.currentChatID == store.mainChatID))
                 }.buttonStyle(.plain)
                     .contextMenu {
                         Button("上移", systemImage: "arrow.up") { move(tab, by: -1) }.disabled(order.first == tab)
@@ -273,6 +275,27 @@ struct SideMenu: View {
         }
     }
 
+    /// A tab's row: a tinted 32pt icon tile, and a 3pt accent bar on the leading edge when it is the one shown.
+    private func tabRowLabel(_ tab: CompanionTab, active: Bool) -> some View {
+        HStack(spacing: 12) {
+            IconTile(systemName: active ? tab.selectedIcon : tab.icon,
+                     tint: active ? CompanionPalette.primary : Color.secondary, size: 32)
+            Text(tab.rawValue).font(.system(size: 17, weight: active ? .semibold : .regular))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .padding(.horizontal, 14)
+        .background(active ? CompanionPalette.accentSoft : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(alignment: .leading) {
+            if active {
+                Capsule().fill(CompanionPalette.primary).frame(width: 3, height: 24)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
     private var bookmarksSection: some View {
         Section {
             Button {
@@ -280,10 +303,7 @@ struct SideMenu: View {
                 onBookmarks()
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "bookmark.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(CompanionPalette.primary)
-                        .frame(width: 32)
+                    IconTile(systemName: "bookmark.fill", tint: CompanionPalette.primary, size: 32)
                     Text("我的收藏夹")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.primary)
@@ -709,5 +729,62 @@ struct SideMenu: View {
     private func move(_ tab: CompanionTab, by direction: Int) {
         guard let from = order.firstIndex(of: tab), order.indices.contains(from + direction) else { return }
         var updated = order; updated.swapAt(from, from + direction); onReorder(updated); Haptics.selection()
+    }
+}
+
+/// The drawer header's 44pt badge: the companion's initial on a soft accent gradient, with a static status dot.
+/// (Not a second animated pet: the header above the chat already shows the one.)
+@MainActor
+struct SideMenuAvatarBadge: View {
+    var name: String
+    var online: Bool
+    var thinking: Bool
+
+    var body: some View {
+        Text(String(name.trimmingCharacters(in: .whitespacesAndNewlines).first ?? "M"))
+            .font(.system(size: 19, weight: .bold, design: .rounded))
+            .foregroundStyle(CompanionPalette.primaryText)
+            .frame(width: 44, height: 44)
+            .background(
+                LinearGradient(colors: [CompanionPalette.primary, CompanionPalette.primary.opacity(0.7)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: Circle()
+            )
+            .overlay(Circle().strokeBorder(CompanionPalette.rimHighlight, lineWidth: 1))
+            .overlay(alignment: .bottomTrailing) {
+                if online || thinking {
+                    StatusDot(thinking: thinking, size: 10).offset(x: 1, y: 1)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The drawer's glass: Liquid Glass on iOS 26 (a material before it), rounded 28pt on the trailing side,
+/// tinted with the background so the list stays readable, with a soft shadow over the chat.
+@MainActor
+struct SideMenuSurface: View {
+    private var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
+                               bottomTrailingRadius: 28, topTrailingRadius: 28, style: .continuous)
+    }
+
+    var body: some View {
+        glass
+            .overlay(shape.fill(CompanionPalette.background.opacity(0.72)))
+            .overlay(shape.stroke(CompanionPalette.rimHighlight.opacity(0.5), lineWidth: 1))
+            .background(shape.fill(CompanionPalette.background.opacity(0.4))
+                .shadow(color: CompanionPalette.shadow, radius: 24, x: 8, y: 0))
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var glass: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: shape)
+        } else {
+            shape.fill(.regularMaterial)
+        }
     }
 }

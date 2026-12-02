@@ -147,6 +147,7 @@ struct TaskSheet: View {
 }
 
 /// One step: done (✓), failed (✗) or under way.
+/// Each row's node sits on a 1.5pt line that runs down to the next row's node: a vertical timeline.
 struct StepRow: View {
     let step: ActivityStep
     let live: Bool
@@ -155,16 +156,31 @@ struct StepRow: View {
             Group {
                 if live { ProgressView().controlSize(.small) }
                 else {
-                    Image(systemName: step.failed ? "xmark.circle" : "checkmark.circle")
-                        .foregroundStyle(step.failed ? Color.red : Color(red: 0.16, green: 0.62, blue: 0.32))
+                    Image(systemName: step.failed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(step.failed ? Color.red : CompanionPalette.success)
                 }
-            }.font(.system(size: 17)).frame(width: 20).padding(.top, 1)
+            }.font(.system(size: 17)).frame(width: 20, height: 20).padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(step.title).font(.system(size: 15, weight: .medium))
                 if !step.detail.isEmpty { Text(step.detail).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(3) }
             }
             Spacer(minLength: 0)
         }.padding(.vertical, 7)
+            .background(alignment: .topLeading) { timelineSegment }
+    }
+
+    /// From just under this node to just above the next one (into the next row's top padding).
+    private var timelineSegment: some View {
+        Rectangle()
+            .fill(LinearGradient(colors: [CompanionPalette.primary.opacity(0.35), CompanionPalette.border],
+                                 startPoint: .top, endPoint: .bottom))
+            .frame(width: 1.5)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.leading, 9.25)
+            .padding(.top, 31)
+            .padding(.bottom, -6)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

@@ -43,6 +43,7 @@ struct ChatView: View {
         case selecting(SelectableText)
         case editing(ChatMessage)
         case citation(CitationSheetContext)
+        case sessionControls(String)
 
         var id: String {
             switch self {
@@ -52,6 +53,7 @@ struct ChatView: View {
             case .selecting(let item): return "selecting-\(item.id.uuidString)"
             case .editing(let message): return "editing-\(message.id)"
             case .citation(let context): return "citation-\(context.id.uuidString)"
+            case .sessionControls(let chatID): return "sessionControls-\(chatID)"
             }
         }
     }
@@ -293,15 +295,15 @@ struct ChatView: View {
                         Text("\(count) 条新回复")
                             .font(.system(size: 13.5, weight: .semibold))
                     }
-                    .foregroundStyle(CompanionPalette.primaryText)
+                    .foregroundStyle(CompanionPalette.primary)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 40)
-                    .background(CompanionPalette.primary, in: Capsule())
-                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                    .liquidSurface(radius: 20, tint: CompanionPalette.primary, highlighted: true)
                 } else {
                     Image(systemName: "arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
                         .frame(width: 44, height: 44)
-                        .background(.regularMaterial, in: Circle())
+                        .liquidSurface(radius: 22)
                 }
             }
             .buttonStyle(.plain)
@@ -571,6 +573,9 @@ struct ChatView: View {
         case .citation(let context):
             CitationSourcesSheet(context: context)
                 .environmentObject(store)
+        case .sessionControls(let chatID):
+            ChatSessionControlsSheet(chatID: chatID)
+                .environmentObject(store)
         }
     }
 
@@ -642,7 +647,7 @@ struct ChatView: View {
                         ForEach(messenger.starters, id: \.self) { starter in
                             Button { _ = store.send(text: starter, chatID: activeChatID); Haptics.send() } label: {
                                 Text(starter).font(.system(size: 14.5)).frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16).padding(.vertical, 10).modifier(FloatingPanel(radius: 16))
+                                    .padding(.horizontal, 16).padding(.vertical, 10).liquidSurface(radius: 16)
                             }.buttonStyle(.plain)
                         }
                     }.frame(maxWidth: 300).padding(.top, 14).accessibilityLabel("可以这样问")
@@ -653,7 +658,7 @@ struct ChatView: View {
                 if topInset <= 0 {
                     AvatarView(value: store.companionState["avatar"].string, library: store.avatars, size: 168, baseURL: store.baseURL)
                 }
-                Text(greeting).font(.title2.weight(.semibold))
+                HomeGreeting(greeting: greeting)
                 if store.connected && store.modelsChecked && !store.hasConfiguredChatModel {
                     VStack(spacing: 10) {
                         Label("先配一个对话模型", systemImage: "sparkles")
@@ -678,30 +683,18 @@ struct ChatView: View {
                     }
                     .padding(18)
                     .frame(maxWidth: 320)
-                    .modifier(FloatingPanel(radius: 22))
+                    .liquidSurface(radius: 22)
                     .padding(.top, 4)
                 } else {
-                    VStack(spacing: 8) {
-                        ForEach(ComposerAutocomplete.homeStarters, id: \.self) { starter in
-                            Button {
-                                _ = store.send(text: starter, chatID: activeChatID)
-                                Haptics.send()
-                            } label: {
-                                Text(starter)
-                                    .font(.system(size: 14.5))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .modifier(FloatingPanel(radius: 16))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    HomeBentoGrid(starters: ComposerAutocomplete.homeStarters) { starter in
+                        _ = store.send(text: starter, chatID: activeChatID)
+                        Haptics.send()
                     }
-                    .frame(maxWidth: 300)
-                    .padding(.top, 6)
+                    .frame(maxWidth: 440)
+                    .padding(.top, 8)
                     .accessibilityLabel("可以这样问")
                 }
-            }.frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.top, topInset > 0 ? 16 : 24).padding(.bottom, 64)
+            }.frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, topInset > 0 ? 16 : 24).padding(.bottom, 64)
         }
     }
     private var greeting: String {
@@ -900,10 +893,10 @@ struct ChatView: View {
             groupMentionBar
             if let quote {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "quote.opening").foregroundStyle(CompanionPalette.primary).accessibilityHidden(true)
+                    Image(systemName: "quote.opening").foregroundStyle(CompanionPalette.primary).padding(.top, 2).accessibilityHidden(true)
                     Text(quote).font(.caption).foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                     Button { self.quote = nil } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }.accessibilityLabel("取消引用")
-                }.padding(.leading, 16).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+                }.padding(.leading, 16).modifier(AccentStrip(radius: 14))
             }
             if !drafts.isEmpty {
                 ScrollView(.horizontal) {
@@ -917,7 +910,7 @@ struct ChatView: View {
                                     drafts.removeAll { $0.id == draft.id }
                                 } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }
                                     .accessibilityLabel("移除附件 \(draft.name)")
-                            }.padding(.leading, 12).background(Color.primary.opacity(0.06), in: Capsule())
+                            }.padding(.leading, 12).modifier(AccentStrip(radius: 12))
                         }
                     }
                 }
@@ -957,14 +950,59 @@ struct ChatView: View {
             if !isIsolatedHelperChat && store.queuedCount > 0 {
                 Text("\(store.queuedCount) 条消息等待发送").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                Button { focused = false; activeSheet = .attach; Haptics.selection() } label: {
-                    Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel("添加附件").disabled(encoding || voice.recording || voice.requestingPermission)
+            VStack(alignment: .leading, spacing: 0) {
                 TextField("发消息", text: $text, axis: .vertical)
-                    .lineLimit(1...6).focused($focused).padding(.horizontal, 4).padding(.vertical, 12)
+                    .lineLimit(1...6).focused($focused).padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
                     .accessibilityLabel("消息内容")
+                HStack(alignment: .center, spacing: 6) {
+                    Button { focused = false; activeSheet = .attach; Haptics.selection() } label: {
+                        Image(systemName: "plus").font(.system(size: 18, weight: .medium)).frame(width: 36, height: 36)
+                            .background(Color.primary.opacity(0.06), in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("添加附件").disabled(encoding || voice.recording || voice.requestingPermission)
+                    composerPresetChip
+                    Spacer(minLength: 0)
+                    composerTrailingControl
+                }
+            }.padding(.horizontal, 4).padding(.vertical, 2)
+                .liquidSurface(radius: 26, highlighted: focused)
+        }.padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
+    /// The model preset this chat answers with, as a small capsule; a tap opens 本聊预设与上下文.
+    @ViewBuilder private var composerPresetChip: some View {
+        if messenger == nil && !isIsolatedHelperChat && !activeChatID.isEmpty {
+            let label = composerPresetLabel
+            Button {
+                focused = false
+                activeSheet = .sessionControls(activeChatID)
+                Haptics.selection()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "cpu").font(.system(size: 11, weight: .semibold))
+                    Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                }
+                .foregroundStyle(CompanionPalette.primary)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(CompanionPalette.accentSoft, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.connected)
+            .accessibilityLabel("切换模型预设：\(label)")
+        }
+    }
+
+    private var composerPresetLabel: String {
+        if let preset = store.sessionSummary(for: activeChatID)?.modelPreset, !preset.isEmpty { return preset }
+        return store.defaultModelPreset.isEmpty ? "默认模型" : store.defaultModelPreset
+    }
+
+    /// Voice, stop or send: the composer's round primary control on the trailing side.
+    @ViewBuilder private var composerTrailingControl: some View {
                 if encoding || store.uploading || voice.transcribing || voice.requestingPermission { ProgressView().frame(width: 44, height: 44).accessibilityLabel(voice.transcribing ? "正在识别语音" : "正在准备") }
                 else if voice.recording {
                     Button { Task { await toggleVoice() } } label: {
@@ -979,8 +1017,12 @@ struct ChatView: View {
                     }.accessibilityLabel("停止回复")
                 } else if canSend {
                     Button(action: send) {
-                        Image(systemName: "arrow.up").font(.title3.weight(.bold)).foregroundStyle(CompanionPalette.primaryText)
-                            .frame(width: 44, height: 44).background(CompanionPalette.primary, in: Circle())
+                        Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(CompanionPalette.primaryText)
+                            .frame(width: 38, height: 38)
+                            .background(LinearGradient(colors: [CompanionPalette.primary.opacity(0.85), CompanionPalette.primary],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                            .overlay(Circle().strokeBorder(CompanionPalette.rimHighlight.opacity(0.6), lineWidth: 0.5))
+                            .frame(width: 44, height: 44)
                     }.disabled(!canSend).accessibilityLabel(store.connected ? "发送消息" : "加入待发送队列")
                 } else if store.sttAvailable {
                     Button { Task { await toggleVoice() } } label: {
@@ -998,8 +1040,6 @@ struct ChatView: View {
                     .disabled(!store.connected)
                     .accessibilityLabel("语音输入未开启")
                 }
-            }.padding(.horizontal, 4).padding(.vertical, 4).modifier(FloatingPanel(radius: 28))
-        }.padding(.horizontal, 12).padding(.vertical, 4)
     }
 
     private func toggleVoice() async {
@@ -1520,8 +1560,7 @@ private struct MessageRow: View, Equatable {
             if !parsed.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(parsed.content).padding(.horizontal, 16).padding(.vertical, 11)
                     .foregroundStyle(.white)
-                    .background(LinearGradient(colors: [CompanionPalette.userBubble.opacity(0.88), CompanionPalette.userBubble], startPoint: .top, endPoint: .bottom),
-                                in: Bubble.user(messenger: messenger))
+                    .modifier(UserBubbleGlass(shape: Bubble.user(messenger: messenger)))
             }
         }
     }
@@ -1542,14 +1581,13 @@ private struct MessageRow: View, Equatable {
                         .markdownTheme(.basic)
                         .markdownBlockStyle(\.codeBlock) { ChatCodeBlock(store: store, configuration: $0) }
                         .markdownImageProvider(ChatMarkdownImageProvider(open: onMedia))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .modifier(BubbleFill(shape: Bubble.reply(messenger: messenger, joined: joined)))
+                        .modifier(ReplyTextLayout(messenger: messenger, joined: joined))
                 case .card(let card):
                     NativeCardView(card: card, stateKey: cardStateKey(card, index: index), baseURL: store.baseURL,
                                    send: answerable ? { store.send(text: $0, chatID: chatID) } : nil)
                 case .pending(let kind):
                     HStack { ProgressView(); Text(kind == "ui" ? "正在准备互动内容…" : "正在整理…").font(.subheadline).foregroundStyle(.secondary) }
-                        .padding(16).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 21))
+                        .padding(16).liquidSurface(radius: 21)
                 }
             }
         }
@@ -1624,7 +1662,7 @@ private struct WorkingCard: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .liquidSurface(radius: 20, highlighted: true)
         .frame(maxWidth: 520, alignment: .leading)
     }
 }
@@ -1914,6 +1952,7 @@ private struct CitationPillsRow: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                CitationStackHeader(domains: sources.map(\.displayDomain), count: sources.count)
                 ForEach(sources) { source in
                     Button {
                         Haptics.selection()
@@ -1931,10 +1970,14 @@ private struct CitationPillsRow: View {
                                 .foregroundStyle(CompanionPalette.primary)
                                 .frame(minWidth: 16, minHeight: 16)
                                 .background(CompanionPalette.primary.opacity(0.14), in: Circle())
-                            Image(systemName: source.isKnowledge ? "books.vertical.fill" : "globe")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
+                            if source.isKnowledge {
+                                Image(systemName: "books.vertical.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            } else {
+                                DomainBadge(domain: source.displayDomain, size: 16)
+                            }
                             Text(source.displayDomain)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.primary)
@@ -1942,8 +1985,10 @@ private struct CitationPillsRow: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(CompanionPalette.surface, in: Capsule())
+                        .background(CompanionPalette.surface.opacity(0.85), in: Capsule())
                         .overlay(Capsule().strokeBorder(CompanionPalette.border))
+                        .overlay(Capsule().strokeBorder(LinearGradient(colors: [CompanionPalette.rimHighlight, .clear],
+                                                                       startPoint: .top, endPoint: .bottom), lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -2004,7 +2049,7 @@ private struct CitationSourcesSheet: View {
                 }
                 .padding(16)
             }
-            .background(CompanionPalette.background)
+            .background(AmbientBackdrop())
             .navigationTitle("参考来源（\(context.sources.count)）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2031,23 +2076,18 @@ private struct CitationSourcesSheet: View {
 
     private func citationCard(_ source: CitationSource) -> some View {
         let focused = context.focusedID == source.id
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Text("\(source.id)")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(CompanionPalette.primaryText)
-                    .frame(width: 22, height: 22)
-                    .background(CompanionPalette.primary, in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(source.id < 10 ? "0\(source.id)" : "\(source.id)")
+                    .font(.system(size: 28, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(CompanionPalette.primary.opacity(0.85))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    citationEyebrow(source)
                     Text(source.title.isEmpty ? source.displayDomain : source.title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        Label(source.isKnowledge ? "个人知识库" : source.displayDomain,
-                              systemImage: source.isKnowledge ? "books.vertical.fill" : "globe")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 Spacer(minLength: 0)
                 if let url = source.webURL {
@@ -2064,11 +2104,16 @@ private struct CitationSourcesSheet: View {
                 }
             }
             if !source.snippet.isEmpty {
-                Text(source.snippet)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 10) {
+                    Capsule().fill(CompanionPalette.primary.opacity(0.5)).frame(width: 3)
+                    Text(source.snippet)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
             if let docID = source.knowledgeDocID {
                 HStack(spacing: 10) {
@@ -2109,13 +2154,30 @@ private struct CitationSourcesSheet: View {
                 .padding(.top, 2)
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
+        .liquidSurface(radius: 20, highlighted: focused)
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(focused ? CompanionPalette.primary : CompanionPalette.border, lineWidth: focused ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(focused ? CompanionPalette.primary : Color.clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
         )
+    }
+
+    /// The card's eyebrow: the domain (or 个人知识库) in small capitals beside its initial badge.
+    private func citationEyebrow(_ source: CitationSource) -> some View {
+        HStack(spacing: 6) {
+            if source.isKnowledge {
+                Image(systemName: "books.vertical.fill").font(.system(size: 10))
+            } else {
+                DomainBadge(domain: source.displayDomain, size: 14)
+            }
+            Text((source.isKnowledge ? "个人知识库" : source.displayDomain).uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.8)
+                .lineLimit(1)
+        }
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -2131,8 +2193,8 @@ private struct FollowupChipsRow: View {
                 ForEach(suggestions, id: \.self) { prompt in
                     Button { onSelect(prompt) } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 11))
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(CompanionPalette.primary)
                                 .accessibilityHidden(true)
                             Text(prompt)

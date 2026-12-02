@@ -246,3 +246,18 @@ struct GradientBadge: View {
             .overlay(Capsule().strokeBorder(CompanionPalette.rimHighlight.opacity(0.6), lineWidth: 0.5))
     }
 }
+
+/// Groups glass surfaces so iOS 26 can blend and morph them together; a no-op before iOS 26.
+@MainActor
+struct GlassGroup: ViewModifier {
+    var spacing: CGFloat? = nil
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+    }
+}
