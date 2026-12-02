@@ -1063,7 +1063,7 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
       {conversations.length > 0 && (
         <div className="px-4 pb-2">
           <div className="relative flex items-center">
-            <Search className="c-muted pointer-events-none absolute left-3.5 h-4 w-4" aria-hidden="true" />
+            <Search className="c-muted pointer-events-none absolute left-3.5 z-10 h-4 w-4" aria-hidden="true" />
             <input
               type="search"
               value={query}
@@ -1107,7 +1107,7 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
           <p className="c-muted text-[14px]">没有找到匹配「{query.trim()}」的帮手或群聊。</p>
         </div>
       )}
-      <ul className="c-divider divide-y">
+      <ul className="flex flex-col gap-2 px-4" data-testid="helpers-conversation-list">
         {filteredConversations.map((row) => {
           const last = row.kind === "helper" ? row.helper.last : row.group.last;
           const unread = !!last && last.who !== "我" && last.at > seenAt(row.chat);
@@ -1125,8 +1125,8 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
           return (
             <SwipeRow
               key={row.id}
-              rounded=""
-              className="c-pressable items-center gap-3 px-4 py-3"
+              rounded="rounded-[20px]"
+              className="c-card c-pressable min-h-[72px] items-center gap-3 rounded-[20px] px-3.5 py-3"
               swiped={swiped === row.id}
               onSwipe={(open) => setSwiped(open ? row.id : null)}
               onOpen={() => onOpenChat(row.chat)}
@@ -1136,7 +1136,15 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
                 setDeleting(row.kind === "helper" ? { kind: "helper", id: row.id, name: row.helper.name } : { kind: "group", id: row.id, name: row.group.name });
               }}
             >
-              <span className="relative shrink-0">
+              {/* Avatar with a soft status ring: glowing in the primary color while it works. */}
+              <span
+                className={cn("relative shrink-0 rounded-full", row.kind === "group" && "rounded-[30%]")}
+                style={{
+                  boxShadow: working
+                    ? "0 0 0 2px var(--c-surface), 0 0 0 4px var(--c-primary), 0 0 16px 2px var(--c-accent-soft)"
+                    : "0 0 0 2px var(--c-surface), 0 0 0 3.5px var(--c-fill)",
+                }}
+              >
                 {row.kind === "helper" ? (
                   <Avatar emoji={row.helper.emoji} avatar={row.helper.avatar} size={48} />
                 ) : (
@@ -1150,16 +1158,32 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
                   />
                 )}
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-baseline gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[16.5px] font-semibold">
-                    {row.kind === "helper" ? row.helper.name : row.group.name}
-                    {row.kind === "group" && <span className="c-muted font-normal">（{row.group.members.length + 1}）</span>}
-                  </span>
-                  {last && <span className="c-muted shrink-0 text-[12px]">{chatTime(last.at)}</span>}
+              <span className="min-w-0 flex-1" data-testid={`helper-row-${row.kind}`}>
+                <span className="flex items-center gap-1.5">
+                  <span className="min-w-0 truncate text-[16px] font-semibold">{row.kind === "helper" ? row.helper.name : row.group.name}</span>
+                  {row.kind === "group" && (
+                    <span
+                      className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                      style={{ background: "var(--c-segment)", color: "var(--c-text-muted)" }}
+                      data-testid="helper-row-group-badge"
+                    >
+                      群聊 · {row.group.members.length + 1}人
+                    </span>
+                  )}
+                  {working && (
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                      style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                      data-testid="helper-row-working-badge"
+                    >
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full motion-reduce:animate-none" style={{ background: "var(--c-primary)" }} aria-hidden="true" />
+                      工作中
+                    </span>
+                  )}
+                  {last && <span className="c-muted ml-auto shrink-0 pl-1 text-[12px] tabular-nums">{chatTime(last.at)}</span>}
                 </span>
                 <span
-                  className={cn("block truncate text-[14px]", !working && "c-muted")}
+                  className={cn("mt-0.5 block truncate text-[14px]", !working && "c-muted")}
                   style={working ? { color: "var(--c-primary)" } : undefined}
                 >
                   {preview}
@@ -1196,15 +1220,26 @@ export function HelpersScreen({ active, onOpenChat }: { active: boolean; onOpenC
             <MessageCircle className="h-4 w-4" /> {idea.trim() ? "建好，让它出个方案" : "聊着设定一个新帮手"}
           </button>
           {unused.length > 0 && <p className="c-muted px-1 pt-2 text-[13px]">或者从这些开始</p>}
-          {unused.map((t) => (
-            <button key={t.name} type="button" onClick={() => void make(() => changeHelper(client, "create", t))} className="c-card c-pressable flex items-center gap-3 rounded-2xl p-3 text-left">
-              <Avatar emoji={t.emoji} size={40} />
-              <span className="min-w-0 flex-1">
-                <span className="block text-[15px] font-semibold">{t.name}</span>
-                <span className="c-muted block truncate text-[13px]">{t.title}</span>
-              </span>
-            </button>
-          ))}
+          {unused.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="helper-template-grid">
+              {unused.map((t) => (
+                <button
+                  key={t.name}
+                  type="button"
+                  onClick={() => void make(() => changeHelper(client, "create", t))}
+                  data-testid="helper-template-card"
+                  className="c-card c-card-interactive c-pressable flex min-h-[64px] min-w-0 items-center gap-3 rounded-[18px] p-3 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transform-none motion-reduce:transition-none"
+                >
+                  <Avatar emoji={t.emoji} size={40} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold">{t.name}</span>
+                    <span className="c-muted block truncate text-[13px]">{t.title}</span>
+                  </span>
+                  <Plus className="c-muted h-4 w-4 shrink-0" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </MuseSheet>
 

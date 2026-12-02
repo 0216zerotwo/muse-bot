@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, BookPlus, Check, FileText, FolderOpen, Loader2, Music, Play } from "lucide-react";
+import {
+  AlertCircle,
+  BookPlus,
+  Check,
+  FileArchive,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  Globe,
+  Loader2,
+  Music,
+  Play,
+  Presentation,
+  type LucideIcon,
+} from "lucide-react";
 
 import { useClient } from "@/providers/ClientProvider";
 
@@ -12,7 +27,7 @@ import {
   type CreationKind,
   type CreationsPayload,
 } from "./companion-api";
-import { isKnowledgeImportable } from "./fileKinds";
+import { fileKind, isKnowledgeImportable, type FileKind } from "./fileKinds";
 import { KnowledgeVault } from "./KnowledgeVault";
 import { SkeletonGrid } from "./Skeleton";
 import { PageTitle } from "./TabViews";
@@ -59,6 +74,64 @@ function extensionLabel(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toUpperCase() : "文件";
 }
+
+/** 文件行图标的柔和类型色：低饱和底色 + 同色相图标，亮/暗两种主题下都清晰可辨。 */
+type FileTone = "pdf" | "sheet" | "code" | "word" | "slides" | "text" | "web" | "audio" | "archive" | "other";
+
+const TONE_HUE: Record<Exclude<FileTone, "other">, string> = {
+  pdf: "#e5484d",
+  sheet: "#30a46c",
+  code: "#3e63dd",
+  word: "#0090ff",
+  slides: "#f76b15",
+  text: "#8e4ec6",
+  web: "#12a594",
+  audio: "#d6409f",
+  archive: "#a18072",
+};
+
+const TONE_ICON: Record<FileTone, LucideIcon> = {
+  pdf: FileText,
+  sheet: FileSpreadsheet,
+  code: FileCode,
+  word: FileText,
+  slides: Presentation,
+  text: FileText,
+  web: Globe,
+  audio: Music,
+  archive: FileArchive,
+  other: FileText,
+};
+
+const KIND_TONE: Partial<Record<FileKind, FileTone>> = {
+  pdf: "pdf",
+  table: "sheet",
+  sheet: "sheet",
+  code: "code",
+  svg: "code",
+  mermaid: "code",
+  word: "word",
+  slides: "slides",
+  markdown: "text",
+  text: "text",
+  web: "web",
+  audio: "audio",
+  archive: "archive",
+};
+
+function fileTone(item: Pick<Creation, "kind" | "name">): FileTone {
+  if (item.kind === "audio") return "audio";
+  return KIND_TONE[fileKind(item.name)] ?? "other";
+}
+
+function fileToneStyle(tone: FileTone): { background: string; color: string } {
+  if (tone === "other") return { background: "var(--c-accent-soft)", color: "var(--c-primary)" };
+  const hue = TONE_HUE[tone];
+  return { background: `color-mix(in srgb, ${hue} 14%, transparent)`, color: hue };
+}
+
+/** 选中分段的立体白卡阴影（轨道用 --c-segment，滑块用 --c-segment-on）。 */
+const SEGMENT_ON_SHADOW = "shadow-[0_1px_2px_rgb(0_0_0/0.08),0_4px_12px_rgb(0_0_0/0.06)]";
 
 export function appendUrlParam(rawUrl: string, key: string, value: string): string {
   const hashAt = rawUrl.indexOf("#");
@@ -198,37 +271,38 @@ export function CreationsView({
         <div
           role="tablist"
           aria-label="资源库视图"
-          className="grid grid-cols-2 rounded-2xl p-1"
+          data-testid="creations-section-tabs"
+          className="grid grid-cols-2 gap-1 rounded-2xl p-1 shadow-[inset_0_1px_2px_rgb(0_0_0/0.06)]"
           style={{ background: "var(--c-segment)" }}
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === "creations"}
-            onClick={() => setSection("creations")}
-            className="c-pressable min-h-10 rounded-[13px] text-[14px] font-semibold transition-colors"
-            style={
-              section === "creations"
-                ? { background: "var(--c-segment-on)", color: "var(--c-text)" }
-                : { color: "var(--c-text-muted)" }
-            }
-          >
-            作品归档
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === "knowledge"}
-            onClick={() => setSection("knowledge")}
-            className="c-pressable min-h-10 rounded-[13px] text-[14px] font-semibold transition-colors"
-            style={
-              section === "knowledge"
-                ? { background: "var(--c-segment-on)", color: "var(--c-text)" }
-                : { color: "var(--c-text-muted)" }
-            }
-          >
-            知识库
-          </button>
+          {(
+            [
+              { key: "creations", label: "作品归档" },
+              { key: "knowledge", label: "知识库" },
+            ] as const
+          ).map(({ key, label }) => {
+            const selected = section === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-state={selected ? "active" : "inactive"}
+                onClick={() => setSection(key)}
+                className={`c-pressable min-h-10 rounded-[13px] text-[14px] font-semibold transition-[background-color,color,box-shadow] duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[color:var(--c-primary)] ${
+                  selected ? SEGMENT_ON_SHADOW : "hover:opacity-80"
+                }`}
+                style={
+                  selected
+                    ? { background: "var(--c-segment-on)", color: "var(--c-text)" }
+                    : { color: "var(--c-text-muted)" }
+                }
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -325,7 +399,7 @@ export function CreationsView({
                   <section key={group.day} aria-label={group.day}>
                     <h3 className="c-muted px-5 pb-2 text-[13px] font-medium">{group.day}</h3>
                     {media.length > 0 && (
-                      <ul className="grid grid-cols-3 gap-1 px-4">
+                      <ul className="grid grid-cols-2 gap-2 px-4 sm:grid-cols-3" data-testid="creations-media-grid">
                         {media.map((item) => (
                           <li key={item.id}>
                             <MediaTile item={item} onOpen={() => setViewing(shown.indexOf(item))} />
@@ -334,7 +408,10 @@ export function CreationsView({
                       </ul>
                     )}
                     {files.length > 0 && (
-                      <ul className={`c-card mx-4 overflow-hidden rounded-2xl ${media.length ? "mt-2" : ""}`}>
+                      <ul
+                        className={`c-card mx-4 overflow-hidden rounded-[18px] ${media.length ? "mt-2.5" : ""}`}
+                        data-testid="creations-file-list"
+                      >
                         {files.map((item) => (
                           <li key={item.id} className="border-b last:border-b-0" style={{ borderColor: "var(--c-border)" }}>
                             <FileRow
@@ -371,29 +448,57 @@ export function CreationsView({
 }
 
 function MediaTile({ item, onOpen }: { item: Creation; onOpen: () => void }) {
+  const isVideo = item.kind === "video";
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`${item.kind === "video" ? "视频" : "图片"}：${item.title}`}
-      className="c-pressable relative block aspect-square w-full overflow-hidden rounded-lg"
+      aria-label={`${isVideo ? "视频" : "图片"}：${item.title}`}
+      data-testid="creations-media-tile"
+      className="c-pressable group relative block aspect-square w-full overflow-hidden rounded-[14px] shadow-[0_1px_2px_rgb(0_0_0/0.06)] outline-none ring-1 ring-inset ring-[color:var(--c-border)] focus-visible:ring-2 focus-visible:ring-[color:var(--c-primary)]"
       style={{ background: "var(--c-segment)" }}
     >
       {/* Pictures: a small copy from the server (the originals are 1–2 MB each). */}
-      {item.kind === "image" ? (
-        <img src={item.url ? appendUrlParam(item.url, "thumb", "1") : undefined} alt="" loading="lazy" className="h-full w-full object-cover" />
+      {!isVideo ? (
+        <>
+          <img
+            src={item.url ? appendUrlParam(item.url, "thumb", "1") : undefined}
+            alt=""
+            loading="lazy"
+            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.04] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
+          />
+          {/* Hover / keyboard-focus caption: a bottom gradient with the picture's title. */}
+          <span
+            data-testid="creations-media-caption"
+            className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent px-2 pb-1.5 pt-7 text-left text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none"
+            aria-hidden="true"
+          >
+            <span className="line-clamp-2 text-[12px] font-medium leading-snug [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
+              {item.title}
+            </span>
+          </span>
+        </>
       ) : (
         <>
           {/* The first frame stands in for a thumbnail. */}
-          <video src={`${item.url}#t=0.1`} preload="metadata" muted playsInline className="h-full w-full object-cover" />
+          <video
+            src={`${item.url}#t=0.1`}
+            preload="metadata"
+            muted
+            playsInline
+            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.04] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
+          />
           {/* Videos look alike as a first frame (a look's motion clips most of all): its name
               underneath tells them apart, and the play mark stays out of the face. */}
           <span
-            className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/65 to-transparent px-1.5 pb-1 pt-4 text-left text-white"
+            data-testid="creations-media-caption"
+            className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/70 via-black/30 to-transparent px-2 pb-1.5 pt-6 text-left text-white"
             aria-hidden="true"
           >
-            <Play className="h-3 w-3 shrink-0" fill="currentColor" />
-            <span className="truncate text-[11px] font-medium leading-tight">{item.title.split("：")[0]}</span>
+            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/25 backdrop-blur-sm">
+              <Play className="h-2.5 w-2.5" fill="currentColor" />
+            </span>
+            <span className="truncate text-[11.5px] font-medium leading-tight">{item.title.split("：")[0]}</span>
           </span>
         </>
       )}
@@ -416,12 +521,23 @@ function FileRow({
   imported: boolean;
   onImport: () => void;
 }) {
-  const Icon = item.kind === "audio" ? Music : FileText;
+  const tone = fileTone(item);
+  const Icon = TONE_ICON[tone];
   return (
     <div className="flex min-h-16 items-center gap-2 pr-3">
-      <button type="button" onClick={onOpen} className="c-pressable flex min-h-16 min-w-0 flex-1 items-center gap-3 px-3.5 py-2.5 text-left">
-        <span className="c-primary grid h-10 w-10 shrink-0 place-items-center rounded-xl" aria-hidden="true">
-          <Icon className="h-5 w-5" />
+      <button
+        type="button"
+        onClick={onOpen}
+        className="c-pressable flex min-h-16 min-w-0 flex-1 items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[color:var(--c-fill)] motion-reduce:transition-none"
+      >
+        <span
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-xl ring-1 ring-inset ring-black/[0.04]"
+          style={fileToneStyle(tone)}
+          data-testid="creation-file-icon"
+          data-tone={tone}
+          aria-hidden="true"
+        >
+          <Icon className="h-5 w-5" strokeWidth={1.9} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -447,7 +563,7 @@ function FileRow({
           disabled={importing}
           onClick={onImport}
           aria-label={imported ? `重新导入并覆盖「${item.title}」到知识库` : `将「${item.title}」加入知识库`}
-          className="c-pressable inline-flex min-h-9 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium disabled:opacity-50"
+          className="c-pressable inline-flex min-h-10 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium disabled:opacity-50"
           style={
             imported
               ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }

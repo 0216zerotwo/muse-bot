@@ -83,6 +83,29 @@ interface PaletteItem {
   icon: ReactNode;
   run: () => void;
   hit?: ChatSearchHit;
+  /** 可选快捷键提示（右侧键帽）。 */
+  shortcut?: string;
+}
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+}
+
+/** Raycast 风格键帽。 */
+function Keycap({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return (
+    <kbd
+      className={`c-muted inline-flex h-5 min-w-5 items-center justify-center rounded-[6px] border px-1 font-sans text-[10.5px] font-medium leading-none ${className}`}
+      style={{
+        borderColor: "var(--c-border)",
+        background: "color-mix(in srgb, var(--c-surface) 70%, transparent)",
+        boxShadow: "inset 0 -1px 0 var(--c-border)",
+      }}
+    >
+      {children}
+    </kbd>
+  );
 }
 
 function escapeRegExp(text: string): string {
@@ -214,6 +237,8 @@ export function CommandPalette({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const isDark = resolveCurrentlyDark();
+  const isApple = useMemo(() => isApplePlatform(), []);
+  const newSideShortcut = isApple ? "⌘⇧O" : "Ctrl⇧O";
 
   const screenId = useBackKey(onClose, true);
   useDialogFocus(panelRef, true, screenId);
@@ -520,6 +545,7 @@ export function CommandPalette({
       detail: "Cmd/Ctrl+Shift+O · 开一个独立主题对话",
       keywords: "新建 旁聊 new side chat",
       icon: <Plus className="h-4 w-4" aria-hidden="true" />,
+      shortcut: newSideShortcut,
       run: () => {
         onClose();
         onNewSideChat();
@@ -617,6 +643,7 @@ export function CommandPalette({
     onSelectTab,
     onToggleTheme,
     onUsePrompt,
+    newSideShortcut,
     sideChats,
     snippets,
   ]);
@@ -687,7 +714,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-3 pt-[10vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-3 pt-[10vh] backdrop-blur-[3px]"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -698,10 +725,16 @@ export function CommandPalette({
         aria-modal="true"
         aria-label="全局指令面板"
         onKeyDown={handleKeyDown}
-        className="c-card c-rise flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-[24px] shadow-2xl"
+        data-testid="command-palette-panel"
+        className="c-glass-panel c-rise flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-[24px] border backdrop-blur-2xl"
+        style={{
+          borderColor: "var(--c-border)",
+          background: "var(--c-sheen), color-mix(in srgb, var(--c-surface) 82%, transparent)",
+          boxShadow: "inset 0 1px 0 var(--c-rim), 0 24px 64px -12px rgb(0 0 0 / 0.35), 0 4px 16px rgb(0 0 0 / 0.08)",
+        }}
       >
-        <div className="flex items-center gap-2.5 border-b px-4 py-3" style={{ borderColor: "var(--c-hairline)" }}>
-          <Search className="c-muted h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+        <div className="flex items-center gap-2.5 border-b px-4 py-3.5" style={{ borderColor: "var(--c-hairline)" }}>
+          <Search className="c-muted h-[18px] w-[18px] shrink-0" aria-hidden="true" />
           <input
             ref={inputRef}
             type="search"
@@ -709,7 +742,7 @@ export function CommandPalette({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索全部对话、切换页面或执行指令…"
             aria-label="搜索对话或输入指令"
-            className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--c-text-muted)]"
+            className="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-[color:var(--c-text-muted)] sm:text-[15.5px]"
           />
           {query && (
             <button
@@ -721,9 +754,14 @@ export function CommandPalette({
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
-          <kbd className="c-muted hidden rounded-md border px-1.5 py-0.5 text-[11px] sm:inline-block" style={{ borderColor: "var(--c-border)" }}>
-            Esc
-          </kbd>
+          <span
+            className="hidden shrink-0 items-center gap-1 sm:inline-flex"
+            data-testid="command-palette-shortcut"
+            title={`${newSideShortcut} 随时新开旁聊`}
+          >
+            <Keycap>{newSideShortcut}</Keycap>
+            <span className="c-muted text-[11px]">新旁聊</span>
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2" style={{ borderColor: "var(--c-hairline)" }}>
@@ -735,8 +773,8 @@ export function CommandPalette({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => setScope(option.id)}
-                className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                  selected ? "c-primary" : "c-pressable c-muted"
+                className={`min-h-7 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                  selected ? "c-primary" : "c-pressable c-muted hover:text-om-fg"
                 }`}
                 style={selected ? undefined : { background: "var(--c-fill)" }}
               >
@@ -756,7 +794,7 @@ export function CommandPalette({
           ) : (
             groupedSections.map(([section, entries]) => (
               <div key={section} className="mb-2 last:mb-0">
-                <p className="c-muted px-3 py-1 text-[11.5px] font-semibold uppercase tracking-wide">{section}</p>
+                <p className="c-muted px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.06em]">{section}</p>
                 <div className="flex flex-col gap-0.5">
                   {entries.map(({ item, index }) => {
                     const active = index === activeIndex;
@@ -769,14 +807,24 @@ export function CommandPalette({
                         data-palette-index={index}
                         onMouseEnter={() => setActiveIndex(index)}
                         onClick={item.run}
-                        className="flex w-full items-start gap-3 rounded-2xl px-3 py-2 text-left transition-colors"
+                        className="relative flex w-full items-start gap-3 rounded-[14px] px-3 py-2 text-left transition-colors duration-100 motion-reduce:transition-none"
                         style={
                           active
-                            ? { background: "color-mix(in srgb, var(--c-primary) 13%, transparent)" }
+                            ? {
+                                background: "color-mix(in srgb, var(--c-primary) 12%, transparent)",
+                                boxShadow: "inset 0 0 0 0.5px color-mix(in srgb, var(--c-primary) 22%, transparent)",
+                              }
                             : undefined
                         }
                       >
-                        <span className="c-muted mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-xl" style={{ background: "var(--c-fill)" }}>
+                        <span
+                          className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-[9px]"
+                          style={
+                            active
+                              ? { background: "color-mix(in srgb, var(--c-primary) 16%, transparent)", color: "var(--c-primary)" }
+                              : { background: "var(--c-fill)", color: "var(--c-text-muted)" }
+                          }
+                        >
                           {item.icon}
                         </span>
                         <span className="min-w-0 flex-1">
@@ -791,6 +839,9 @@ export function CommandPalette({
                             </span>
                           )}
                         </span>
+                        {item.shortcut && (
+                          <Keycap className="mt-1 hidden shrink-0 sm:inline-flex">{item.shortcut}</Keycap>
+                        )}
                         {active && <CornerDownLeft className="c-muted mt-1.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                       </button>
                     );
@@ -799,6 +850,33 @@ export function CommandPalette({
               </div>
             ))
           )}
+        </div>
+
+        <div
+          data-testid="command-palette-hints"
+          aria-hidden="true"
+          className="c-muted hidden shrink-0 items-center gap-3 border-t px-4 py-2 text-[11px] sm:flex"
+          style={{ borderColor: "var(--c-hairline)", background: "color-mix(in srgb, var(--c-fill) 45%, transparent)" }}
+        >
+          <span className="inline-flex items-center gap-1">
+            <Keycap>↑</Keycap>
+            <Keycap>↓</Keycap>
+            移动
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1">
+            <Keycap>↵</Keycap>
+            执行
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1">
+            <Keycap>Esc</Keycap>
+            关闭
+          </span>
+          <span className="ml-auto inline-flex items-center gap-1">
+            <Keycap>{isApple ? "⌘K" : "Ctrl K"}</Keycap>
+            唤起面板
+          </span>
         </div>
       </div>
     </div>

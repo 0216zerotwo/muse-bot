@@ -616,6 +616,87 @@ def _run_browser_suite(base_url: str, tmp_dir: Path) -> None:
             canvas_pane.get_by_role("button", name="存入资源库").click()
             canvas_pane.get_by_role("button", name="已存入资源库").wait_for(state="visible", timeout=10_000)
             dirty_badge.wait_for(state="hidden", timeout=5_000)
+
+            # (c.1b) Draggable split canvas: artifact-resize-handle keyboard (WCAG), pointer drag,
+            #        localStorage persistence, double-click reset, and expand toggle preserved
+            print("[step c.1b] Verifying artifact-resize-handle keyboard + pointer drag resizing...", flush=True)
+            resize_handle = canvas_pane.locator("xpath=..").get_by_test_id("artifact-resize-handle")
+            resize_handle.wait_for(state="visible", timeout=5_000)
+            assert resize_handle.get_attribute("role") == "separator", "Resize handle must be role=separator"
+            assert resize_handle.get_attribute("aria-orientation") == "vertical"
+            assert resize_handle.get_attribute("aria-label") == "调整画布宽度"
+            assert resize_handle.get_attribute("aria-valuemin") == "32"
+            assert resize_handle.get_attribute("aria-valuemax") == "78"
+            assert resize_handle.get_attribute("tabindex") == "0", "Resize handle must be keyboard focusable"
+            canvas_pane.get_by_test_id("artifact-expand-toggle").wait_for(state="visible", timeout=5_000)
+
+            def _handle_value() -> int:
+                return int(resize_handle.get_attribute("aria-valuenow") or "0")
+
+            def _wait_handle_value(expected: int, label: str) -> None:
+                deadline = time.time() + 5
+                while time.time() < deadline:
+                    if _handle_value() == expected:
+                        return
+                    page.wait_for_timeout(50)
+                raise AssertionError(f"{label}: expected aria-valuenow={expected}, got {_handle_value()}")
+
+            def _pane_width_ratio() -> float:
+                return float(
+                    canvas_pane.evaluate(
+                        "el => { const w = el.parentElement; return w.getBoundingClientRect().width"
+                        " / w.parentElement.getBoundingClientRect().width * 100; }"
+                    )
+                )
+
+            default_width = _handle_value()
+            assert 32 <= default_width <= 78, f"Unexpected default canvas width: {default_width}"
+            resize_handle.focus()
+            page.keyboard.press("ArrowLeft")
+            _wait_handle_value(min(78, default_width + 4), "ArrowLeft widens canvas by 4%")
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("ArrowRight")
+            _wait_handle_value(max(32, default_width - 4), "ArrowRight narrows canvas by 4%")
+            page.keyboard.press("Home")
+            _wait_handle_value(32, "Home jumps to minimum width")
+            page.wait_for_timeout(300)  # let the width transition settle
+            assert abs(_pane_width_ratio() - 32) <= 3, f"Canvas should occupy ~32%, got {_pane_width_ratio():.1f}%"
+            page.keyboard.press("End")
+            _wait_handle_value(78, "End jumps to maximum width")
+            page.wait_for_timeout(300)
+            assert abs(_pane_width_ratio() - 78) <= 3, f"Canvas should occupy ~78%, got {_pane_width_ratio():.1f}%"
+            stored_pct = page.evaluate("() => window.localStorage.getItem('companion.artifact-width-pct')")
+            assert stored_pct is not None and abs(float(stored_pct) - 78) < 0.5, f"Width not persisted: {stored_pct!r}"
+
+            # Pointer drag: from 50% drag the separator ~128px to the left -> canvas grows
+            page.keyboard.press("Home")
+            _wait_handle_value(32, "Reset to minimum before drag")
+            page.wait_for_timeout(300)
+            handle_box = resize_handle.bounding_box()
+            assert handle_box is not None, "Resize handle must have a bounding box"
+            grab_x = handle_box["x"] + handle_box["width"] / 2
+            grab_y = handle_box["y"] + handle_box["height"] / 2
+            page.mouse.move(grab_x, grab_y)
+            page.mouse.down()
+            page.mouse.move(grab_x - 64, grab_y, steps=6)
+            canvas_pane.get_by_test_id("artifact-drag-shield").wait_for(state="attached", timeout=3_000)
+            assert canvas_pane.locator("xpath=..").get_attribute("data-resizing") == "true"
+            page.mouse.move(grab_x - 128, grab_y, steps=6)
+            page.mouse.up()
+            canvas_pane.get_by_test_id("artifact-drag-shield").wait_for(state="detached", timeout=3_000)
+            dragged_width = _handle_value()
+            assert dragged_width > 36, f"Pointer drag should widen the canvas, got aria-valuenow={dragged_width}"
+            dragged_stored = page.evaluate("() => window.localStorage.getItem('companion.artifact-width-pct')")
+            assert dragged_stored is not None and abs(float(dragged_stored) - dragged_width) <= 1, (
+                f"Dragged width not persisted: stored={dragged_stored!r} handle={dragged_width}"
+            )
+
+            # Double-click resets to the default split width and clears persistence
+            resize_handle.dblclick()
+            _wait_handle_value(default_width, "Double-click restores default width")
+            assert page.evaluate("() => window.localStorage.getItem('companion.artifact-width-pct')") is None
+            watchdog.assert_clean("c1b-canvas-resize-handle")
+
             canvas_pane.get_by_role("button", name="关闭画布").click()
             canvas_pane.wait_for(state="hidden", timeout=5_000)
             watchdog.assert_clean("c1-canvas-split-and-save")

@@ -43,7 +43,7 @@ function folderColorDot(color?: string): string {
 }
 
 const HOLD_MS = 450;
-const ROW_PX = 56;
+const ROW_PX = 46; // h-11 (44px) + gap-0.5 (2px)
 
 /** Tab rows: a tap opens one; holding one picks it up, dragging moves it, letting go puts it there. */
 function TabList({
@@ -135,16 +135,40 @@ function TabList({
               }}
               onContextMenu={(event) => event.preventDefault()}
               aria-current={active ? "page" : undefined}
-              className="flex h-14 w-full select-none items-center gap-4 rounded-full px-4 text-left text-[18px] transition-[background,box-shadow,transform] duration-150"
+              className={`relative flex h-11 w-full select-none items-center gap-3 rounded-2xl px-3 text-left text-[14.5px] transition-[background,box-shadow,transform] duration-150 motion-reduce:transition-none ${
+                active ? "font-semibold" : "font-medium hover:bg-[var(--c-fill)]"
+              }`}
               style={{
-                background: active || lifted ? "var(--c-fill)" : undefined,
+                background: lifted
+                  ? "var(--c-surface)"
+                  : active
+                    ? "color-mix(in srgb, var(--c-primary) 9%, transparent)"
+                    : undefined,
                 boxShadow: lifted ? "var(--c-shadow)" : undefined,
                 transform: lifted ? "scale(1.02)" : undefined,
                 WebkitTouchCallout: "none",
                 touchAction: drag ? "none" : "pan-y",
               }}
             >
-              <span className="grid h-7 w-7 place-items-center">{meta.icon(false)}</span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  data-testid="drawer-tab-active-bar"
+                  className="absolute inset-y-2.5 left-0 w-[3px] rounded-full"
+                  style={{ background: "var(--c-primary)" }}
+                />
+              )}
+              <span
+                aria-hidden="true"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] [&>svg]:h-[18px] [&>svg]:w-[18px]"
+                style={
+                  active
+                    ? { background: "color-mix(in srgb, var(--c-primary) 15%, transparent)", color: "var(--c-primary)" }
+                    : { background: "var(--c-fill)", color: "var(--c-text-muted)" }
+                }
+              >
+                {meta.icon(active)}
+              </span>
               {meta.label}
             </button>
           </li>
@@ -663,7 +687,7 @@ export function MuseDrawer({
             role="checkbox"
             aria-checked={isChecked}
             onClick={() => toggleSelectChat(chat.chatId)}
-            className="c-pressable flex min-h-11 w-full items-center gap-2.5 rounded-[20px] px-3 py-1.5 text-left transition-colors"
+            className="c-pressable flex min-h-10 w-full items-center gap-2.5 rounded-2xl px-3 py-1.5 text-left transition-colors"
             style={isChecked ? { background: "var(--c-accent-soft)" } : undefined}
           >
             <span
@@ -684,7 +708,7 @@ export function MuseDrawer({
                 aria-hidden="true"
               />
             )}
-            <span className={`min-w-0 flex-1 truncate ${archivedRow ? "text-[15.5px]" : "text-[16.5px]"} leading-snug`}>
+            <span className={`min-w-0 flex-1 truncate ${archivedRow ? "text-[13.5px]" : "text-[14.5px]"} leading-snug`}>
               {label(chat)}
             </span>
           </button>
@@ -695,6 +719,8 @@ export function MuseDrawer({
     return (
       <SwipeRow
         key={chat.chatId}
+        className="min-h-10 flex-col justify-center rounded-2xl px-3 py-2"
+        rounded="rounded-2xl"
         active={activeChatId === chat.chatId}
         swiped={swiped === chat.chatId}
         onSwipe={(isOpen) => setSwiped(isOpen ? chat.chatId : null)}
@@ -763,7 +789,7 @@ export function MuseDrawer({
               [草稿]
             </span>
           )}
-          <span className={`min-w-0 flex-1 truncate ${archivedRow ? "text-[16px]" : "text-[18px]"} leading-snug`}>
+          <span className={`min-w-0 flex-1 truncate ${archivedRow ? "text-[13.5px]" : "text-[14.5px]"} leading-snug`}>
             {label(chat)}
           </span>
         </span>
@@ -781,14 +807,20 @@ export function MuseDrawer({
       />
       <aside
         ref={drawer}
-        className="fixed inset-y-0 left-0 z-50 flex w-[82vw] max-w-[360px] flex-col transition-transform duration-300 ease-out"
-        style={{ background: "var(--c-bg)", transform: open ? "translateX(0)" : "translateX(-102%)", paddingTop: "max(env(safe-area-inset-top), 16px)" }}
+        className="c-glass-panel fixed inset-y-0 left-0 z-50 flex w-[82vw] max-w-[340px] flex-col rounded-r-[28px] backdrop-blur-2xl transition-transform duration-300 ease-out motion-reduce:transition-none"
+        style={{
+          // 毛玻璃侧栏：比通用玻璃稍密以保证文字可读，右缘细边 + 柔和投影把它从内容上托起。
+          background: "var(--c-sheen), color-mix(in srgb, var(--c-bg) 84%, transparent)",
+          boxShadow: "inset -0.5px 0 0 var(--c-border), inset 0 1px 0 var(--c-rim), 18px 0 48px -16px rgb(0 0 0 / 0.22)",
+          transform: open ? "translateX(0)" : "translateX(-102%)",
+          paddingTop: "max(env(safe-area-inset-top), 12px)",
+        }}
         aria-label="侧栏"
         aria-hidden={!open}
       >
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-          <div className="flex items-center justify-between gap-2 px-3 pb-6 pt-8">
-            <h1 className="min-w-0 truncate text-[32px] font-bold leading-tight">{name}</h1>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4">
+          <div className="flex items-center justify-between gap-2 px-2 pb-4 pt-5">
+            <h1 className="min-w-0 truncate text-[22px] font-bold leading-tight tracking-[-0.015em]">{name}</h1>
             {onExportCurrentChat && (
               <div ref={exportMenuRef} className="relative shrink-0">
                 <button
@@ -798,8 +830,7 @@ export function MuseDrawer({
                   aria-haspopup="menu"
                   aria-expanded={exportMenuOpen}
                   onClick={() => setExportMenuOpen((prev) => !prev)}
-                  className="c-pressable flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[12.5px] font-medium"
-                  style={{ background: "var(--c-fill)" }}
+                  className="c-pressable flex h-8 shrink-0 items-center gap-1 rounded-full border border-om-border px-2.5 text-[12px] font-medium hover:bg-[var(--c-fill)]"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   导出
@@ -839,8 +870,10 @@ export function MuseDrawer({
               </div>
             )}
           </div>
-          <p className="c-muted px-3 text-[13px] font-medium">选项卡</p>
-          <p className="c-muted px-3 pb-3 pt-1 text-[15px]">你可以长按来重新排序</p>
+          <div className="flex items-baseline justify-between gap-2 px-2 pb-1.5">
+            <p className="c-muted text-[12px] font-semibold tracking-wide">选项卡</p>
+            <p className="c-muted text-[11.5px]">你可以长按来重新排序</p>
+          </div>
           <TabList
             order={order}
             current={activeChatId ? null : current}
@@ -857,17 +890,24 @@ export function MuseDrawer({
                 onOpenBookmarks();
                 onClose();
               }}
-              className="c-pressable mt-1 flex h-12 w-full items-center gap-4 rounded-full px-4 text-left text-[16.5px] font-medium"
+              className="c-pressable mt-0.5 flex h-11 w-full items-center gap-3 rounded-2xl px-3 text-left text-[14.5px] font-medium hover:bg-[var(--c-fill)]"
             >
-              <span className="grid h-7 w-7 place-items-center" aria-hidden="true">
-                <Star className="h-[22px] w-[22px]" strokeWidth={1.8} />
+              <span
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px]"
+                style={{
+                  background: "color-mix(in srgb, #f59e0b 16%, transparent)",
+                  color: "color-mix(in srgb, #d97706 85%, var(--c-text))",
+                }}
+                aria-hidden="true"
+              >
+                <Star className="h-[18px] w-[18px]" strokeWidth={1.9} />
               </span>
               我的收藏
             </button>
           )}
-          <div className="c-divider mx-3 my-4 border-t" />
-          <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-2">
-            <p className="c-muted text-[13px] font-medium">
+          <div className="c-divider mx-2 my-3 border-t" />
+          <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 pb-1.5">
+            <p className="c-muted text-[12px] font-semibold tracking-wide">
               {bulkMode ? `已选 ${selectedIds.size} 个旁聊` : "旁聊"}
             </p>
             <div className="flex items-center gap-1">
@@ -1041,18 +1081,20 @@ export function MuseDrawer({
                         data-testid={`drawer-folder-group-${folder.id}`}
                         className="flex flex-col gap-0.5"
                       >
-                        <div className="group flex items-center gap-1 rounded-xl px-2 py-1 hover:bg-[var(--c-fill)]">
+                        <div className="group flex min-h-8 items-center gap-1 rounded-xl px-2 py-1 hover:bg-[var(--c-fill)]">
                           <button
                             type="button"
                             aria-expanded={expanded}
                             onClick={() => toggleFolderCollapsed(folder.id)}
                             className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[13px] font-semibold"
                           >
-                            <Folder
-                              className="h-3.5 w-3.5 shrink-0"
-                              style={{ color: folderColorDot(folder.color) }}
+                            <span
+                              className="grid h-6 w-6 shrink-0 place-items-center rounded-[8px]"
+                              style={{ background: `color-mix(in srgb, ${folderColorDot(folder.color)} 16%, transparent)` }}
                               aria-hidden="true"
-                            />
+                            >
+                              <Folder className="h-3.5 w-3.5" style={{ color: folderColorDot(folder.color) }} />
+                            </span>
                             <span className="truncate">{folder.name}</span>
                             <span className="c-muted shrink-0 text-[11.5px] font-normal tabular-nums">
                               {folderChats.length}
@@ -1170,7 +1212,7 @@ export function MuseDrawer({
           )}
           {found && (
             <>
-              <div className="c-divider mx-3 my-4 border-t" />
+              <div className="c-divider mx-2 my-3 border-t" />
               <div className="flex items-center justify-between px-3 pb-2">
                 <p className="c-muted text-[13px] font-medium">聊天记录</p>
                 {found.hits.length > 0 && <span className="c-muted text-[12px]">{found.hits.length} 条相关</span>}
@@ -1369,10 +1411,10 @@ export function MuseDrawer({
 
         {!bulkMode && (
         <div className="flex items-center gap-2 px-3 pt-2" style={{ paddingBottom: "max(env(safe-area-inset-bottom), 14px)" }}>
-          <button type="button" onClick={onOpenSettings} aria-label="设置" className="c-float c-pressable grid h-12 w-12 shrink-0 place-items-center rounded-full">
-            <Settings className="h-6 w-6" />
+          <button type="button" onClick={onOpenSettings} aria-label="设置" className="c-float c-pressable grid h-11 w-11 shrink-0 place-items-center rounded-full">
+            <Settings className="h-5 w-5" />
           </button>
-          <label className="c-float flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full pl-4 pr-2.5">
+          <label className="c-float flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full pl-3.5 pr-2">
             {searching ? (
               <Loader2 className="c-muted h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
             ) : (
@@ -1406,9 +1448,9 @@ export function MuseDrawer({
               onClose();
             }}
             aria-label="新开旁聊"
-            className="c-float c-pressable grid h-12 w-12 shrink-0 place-items-center rounded-full"
+            className="c-float c-pressable grid h-11 w-11 shrink-0 place-items-center rounded-full"
           >
-            <SquarePen className="h-6 w-6" />
+            <SquarePen className="h-5 w-5" />
           </button>
         </div>
         )}

@@ -531,53 +531,80 @@ export function IdeasView({
           </button>
         </div>
       ) : (
-        <ul className="c-divider divide-y">
+        // 灵感墙：1 列（手机）/ 2 列（宽屏）Bento 卡片，序号 + 柔光徽章 + 主次分明的操作组。
+        <ul className="grid grid-cols-1 gap-3 px-4 pb-6 sm:grid-cols-2" data-testid="ideas-grid">
           {payload.ideas.map((idea, index) => {
             const itemKey = `${index}-${idea.title}`;
             const savedAsGoal = goalSavedKeys.has(itemKey);
             const goalBusy = goalBusyKey === itemKey;
             return (
-              <li key={itemKey} className="px-5 py-4">
-                <div className="min-w-0">
-                  <p className="text-[17px] font-semibold leading-snug">{idea.title}</p>
-                  {idea.reason && <p className="c-muted mt-1 text-[14.5px] leading-snug">{idea.reason}</p>}
+              <li
+                key={itemKey}
+                data-testid="idea-card"
+                className="c-card c-card-interactive flex min-w-0 flex-col rounded-[22px] p-4 transition duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transform-none motion-reduce:transition-none"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span
+                    className="c-muted text-[12.5px] font-semibold tabular-nums tracking-[0.12em]"
+                    data-testid="idea-card-index"
+                    aria-hidden="true"
+                  >
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <span
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full"
+                    style={{
+                      background: "var(--c-accent-soft)",
+                      color: "var(--c-primary)",
+                      boxShadow: "0 0 0 4px var(--c-fill), 0 6px 18px -6px var(--c-primary)",
+                    }}
+                    aria-hidden="true"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                  </span>
                 </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-3 min-w-0 flex-1">
+                  <p className="text-[17px] font-semibold leading-snug">{idea.title}</p>
+                  {idea.reason && <p className="c-muted mt-1.5 line-clamp-3 text-[14px] leading-relaxed">{idea.reason}</p>}
+                </div>
+                <div className="mt-4 flex flex-col gap-2">
                   <button
                     type="button"
                     onClick={() => onDo(idea.prompt)}
-                    className="c-primary inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-semibold"
+                    className="c-primary inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-full px-4 text-[14px] font-semibold"
                   >
                     <Send className="h-3.5 w-3.5" aria-hidden="true" />
                     立即去做
                   </button>
-                  {onDraft && (
+                  <div className="flex gap-2">
+                    {onDraft && (
+                      <button
+                        type="button"
+                        onClick={() => onDraft(idea.prompt)}
+                        className="c-pressable inline-flex min-h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-medium"
+                        style={{ background: "var(--c-fill)" }}
+                      >
+                        <PenLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        填入输入框
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onDraft(idea.prompt)}
-                      className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium"
+                      disabled={goalBusy || savedAsGoal}
+                      onClick={() => void promoteToGoal(idea, itemKey)}
+                      className="c-pressable inline-flex min-h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-medium disabled:opacity-65"
                       style={{ background: "var(--c-fill)" }}
                     >
-                      <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
-                      填入输入框
+                      {goalBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                      ) : savedAsGoal ? (
+                        <Check className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--c-online)" }} aria-hidden="true" />
+                      ) : (
+                        <Target className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      {savedAsGoal ? "已定为目标" : "定为目标"}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={goalBusy || savedAsGoal}
-                    onClick={() => void promoteToGoal(idea, itemKey)}
-                    className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium disabled:opacity-65"
-                    style={{ background: "var(--c-fill)" }}
-                  >
-                    {goalBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : savedAsGoal ? (
-                      <Check className="h-3.5 w-3.5" style={{ color: "var(--c-online)" }} aria-hidden="true" />
-                    ) : (
-                      <Target className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    {savedAsGoal ? "已定为目标" : "定为目标"}
-                  </button>
+                  </div>
                 </div>
               </li>
             );
