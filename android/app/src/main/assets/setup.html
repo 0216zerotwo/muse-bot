@@ -6,84 +6,432 @@
 <title>连接你的伙伴</title>
 <style>
   :root {
-    --bg: #f6f6f8; --surface: #ffffff; --text: #16161a; --muted: #6b6b75;
-    --border: #e4e4ea; --primary: #bd5a02; --danger: #d93a3a;
+    --bg: #f6f6f8;
+    --surface: #ffffff;
+    --surface-2: #faf7f4;
+    --glass-pct: 78%;
+    --soft-pct: 12%;
+    --ring-pct: 20%;
+    --surface-glass-fb: rgba(255, 254, 253, 0.78);
+    --surface-glass: var(--surface-glass-mix, var(--surface-glass-fb));
+    --text: #16161a;
+    --muted: #6b6b75;
+    --border: rgba(30, 24, 20, 0.09);
+    --rim: rgba(255, 255, 255, 0.90);
+    --rim-soft: rgba(255, 255, 255, 0.48);
+    --primary: #bd5a02;
+    --primary-2: #e07a24;
+    --primary-text: #ffffff;
+    --primary-soft-fb: rgba(189, 90, 2, 0.12);
+    --primary-soft: var(--primary-soft-mix, var(--primary-soft-fb));
+    --primary-ring-fb: rgba(189, 90, 2, 0.20);
+    --primary-ring: var(--primary-ring-mix, var(--primary-ring-fb));
+    --danger: #c83232;
+    --danger-soft: rgba(200, 50, 50, 0.10);
+    --aurora-1: rgba(230, 127, 59, 0.15);
+    --aurora-2: rgba(189, 90, 2, 0.09);
+    --halo: rgba(237, 134, 66, 0.24);
+    --shadow: 0 1px 2px rgba(24, 18, 14, 0.05), 0 8px 24px rgba(24, 18, 14, 0.07), 0 22px 48px rgba(24, 18, 14, 0.08);
+    --btn-shadow: 0 2px 6px rgba(189, 90, 2, 0.24), 0 10px 24px rgba(189, 90, 2, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.30);
+    --code-inline-bg: rgba(30, 24, 20, 0.06);
+    --code-bg: #1c1917;
+    --code-text: #f5ede6;
     color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --bg: #0f0f12; --surface: #1c1c1f; --text: #f3edea; --muted: #b5a8a1; --border: #2e2622; --primary: #ed8642; --danger: #ff6b6b; }
+    :root:not([data-theme="light"]) {
+      --bg: #0f0f12;
+      --surface: #1c1c1f;
+      --surface-2: #151519;
+      --glass-pct: 74%;
+      --soft-pct: 15%;
+      --ring-pct: 24%;
+      --surface-glass-fb: rgba(28, 28, 31, 0.76);
+      --text: #f3edea;
+      --muted: #b5a8a1;
+      --border: rgba(243, 237, 234, 0.11);
+      --rim: rgba(255, 255, 255, 0.15);
+      --rim-soft: rgba(255, 255, 255, 0.06);
+      --primary: #ed8642;
+      --primary-2: #f6a468;
+      --primary-text: #1b1511;
+      --primary-soft-fb: rgba(237, 134, 66, 0.15);
+      --primary-ring-fb: rgba(237, 134, 66, 0.24);
+      --danger: #ff6b6b;
+      --danger-soft: rgba(255, 107, 107, 0.14);
+      --aurora-1: rgba(237, 134, 66, 0.16);
+      --aurora-2: rgba(132, 118, 230, 0.10);
+      --halo: rgba(237, 134, 66, 0.26);
+      --shadow: 0 2px 4px rgba(0, 0, 0, 0.36), 0 12px 32px rgba(0, 0, 0, 0.42), 0 28px 60px rgba(0, 0, 0, 0.48);
+      --btn-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), 0 10px 24px rgba(237, 134, 66, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+      --code-inline-bg: rgba(255, 255, 255, 0.08);
+      --code-bg: #101013;
+      --code-text: #f0e8e2;
+    }
   }
   :root[data-theme="dark"] {
-    --bg: #0f0f12; --surface: #1c1c1f; --text: #f3edea; --muted: #b5a8a1; --border: #2e2622; --primary: #ed8642; --danger: #ff6b6b;
+    --bg: #0f0f12;
+    --surface: #1c1c1f;
+    --surface-2: #151519;
+    --glass-pct: 74%;
+    --soft-pct: 15%;
+    --ring-pct: 24%;
+    --surface-glass-fb: rgba(28, 28, 31, 0.76);
+    --text: #f3edea;
+    --muted: #b5a8a1;
+    --border: rgba(243, 237, 234, 0.11);
+    --rim: rgba(255, 255, 255, 0.15);
+    --rim-soft: rgba(255, 255, 255, 0.06);
+    --primary: #ed8642;
+    --primary-2: #f6a468;
+    --primary-text: #1b1511;
+    --primary-soft-fb: rgba(237, 134, 66, 0.15);
+    --primary-ring-fb: rgba(237, 134, 66, 0.24);
+    --danger: #ff6b6b;
+    --danger-soft: rgba(255, 107, 107, 0.14);
+    --aurora-1: rgba(237, 134, 66, 0.16);
+    --aurora-2: rgba(132, 118, 230, 0.10);
+    --halo: rgba(237, 134, 66, 0.26);
+    --shadow: 0 2px 4px rgba(0, 0, 0, 0.36), 0 12px 32px rgba(0, 0, 0, 0.42), 0 28px 60px rgba(0, 0, 0, 0.48);
+    --btn-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), 0 10px 24px rgba(237, 134, 66, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    --code-inline-bg: rgba(255, 255, 255, 0.08);
+    --code-bg: #101013;
+    --code-text: #f0e8e2;
     color-scheme: dark;
   }
   :root[data-theme="light"] {
     color-scheme: light;
   }
+  @supports (color: color-mix(in srgb, white, black)) {
+    :root {
+      --surface-glass-mix: color-mix(in srgb, var(--surface) var(--glass-pct), transparent);
+      --primary-soft-mix: color-mix(in srgb, var(--primary) var(--soft-pct), transparent);
+      --primary-ring-mix: color-mix(in srgb, var(--primary) var(--ring-pct), transparent);
+    }
+  }
+  @supports (color: color-mix(in oklab, white, black)) {
+    :root {
+      --surface-glass-mix: color-mix(in oklab, var(--surface) var(--glass-pct), transparent);
+      --primary-soft-mix: color-mix(in oklab, var(--primary) var(--soft-pct), transparent);
+      --primary-ring-mix: color-mix(in oklab, var(--primary) var(--ring-pct), transparent);
+    }
+  }
   * { box-sizing: border-box; }
   body {
-    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
-    font: 16px/1.5 system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
-    display: flex; flex-direction: column; align-items: center;
-    padding: calc(44px + env(safe-area-inset-top, 0px)) 20px calc(32px + env(safe-area-inset-bottom, 0px));
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(96% 52% at 12% 0%, var(--aurora-1), transparent 62%),
+      radial-gradient(84% 48% at 92% 100%, var(--aurora-2), transparent 64%);
+    background-attachment: fixed;
+    color: var(--text);
+    font: 16px/1.55 system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: calc(32px + env(safe-area-inset-top, 0px)) 16px calc(28px + env(safe-area-inset-bottom, 0px));
+    -webkit-font-smoothing: antialiased;
   }
-  main { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 20px; }
-  .hello { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; }
-  .hello svg { width: 88px; height: 88px; }
-  h1 { margin: 8px 0 0; font-size: 26px; }
+  main {
+    width: 100%;
+    max-width: 420px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 26px 20px 22px;
+    border-radius: 28px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 var(--rim), var(--shadow);
+  }
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    main {
+      background: linear-gradient(180deg, var(--rim-soft), transparent 40%), var(--surface-glass);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      backdrop-filter: blur(24px) saturate(160%);
+    }
+  }
+  .hello {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+  }
+  .mascot-wrap {
+    position: relative;
+    width: 104px;
+    height: 104px;
+    display: grid;
+    place-items: center;
+  }
+  .mascot-wrap::before {
+    content: "";
+    position: absolute;
+    inset: -10px;
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--halo) 0%, transparent 70%);
+    pointer-events: none;
+  }
+  .hello svg {
+    position: relative;
+    z-index: 1;
+    width: 86px;
+    height: 86px;
+    filter: drop-shadow(0 8px 18px rgba(189, 90, 2, 0.16));
+  }
+  h1 {
+    margin: 4px 0 0;
+    font-size: 25px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
   p { margin: 0; }
-  .muted { color: var(--muted); font-size: 15px; word-break: break-all; }
-  .stack, form { display: flex; flex-direction: column; gap: 12px; }
-  label { font-size: 14px; font-weight: 600; }
-  input {
-    width: 100%; min-height: 52px; padding: 0 18px; border-radius: 26px; font-size: 17px;
-    border: 1px solid var(--border); background: var(--surface); color: var(--text); outline: none;
+  .muted {
+    color: var(--muted);
+    font-size: 14.5px;
+    line-height: 1.55;
+    word-break: break-all;
   }
-  input:focus { border-color: var(--primary); }
+  .stack, form { display: flex; flex-direction: column; gap: 12px; }
+  label {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    padding-left: 4px;
+  }
+  input {
+    width: 100%;
+    min-height: 52px;
+    padding: 0 18px;
+    border-radius: 26px;
+    font-size: 16.5px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    outline: none;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+    transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
+  }
+  input:focus {
+    border-color: var(--primary);
+    background: var(--surface);
+    box-shadow: 0 0 0 4px var(--primary-ring);
+  }
   button {
-    min-height: 52px; border: 0; border-radius: 26px; font-size: 17px; font-weight: 600;
-    background: var(--primary); color: #fff; cursor: pointer;
+    min-height: 52px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: 26px;
+    font-size: 16.5px;
+    font-weight: 600;
+    background: linear-gradient(135deg, var(--primary), var(--primary-2));
+    color: var(--primary-text);
+    cursor: pointer;
+    box-shadow: var(--btn-shadow);
+    transition: transform .16s cubic-bezier(0.2, 0.8, 0.2, 1), filter .16s ease, box-shadow .16s ease;
+  }
+  @supports (background: linear-gradient(to bottom right in srgb, white, black)) {
+    button {
+      background: linear-gradient(to bottom right in srgb, var(--primary), var(--primary-2));
+    }
+  }
+  @supports (background: linear-gradient(to bottom right in oklab, white, black)) {
+    button {
+      background: linear-gradient(to bottom right in oklab, var(--primary), var(--primary-2));
+    }
+  }
+  button:active {
+    transform: scale(0.98);
+    filter: brightness(0.96);
   }
   button.secondary {
-    background: var(--surface); color: var(--text); border: 1px solid var(--border); font-weight: 500;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    font-weight: 500;
+    box-shadow: inset 0 1px 0 var(--rim-soft);
   }
-  button:active { opacity: .8; }
-  .error { color: var(--danger); font-size: 15px; }
+  button.secondary:active {
+    background: var(--surface);
+    filter: none;
+  }
+  .error {
+    color: var(--danger);
+    font-size: 14.5px;
+    line-height: 1.5;
+  }
   .error:empty { display: none; }
-  .help { background: var(--surface); border-radius: 22px; padding: 18px 20px; font-size: 15px; }
-  .help h2 { margin: 0 0 8px; font-size: 15px; }
-  .help ol { margin: 0 0 14px; padding-left: 20px; }
-  .help ol:last-child { margin-bottom: 0; }
-  code { font-family: ui-monospace, monospace; font-size: 13px; background: var(--bg); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
-  code.line { display: block; width: fit-content; max-width: 100%; overflow-x: auto; margin-top: 4px; }
+  .offline-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    padding: 18px 16px;
+    border-radius: 22px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 var(--rim-soft);
+  }
+  .offline-badge {
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    display: grid;
+    place-items: center;
+    background: var(--danger-soft);
+    color: var(--danger);
+    border: 1px solid rgba(217, 58, 58, 0.16);
+  }
+  .offline-badge svg {
+    width: 22px;
+    height: 22px;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    border: 1px solid var(--border);
+    word-break: break-word;
+  }
+  .help {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 16px 16px;
+    font-size: 14px;
+    box-shadow: inset 0 1px 0 var(--rim-soft);
+  }
+  .help h2 {
+    margin: 0 0 10px;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text);
+  }
+  .help ol + h2 {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .help ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .help li {
+    counter-increment: step;
+    position: relative;
+    padding-left: 30px;
+    min-height: 22px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .help li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 11.5px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    background: var(--code-inline-bg);
+    color: var(--text);
+    padding: 2px 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  code.line {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin-top: 6px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: var(--code-bg);
+    color: var(--code-text);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 6px rgba(0, 0, 0, 0.12);
+    font-size: 12px;
+    line-height: 1.45;
+  }
   [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+    button:active {
+      transform: none;
+    }
+  }
 </style>
 </head>
 <body>
 <main>
   <section class="hello">
-    <svg viewBox="0 0 64 64" aria-hidden="true">
-      <defs>
-        <radialGradient id="body" cx="38%" cy="30%" r="75%">
-          <stop offset="0%" stop-color="#fff7ec"/>
-          <stop offset="100%" stop-color="#e6cdb0"/>
-        </radialGradient>
-      </defs>
-      <path d="M32 7c13 0 23 9.5 23 24.5C55 47 45 57 32 57S9 47 9 31.5C9 16.5 19 7 32 7Z" fill="url(#body)"/>
-      <ellipse cx="24" cy="18" rx="6" ry="3.5" fill="#fff" opacity="0.55" transform="rotate(-20 24 18)"/>
-      <ellipse cx="25.5" cy="33" rx="2.4" ry="3.2" fill="#3a2d27"/>
-      <ellipse cx="38.5" cy="33" rx="2.4" ry="3.2" fill="#3a2d27"/>
-      <ellipse cx="20" cy="40" rx="4" ry="2.3" fill="#ff8a8a" opacity="0.35"/>
-      <ellipse cx="44" cy="40" rx="4" ry="2.3" fill="#ff8a8a" opacity="0.35"/>
-      <path d="M29.5 39.5q2.5 2 5 0" stroke="#3a2d27" stroke-width="1.4" stroke-linecap="round" fill="none"/>
-    </svg>
+    <div class="mascot-wrap">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <defs>
+          <radialGradient id="body" cx="38%" cy="30%" r="75%">
+            <stop offset="0%" stop-color="#fff7ec"/>
+            <stop offset="100%" stop-color="#e6cdb0"/>
+          </radialGradient>
+        </defs>
+        <path d="M32 7c13 0 23 9.5 23 24.5C55 47 45 57 32 57S9 47 9 31.5C9 16.5 19 7 32 7Z" fill="url(#body)"/>
+        <ellipse cx="24" cy="18" rx="6" ry="3.5" fill="#fff" opacity="0.55" transform="rotate(-20 24 18)"/>
+        <ellipse cx="25.5" cy="33" rx="2.4" ry="3.2" fill="#3a2d27"/>
+        <ellipse cx="38.5" cy="33" rx="2.4" ry="3.2" fill="#3a2d27"/>
+        <ellipse cx="20" cy="40" rx="4" ry="2.3" fill="#ff8a8a" opacity="0.35"/>
+        <ellipse cx="44" cy="40" rx="4" ry="2.3" fill="#ff8a8a" opacity="0.35"/>
+        <path d="M29.5 39.5q2.5 2 5 0" stroke="#3a2d27" stroke-width="1.4" stroke-linecap="round" fill="none"/>
+      </svg>
+    </div>
     <h1 id="heading">连接你的伙伴</h1>
     <p class="muted" id="subtitle">伙伴运行在你自己的服务器上。连一次就行，以后打开直接用。</p>
   </section>
 
   <section class="stack" id="reconnect-panel" hidden>
-    <p class="error" id="reconnect-error" role="alert"></p>
-    <p class="muted" id="reconnect-status" aria-live="polite" hidden></p>
+    <div class="offline-card">
+      <div class="offline-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="2" y1="2" x2="22" y2="22"/>
+          <path d="M8.5 16.5a5 5 0 0 1 7 0"/>
+          <path d="M2 8.82a15 15 0 0 1 4.17-2.65"/>
+          <path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/>
+          <path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"/>
+          <path d="M5 12.86a10 10 0 0 1 5.17-2.89"/>
+          <line x1="12" y1="20" x2="12.01" y2="20"/>
+        </svg>
+      </div>
+      <p class="error" id="reconnect-error" role="alert"></p>
+      <p class="muted status-pill" id="reconnect-status" aria-live="polite" hidden></p>
+    </div>
     <button type="button" id="retry-btn">重新连接</button>
     <button type="button" class="secondary" id="switch-btn">更换服务器地址</button>
   </section>
