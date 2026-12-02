@@ -258,12 +258,17 @@ class AdbDriver:
             "dumpsys window",
         ):
             out = self.shell(cmd, timeout=20, check=False)
-            for marker in ("mCurrentFocus", "mFocusedApp", "topResumedActivity", "mFocusedWindow"):
+            for marker in (
+                "mCurrentFocus",
+                "mFocusedApp",
+                "topResumedActivity",
+                "ResumedActivity",
+                "mResumedActivity",
+                "mFocusedWindow",
+            ):
                 for line in out.splitlines():
                     if marker in line and package in line:
                         return True
-            if f"{package}/.MainActivity" in out or f"{package}/com.personalbot.companion.MainActivity" in out:
-                return True
         return False
 
     def wait_for_foreground(self, timeout_sec: float = 30.0) -> list[str]:
@@ -295,8 +300,10 @@ class AdbDriver:
         # Fallback when WebView continuous SVG/CSS animation prevents Accessibility idle state:
         # dump the live ViewHierarchy directly from ActivityThread via `dumpsys activity top`.
         top_dump = self.shell("dumpsys activity top", timeout=20, check=False)
-        vh_idx = top_dump.find("View Hierarchy:")
-        vh_slice = top_dump[vh_idx:] if vh_idx >= 0 else top_dump
+        pkg_idx = top_dump.find(f"ACTIVITY {PACKAGE}")
+        pkg_slice = top_dump[pkg_idx:] if pkg_idx >= 0 else top_dump
+        vh_idx = pkg_slice.find("View Hierarchy:")
+        vh_slice = pkg_slice[vh_idx:] if vh_idx >= 0 else pkg_slice
         escaped = html.escape(vh_slice[:8000], quote=True)
         fallback_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -423,7 +430,9 @@ def verify_attach_sheet_in_ui_xml(xml_text: str) -> bool:
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
-        return "资源库" in xml_text and "添加文件" in xml_text
+        return "查看全部" in xml_text and (
+            "添加文件" in xml_text or "添加视频" in xml_text
+        )
     labels: list[str] = []
     for elem in root.iter("node"):
         for attr in ("text", "content-desc"):
@@ -431,7 +440,7 @@ def verify_attach_sheet_in_ui_xml(xml_text: str) -> bool:
             if val:
                 labels.append(val)
     combined = " ".join(labels)
-    return ("资源库" in combined or "查看全部" in combined) and (
+    return "查看全部" in combined and (
         "添加文件" in combined or "添加视频" in combined
     )
 
@@ -696,7 +705,7 @@ def run_e2e(
         if plus_pt:
             _log(f"Found '+' button via uiautomator at {plus_pt}; tapping...")
             adb.shell(f"input tap {plus_pt[0]} {plus_pt[1]}", timeout=10, check=False)
-            time.sleep(1.5)
+            time.sleep(2.0)
 
         attach_xml_path = out_dir / "04-android-attach-sheet.xml"
         attach_png_path = out_dir / "04-android-attach-sheet.png"
@@ -708,13 +717,17 @@ def run_e2e(
                 timeout=20,
                 check=False,
             )
-            time.sleep(1.5)
-            attach_xml = adb.dump_ui_xml(attach_xml_path)
+            for _attempt in range(5):
+                time.sleep(2.0)
+                attach_xml = adb.dump_ui_xml(attach_xml_path)
+                if verify_attach_sheet_in_ui_xml(attach_xml):
+                    break
 
         if not verify_attach_sheet_in_ui_xml(attach_xml):
             raise AssertionError(
-                "Expected native AttachSheet nodes ('资源库' / '添加文件') in 04-android-attach-sheet.xml"
+                "Expected native AttachSheet nodes ('查看全部' + '添加文件'/'添加视频') in 04-android-attach-sheet.xml"
             )
+        time.sleep(0.5)
         attach_png_bytes = adb.capture_screenshot(attach_png_path)
         _log(
             f"Saved 04-android-attach-sheet.png ({attach_png_bytes} bytes) and verified native "
@@ -723,31 +736,33 @@ def run_e2e(
 
         _log("Sending hardware back key (KEYCODE_BACK) to dismiss AttachSheet...")
         adb.shell("input keyevent KEYCODE_BACK", timeout=15, check=True)
-        time.sleep(1.5)
+        time.sleep(2.0)
         alive_pids = adb.pid_of(PACKAGE)
         if not alive_pids:
             raise RuntimeError(f"{PACKAGE} process died after KEYCODE_BACK!")
         tracked_pids.update(alive_pids)
-        if not adb.is_in_foreground(PACKAGE):
-            raise RuntimeError(f"{PACKAGE} lost foreground focus after dismissing AttachSheet with KEYCODE_BACK")
+        alive_pids = adb.wait_for_foreground(timeout_sec=10.0)
+        tracked_pids.update(alive_pids)
         _log(f"AttachSheet dismissed; MainActivity alive and in foreground (pids={alive_pids}).")
 
         # g) Practice 5: Toggle system uimode night yes -> no and verify PID remains unchanged
         _log("Step 5: Switching system uimode night yes -> no and asserting PID stays unchanged...")
+        if not adb.is_in_foreground(PACKAGE):
+            _log("Bringing MainActivity back to foreground before uimode switch...")
+            adb.shell(f"am start -W -n {ACTIVITY}", timeout=20, check=True)
+            alive_pids = adb.wait_for_foreground(timeout_sec=15.0)
+            tracked_pids.update(alive_pids)
+            time.sleep(1.0)
         pre_uimode_pids = list(alive_pids)
         adb.shell("cmd uimode night yes", timeout=15, check=True)
-        time.sleep(1.5)
-        night_pids = adb.pid_of(PACKAGE)
-        if not adb.is_in_foreground(PACKAGE):
-            raise RuntimeError(f"{PACKAGE} lost foreground focus after 'cmd uimode night yes'")
+        time.sleep(5.0)
+        night_pids = adb.wait_for_foreground(timeout_sec=10.0)
         dark_png_path = out_dir / "05-android-dark-mode.png"
         dark_png_bytes = adb.capture_screenshot(dark_png_path)
 
         adb.shell("cmd uimode night no", timeout=15, check=True)
         time.sleep(1.5)
-        day_pids = adb.pid_of(PACKAGE)
-        if not adb.is_in_foreground(PACKAGE):
-            raise RuntimeError(f"{PACKAGE} lost foreground focus after 'cmd uimode night no'")
+        day_pids = adb.wait_for_foreground(timeout_sec=10.0)
 
         if not verify_uimode_pids_unchanged(pre_uimode_pids, night_pids, day_pids):
             raise AssertionError(

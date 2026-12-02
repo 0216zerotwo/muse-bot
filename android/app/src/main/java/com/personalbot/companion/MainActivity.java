@@ -34,6 +34,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -293,8 +294,29 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if ("system".equals(themeMode)) {
-            applySystemBarTheme(themeMode, newConfig);
+        if (newConfig == null) return;
+        final boolean sysDark =
+                (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        applySystemBarTheme(sysDark ? "dark" : "light", newConfig);
+        if (web != null) {
+            final String syncJs =
+                    "(function(d){try{var s=localStorage.getItem('nanobot-webui.theme');"
+                            + "if(s==='light'||s==='dark'){"
+                            + "if(window.PersonalBotAndroid&&window.PersonalBotAndroid.setSystemBarTheme)"
+                            + "window.PersonalBotAndroid.setSystemBarTheme(s);"
+                            + "return;}"
+                            + "var apply=function(){"
+                            + "document.documentElement.classList.toggle('dark',d);"
+                            + "if(document.documentElement.hasAttribute('data-theme'))"
+                            + "document.documentElement.setAttribute('data-theme',d?'dark':'light');"
+                            + "var m=document.querySelector('meta[name=\"theme-color\"]');"
+                            + "if(m){var c=m.getAttribute(d?'data-theme-color-dark':'data-theme-color-light');"
+                            + "if(c)m.setAttribute('content',c);}};"
+                            + "apply();setTimeout(apply,250);setTimeout(apply,800);"
+                            + "}catch(e){}})("
+                            + (sysDark ? "true" : "false")
+                            + ")";
+            web.evaluateJavascript(syncJs, null);
         }
     }
 
@@ -856,6 +878,16 @@ public class MainActivity extends Activity {
                     askForPhotos(true);
                 }
             });
+        }
+        if (web != null) {
+            web.evaluateJavascript(
+                    "if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()",
+                    null);
+            web.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(web.getWindowToken(), 0);
+            }
         }
         boolean canRead = MediaLibrary.canRead(this);
         attachSheet.show(canRead, themeMode);
