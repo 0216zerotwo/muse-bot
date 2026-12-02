@@ -89,7 +89,7 @@ private struct SettingsPageStyle: ViewModifier {
     @Environment(\.settingsClose) private var close
     func body(content: Content) -> some View {
         content.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .scrollContentBackground(.hidden).background(CompanionPalette.surface)
+            .scrollContentBackground(.hidden).background(AmbientBackdrop())
             .labelStyle(SettingsIconLabel()).tint(CompanionPalette.primary)
             .scrollDismissesKeyboard(.interactively)
             .toolbar { ToolbarItem(placement: .topBarTrailing) {
@@ -99,11 +99,15 @@ private struct SettingsPageStyle: ViewModifier {
     }
 }
 
-/// Row icons in plain text colour, as the web settings draw them (not tinted).
+/// Row icons on a small rounded accent tile (Liquid Glass 设置行图标底块), title unchanged after it.
 struct SettingsIconLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 12) {
-            configuration.icon.foregroundStyle(.secondary).frame(width: 24)
+            configuration.icon
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(CompanionPalette.primary)
+                .frame(width: 28, height: 28)
+                .background(CompanionPalette.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             configuration.title
         }
     }

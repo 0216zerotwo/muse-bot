@@ -35,9 +35,9 @@ struct HelpersScreen: View {
             }
             ForEach(rows) { row in
                 conversationRow(row, helpers: helperList)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                     .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(CompanionPalette.border)
+                    .listRowSeparator(.hidden)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button("删除", role: .destructive) { deleting = row }
                         Button("编辑") { edit(row) }.tint(.gray)
@@ -142,7 +142,11 @@ struct HelpersScreen: View {
                     Text(preview).font(.system(size: 14)).lineLimit(1)
                         .foregroundStyle(working ? CompanionPalette.primary : Color.secondary)
                 }
-            }.padding(.vertical, 12).contentShape(Rectangle())
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .contentShape(Rectangle())
+            .liquidSurface(radius: 20, highlighted: unread)
         }.buttonStyle(.plain)
     }
 

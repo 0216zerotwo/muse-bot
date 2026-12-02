@@ -23,8 +23,7 @@ struct NativeCardView: View {
             content
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08)))
+        .liquidSurface(radius: 22)
         .task(id: stateKey) { restore() }
         .background {
             Color.clear
@@ -509,8 +508,7 @@ struct NativeApprovalView: View {
                 Text(status).font(.subheadline).foregroundStyle(approval["status"].stringValue == "failed" ? Color.red : Color.secondary)
             }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(CompanionPalette.primary.opacity(0.25)))
+            .liquidSurface(radius: 22, tint: CompanionPalette.primary, highlighted: true)
     }
     /// Said by the sentence above instead: a browser script, its address, what it clicks.
     private var hiddenKeys: Set<String> {

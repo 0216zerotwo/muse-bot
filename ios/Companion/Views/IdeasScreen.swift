@@ -27,10 +27,12 @@ struct IdeasScreen: View {
                 if resource.hasLoaded && ideas.isEmpty {
                     Text("暂时没有点子，点右上角换一批。").foregroundStyle(.secondary).padding(20)
                 }
-                ForEach(ideas) { idea in
-                    ideaCard(idea)
-                    Divider().overlay(CompanionPalette.border)
+                LazyVStack(spacing: 12) {
+                    ForEach(ideas) { idea in
+                        ideaCard(idea)
+                    }
                 }
+                .padding(.horizontal, 16)
             }.padding(.top, 174).padding(.bottom, 24)
         }.refreshable { await load() }.task { await load() }
     }
@@ -42,13 +44,10 @@ struct IdeasScreen: View {
         let isStartingSide = startingSideChatID == idea.id
 
         return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(idea.title).font(.system(size: 17, weight: .semibold))
-                if let reason = idea["reason"].nonemptyString {
-                    Text(reason).font(.system(size: 15)).foregroundStyle(.secondary)
-                }
+            HStack(alignment: .top, spacing: 12) {
+                IconTile(systemName: "lightbulb", tint: CompanionPalette.primary, size: 34)
+                ideaText(idea)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             FlowHStack(spacing: 8, lineSpacing: 8) {
                 Button {
@@ -57,7 +56,8 @@ struct IdeasScreen: View {
                     Text("去做")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(CompanionPalette.primaryText)
-                        .padding(.horizontal, 14)
+                        .lineLimit(1)
+                        .padding(.horizontal, 16)
                         .frame(minHeight: 36)
                         .background(CompanionPalette.primary, in: Capsule())
                 }
@@ -67,12 +67,7 @@ struct IdeasScreen: View {
                 Button {
                     fillComposerDraft(prompt)
                 } label: {
-                    Label("填入微调", systemImage: "square.and.pencil")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
-                        .background(CompanionPalette.elevated, in: Capsule())
+                    IdeaSecondaryActionLabel(title: "填入微调", systemImage: "square.and.pencil")
                 }
                 .buttonStyle(.plain)
                 .disabled(resource.busy)
@@ -80,19 +75,9 @@ struct IdeasScreen: View {
                 Button {
                     Task { await runInSideChat(idea: idea, prompt: prompt) }
                 } label: {
-                    HStack(spacing: 5) {
-                        if isStartingSide {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "bubble.left.and.bubble.right")
-                        }
-                        Text(isStartingSide ? "开启中…" : "新开旁聊去做")
-                    }
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 36)
-                    .background(CompanionPalette.elevated, in: Capsule())
+                    IdeaSecondaryActionLabel(title: isStartingSide ? "开启中…" : "新开旁聊去做",
+                                             systemImage: "bubble.left.and.bubble.right",
+                                             busy: isStartingSide)
                 }
                 .buttonStyle(.plain)
                 .disabled(resource.busy || isStartingSide || !store.connected)
@@ -100,27 +85,29 @@ struct IdeasScreen: View {
                 Button {
                     Task { await createGoal(from: idea) }
                 } label: {
-                    HStack(spacing: 5) {
-                        if isAddingGoal {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: isGoalAdded ? "checkmark.circle.fill" : "target")
-                        }
-                        Text(isGoalAdded ? "已定为目标" : "定为目标")
-                    }
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(isGoalAdded ? Color.green : Color.primary)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 36)
-                    .background(CompanionPalette.elevated, in: Capsule())
+                    IdeaSecondaryActionLabel(title: isGoalAdded ? "已定为目标" : "定为目标",
+                                             systemImage: isGoalAdded ? "checkmark.circle.fill" : "target",
+                                             busy: isAddingGoal,
+                                             done: isGoalAdded)
                 }
                 .buttonStyle(.plain)
                 .disabled(resource.busy || isAddingGoal || isGoalAdded || !store.connected)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidSurface(radius: 22)
+    }
+
+    private func ideaText(_ idea: TabRecord) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(idea.title).font(.system(size: 17, weight: .semibold))
+            if let reason = idea["reason"].nonemptyString {
+                Text(reason).font(.system(size: 15)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func runInMainChat(_ prompt: String) {
@@ -176,4 +163,35 @@ struct IdeasScreen: View {
         actionFeedback = nil
         await resource.change("companion.ideas.refresh", payload: [:], store: store)
     }
+}
+
+/// 点子卡片的次级操作：图标 + 文字，无底色胶囊；整段不换行、不截断，由外层 FlowHStack 负责换行。
+@MainActor
+private struct IdeaSecondaryActionLabel: View {
+    var title: String
+    var systemImage: String
+    var busy: Bool = false
+    var done: Bool = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if busy {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: systemImage)
+                    .foregroundStyle(iconColor)
+            }
+            Text(title)
+                .lineLimit(1)
+        }
+        .font(.system(size: 13.5, weight: .medium))
+        .foregroundStyle(textColor)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 36)
+        .contentShape(Capsule())
+    }
+
+    private var iconColor: Color { done ? CompanionPalette.success : CompanionPalette.primary }
+    private var textColor: Color { done ? CompanionPalette.success : Color.secondary }
 }
