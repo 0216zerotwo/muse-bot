@@ -456,6 +456,9 @@ def check_scripts() -> None:
     assert emulator_e2e.verify_attach_sheet_in_ui_xml(
         '<hierarchy><node text="资源库" /><node text="查看全部" /><node content-desc="添加文件" /></hierarchy>'
     )
+    assert not emulator_e2e.verify_attach_sheet_in_ui_xml(
+        '<hierarchy><node text="资源库" /><node text="添加文件" /></hierarchy>'
+    )
     assert not emulator_e2e.verify_attach_sheet_in_ui_xml('<hierarchy><node text="连接" /></hierarchy>')
     assert emulator_e2e.verify_refresh_job_scheduled(
         "JOB #u0a190/7: d94a321 com.personalbot.companion/.RefreshJob\n  PERIODIC: interval=6h"

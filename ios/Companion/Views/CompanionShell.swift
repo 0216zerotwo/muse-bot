@@ -510,7 +510,6 @@ struct CompanionRootView: View {
         }.padding(.horizontal, 8).padding(.vertical, 6)
             .animation(GlassTokens.spring(reduceMotion: reduceMotion), value: selectedTab)
             .liquidSurface(radius: 32)
-            .modifier(GlassGroup())
             .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 4)
             .background {
                 // Content fades out behind the bar instead of showing below it (as the web app).
