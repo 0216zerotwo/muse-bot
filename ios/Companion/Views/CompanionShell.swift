@@ -329,10 +329,12 @@ struct CompanionRootView: View {
         .background {
             // A glass edge: the chat blurs as it slides under the header, fading out towards the bottom.
             Rectangle().fill(.regularMaterial)
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                             .init(color: .black.opacity(0.9), location: 0.62),
-                                             .init(color: .black.opacity(0), location: 1)],
-                                     startPoint: .top, endPoint: .bottom))
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0),
+                                           .init(color: .black.opacity(0.9), location: 0.62),
+                                           .init(color: .black.opacity(0), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
                 .ignoresSafeArea(edges: .top)
                 .allowsHitTesting(false)
         }
