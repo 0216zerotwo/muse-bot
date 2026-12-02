@@ -50,6 +50,48 @@ const CODE_FONT_STACK = [
 
 const ANSI_LANGUAGES = new Set(["ansi", "ansi-output"]);
 
+const LANGUAGE_DOT_COLORS: Record<string, string> = {
+  typescript: "#3178c6",
+  ts: "#3178c6",
+  tsx: "#3178c6",
+  javascript: "#eab308",
+  js: "#eab308",
+  jsx: "#eab308",
+  python: "#3b82f6",
+  py: "#3b82f6",
+  html: "#ea580c",
+  htm: "#ea580c",
+  xhtml: "#ea580c",
+  svg: "#f59e0b",
+  css: "#a855f7",
+  scss: "#c084fc",
+  json: "#10b981",
+  yaml: "#14b8a6",
+  yml: "#14b8a6",
+  bash: "#22c55e",
+  sh: "#22c55e",
+  shell: "#22c55e",
+  zsh: "#22c55e",
+  "c++": "#6366f1",
+  cpp: "#6366f1",
+  c: "#64748b",
+  rust: "#f97316",
+  rs: "#f97316",
+  go: "#06b6d4",
+  java: "#ef4444",
+  swift: "#f97316",
+  sql: "#ec4899",
+  mermaid: "#14b8a6",
+  mmd: "#14b8a6",
+  markdown: "#8b5cf6",
+  md: "#8b5cf6",
+};
+
+function languageDotColor(language?: string): string {
+  const key = language?.trim().toLowerCase() ?? "";
+  return LANGUAGE_DOT_COLORS[key] ?? "var(--c-primary, #e07a35)";
+}
+
 const LazyMermaidDiagram = lazy(() => import("@/components/MermaidDiagram"));
 
 const LazyHighlightedCode = lazy(async () => {
@@ -298,10 +340,11 @@ export const CodeBlock = memo(function CodeBlock({
   }, [artifactContext, isMermaid, language, onPreview, plainCode]);
 
   const toolbarBtnClass = cn(
-    "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium",
+    "code-toolbar-btn inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium",
     "text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
   );
+  const langDot = languageDotColor(language);
 
   return (
     <div
@@ -317,11 +360,17 @@ export const CodeBlock = memo(function CodeBlock({
     >
       {hasChrome ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/50 px-3 py-1.5"
+          className="code-header flex flex-wrap items-center justify-between gap-1.5 border-b border-border/50 px-3 py-1.5"
           role="toolbar"
           aria-label="代码块工具栏"
         >
-          <span className="font-mono text-[11.5px] font-medium uppercase tracking-wide text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] font-medium uppercase tracking-wide text-muted-foreground">
+            <span
+              data-testid="code-lang-dot"
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: langDot }}
+              aria-hidden="true"
+            />
             {language || t("code.fallbackLanguage")}
           </span>
           <div className="flex flex-wrap items-center gap-1">
@@ -344,7 +393,11 @@ export const CodeBlock = memo(function CodeBlock({
                 onClick={onOpenPreview}
                 aria-label="在画布中预览"
                 title="预览"
-                className={cn(toolbarBtnClass, "text-foreground/90")}
+                className={cn(
+                  "c-code-preview-btn inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-semibold transition-colors",
+                  "bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:bg-amber-400/15 dark:text-amber-300 dark:hover:bg-amber-400/25",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                )}
               >
                 <Eye className="h-3.5 w-3.5" aria-hidden />
                 <span>预览</span>
@@ -379,7 +432,7 @@ export const CodeBlock = memo(function CodeBlock({
               title={copyLabel}
             >
               {copied ? (
-                <Check className="h-3.5 w-3.5" aria-hidden />
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden />
               ) : (
                 <Copy className="h-3.5 w-3.5" aria-hidden />
               )}

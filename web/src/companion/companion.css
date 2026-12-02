@@ -2,23 +2,36 @@
    These defaults are the orange cat's palette (warm porcelain); theme.ts computes the same
    tokens from any other avatar's color at runtime. Components only reference the classes below. */
 
+:root {
+  interpolate-size: allow-keywords;
+  --in-oklab: ;
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
+}
+
 .companion {
   --c-bg: #f8f3ef;
   --c-surface: #fffefd;
+  --c-surface-elevated: #ffffff;
   --c-surface-pressed: #f2ebe5;
   /* Glass (as Apple's): floating controls are clear and strongly blurred, panels a little denser;
      every pane has a bright rim along its top edge and a faint sheen. */
-  --c-glass: rgb(255 253 251 / 0.6);
-  --c-glass-soft: rgb(255 254 253 / 0.68);
-  --c-rim: rgb(255 255 255 / 0.85);
-  --c-rim-soft: rgb(255 255 255 / 0.5);
-  --c-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.12) 42%, rgb(255 255 255 / 0) 70%);
+  --c-glass: rgb(255 253 251 / 0.68);
+  --c-glass-soft: rgb(255 254 253 / 0.74);
+  --c-rim: rgb(255 255 255 / 0.88);
+  --c-rim-soft: rgb(255 255 255 / 0.54);
+  --c-sheen: linear-gradient(to bottom var(--in-oklab), rgb(255 255 255 / 0.56), rgb(255 255 255 / 0.12) 42%, rgb(255 255 255 / 0) 70%);
   /* A soft warm light across the canvas, for the glass to refract. */
   --c-wash: radial-gradient(120% 60% at 15% 0%, rgb(230 127 59 / 0.1), transparent 60%),
     radial-gradient(90% 50% at 100% 100%, rgb(230 127 59 / 0.07), transparent 65%);
   --c-text: #1e1814;
   --c-text-muted: #6e6058;
   --c-border: rgb(30 24 20 / 0.085);
+  --c-border-strong: rgb(30 24 20 / 0.145);
   --c-hairline: rgb(30 24 20 / 0.06);
   --c-bubble-agent: #fffefd;
   --c-bubble-user: #322822;
@@ -38,6 +51,9 @@
   --c-danger-fill: #c0392b;
   --c-online: #4f8a5b;
   --c-shadow: 0 1px 1px rgb(30 24 20 / 0.04), 0 3px 8px rgb(30 24 20 / 0.05), 0 14px 32px rgb(30 24 20 / 0.07);
+  --c-card-shadow: 0 1px 2px rgb(30 24 20 / 0.035), 0 4px 12px rgb(30 24 20 / 0.045), 0 12px 24px -8px rgb(30 24 20 / 0.05);
+  --c-card-shadow-hover: 0 2px 4px rgb(30 24 20 / 0.045), 0 8px 20px rgb(30 24 20 / 0.065), 0 18px 34px -10px rgb(30 24 20 / 0.08);
+  --c-composer-shadow: 0 2px 4px rgb(30 24 20 / 0.04), 0 8px 22px rgb(30 24 20 / 0.075), 0 22px 48px -12px rgb(30 24 20 / 0.1);
   --c-scrim: rgb(30 24 20 / 0.36);
   --c-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
@@ -70,17 +86,19 @@
 .dark .companion {
   --c-bg: #120d0a;
   --c-surface: #1e1815;
+  --c-surface-elevated: #28211d;
   --c-surface-pressed: #2b2420;
-  --c-glass: rgb(31 25 22 / 0.58);
-  --c-glass-soft: rgb(35 29 25 / 0.66);
+  --c-glass: rgb(31 25 22 / 0.66);
+  --c-glass-soft: rgb(35 29 25 / 0.74);
   --c-rim: rgb(255 255 255 / 0.16);
   --c-rim-soft: rgb(255 255 255 / 0.08);
-  --c-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.09), rgb(255 255 255 / 0.02) 45%, rgb(255 255 255 / 0) 70%);
+  --c-sheen: linear-gradient(to bottom var(--in-oklab), rgb(255 255 255 / 0.09), rgb(255 255 255 / 0.02) 45%, rgb(255 255 255 / 0) 70%);
   --c-wash: radial-gradient(120% 60% at 15% 0%, rgb(251 146 80 / 0.1), transparent 60%),
     radial-gradient(90% 50% at 100% 100%, rgb(251 146 80 / 0.06), transparent 65%);
   --c-text: #f3edea;
   --c-text-muted: #b5a8a1;
   --c-border: rgb(243 237 234 / 0.1);
+  --c-border-strong: rgb(243 237 234 / 0.175);
   --c-hairline: rgb(243 237 234 / 0.07);
   --c-bubble-agent: #231d19;
   --c-bubble-user: #703f1f;
@@ -97,11 +115,39 @@
   --c-danger-fill: #d93636;
   --c-online: #7fbf8a;
   --c-shadow: 0 1px 1px rgb(0 0 0 / 0.3), 0 4px 10px rgb(0 0 0 / 0.28), 0 16px 36px rgb(0 0 0 / 0.32);
+  --c-card-shadow: 0 1px 2px rgb(0 0 0 / 0.28), 0 6px 16px rgb(0 0 0 / 0.24), 0 14px 28px -8px rgb(0 0 0 / 0.3);
+  --c-card-shadow-hover: 0 2px 6px rgb(0 0 0 / 0.34), 0 10px 24px rgb(0 0 0 / 0.32), 0 20px 38px -10px rgb(0 0 0 / 0.38);
+  --c-composer-shadow: 0 2px 6px rgb(0 0 0 / 0.36), 0 10px 28px rgb(0 0 0 / 0.38), 0 24px 52px -12px rgb(0 0 0 / 0.48);
   --c-scrim: rgb(0 0 0 / 0.55);
 }
 
 .companion .c-muted { color: var(--c-text-muted); }
 .companion .c-danger { color: var(--c-danger); }
+
+/* Soft top aurora ambient wash using oklab interpolation to avoid neutral-hue magenta drift. */
+.companion .c-ambient-bg {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: min(46vh, 360px);
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(75% 65% at 50% -10%, color-mix(in oklab, var(--c-accent) 13%, transparent), transparent 72%),
+    linear-gradient(
+      to bottom var(--in-oklab),
+      color-mix(in oklab, var(--c-accent-soft) 28%, transparent) 0%,
+      color-mix(in oklab, var(--c-bg) 0%, transparent) 100%
+    );
+}
+.dark .companion .c-ambient-bg {
+  background:
+    radial-gradient(75% 65% at 50% -10%, color-mix(in oklab, var(--c-accent) 11%, transparent), transparent 74%),
+    linear-gradient(
+      to bottom var(--in-oklab),
+      color-mix(in oklab, var(--c-accent-soft) 22%, transparent) 0%,
+      color-mix(in oklab, var(--c-bg) 0%, transparent) 100%
+    );
+}
 
 /* Floating controls (header buttons, name pill, composer, tab bar): frosted glass with a
    hairline edge, so the conversation shows faintly through as it scrolls under them. */
@@ -111,12 +157,32 @@
   -webkit-backdrop-filter: saturate(1.9) blur(24px);
   backdrop-filter: saturate(1.9) blur(24px);
 }
-/* Panels (cards, sheets, the companion's bubbles): the same glass, a little denser. */
+/* Panels (sidebars, command palettes, popovers, sheets): high-clarity frosted glass with crisp rim. */
 .companion .c-glass-panel {
-  background: var(--c-sheen), var(--c-glass-soft);
-  box-shadow: inset 0 1px 0 var(--c-rim), inset 0 0 0 0.5px var(--c-border), var(--c-shadow);
-  -webkit-backdrop-filter: saturate(1.8) blur(30px);
-  backdrop-filter: saturate(1.8) blur(30px);
+  background: var(--c-sheen), color-mix(in oklab, var(--c-surface-elevated) 78%, var(--c-glass-soft));
+  border: 0.5px solid var(--c-border-strong);
+  box-shadow: inset 0 1px 0 var(--c-rim), inset 0 0 0 0.5px var(--c-rim-soft), var(--c-card-shadow);
+  -webkit-backdrop-filter: saturate(1.85) blur(30px);
+  backdrop-filter: saturate(1.85) blur(30px);
+}
+/* Unified floating command composer shell with soft focus-within halo. */
+.companion .c-composer-shell {
+  background: var(--c-sheen), color-mix(in oklab, var(--c-surface-elevated) 74%, var(--c-glass));
+  box-shadow:
+    inset 0 1px 0 var(--c-rim),
+    inset 0 0 0 0.5px var(--c-rim-soft),
+    inset 0 0 0 0.5px var(--c-border-strong),
+    var(--c-composer-shadow);
+  -webkit-backdrop-filter: saturate(1.95) blur(28px);
+  backdrop-filter: saturate(1.95) blur(28px);
+  transition: box-shadow 180ms var(--c-ease), border-color 180ms var(--c-ease), background-color 180ms var(--c-ease);
+}
+.companion .c-composer-shell:focus-within {
+  box-shadow:
+    inset 0 1px 0 var(--c-rim),
+    0 0 0 1px color-mix(in oklab, var(--c-primary) 42%, var(--c-border-strong)),
+    0 0 0 4px color-mix(in oklab, var(--c-primary) 11%, transparent),
+    var(--c-composer-shadow);
 }
 .companion .c-pressable {
   transition: background-color 120ms var(--c-ease), opacity 120ms var(--c-ease);
@@ -136,27 +202,59 @@
 .companion .c-bubble-agent {
   background: var(--c-sheen), var(--c-glass-soft);
   color: var(--c-text);
-  box-shadow: inset 0 1px 0 var(--c-rim-soft), inset 0 0 0 0.5px var(--c-border);
+  box-shadow: inset 0 1px 0 var(--c-rim-soft), inset 0 0 0 0.5px var(--c-border), var(--c-card-shadow);
   -webkit-backdrop-filter: saturate(1.6) blur(16px);
   backdrop-filter: saturate(1.6) blur(16px);
 }
 /* The user's ink and the primary color keep their color, with a glossy top light. */
 .companion .c-bubble-user {
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(255 255 255 / 0) 55%), var(--c-bubble-user);
+  background: linear-gradient(to bottom var(--in-oklab), rgb(255 255 255 / 0.14), rgb(255 255 255 / 0) 55%), var(--c-bubble-user);
   color: var(--c-bubble-user-text);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 2px 8px rgb(30 24 20 / 0.08);
 }
 .companion .c-card {
   background: var(--c-sheen), var(--c-glass-soft);
   border: 0.5px solid var(--c-border);
-  box-shadow: inset 0 1px 0 var(--c-rim-soft);
+  box-shadow: inset 0 1px 0 var(--c-rim-soft), var(--c-card-shadow);
   -webkit-backdrop-filter: saturate(1.7) blur(22px);
   backdrop-filter: saturate(1.7) blur(22px);
 }
+/* Interactive elevated card: subtle -1px hover lift, brighter rim, layered shadow transition. */
+.companion .c-card-interactive {
+  transition: transform 180ms var(--c-ease), box-shadow 180ms var(--c-ease), border-color 180ms var(--c-ease), background-color 180ms var(--c-ease);
+}
+@media (hover: hover) {
+  .companion .c-card-interactive:hover {
+    transform: translateY(-1px);
+    border-color: var(--c-border-strong);
+    box-shadow: inset 0 1px 0 var(--c-rim), var(--c-card-shadow-hover);
+  }
+}
+.companion .c-card-interactive:active {
+  transform: translateY(0) scale(0.99);
+}
+/* Smooth intrinsic-size disclosure (CSS Grid 0fr -> 1fr + interpolate-size: allow-keywords). */
+.companion .c-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms var(--c-ease), opacity 180ms var(--c-ease);
+}
+.companion .c-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.companion .c-disclosure > .c-disclosure-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.companion .c-disclosure[data-open="false"] > .c-disclosure-inner {
+  visibility: hidden;
+}
 .companion .c-primary {
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.22), rgb(255 255 255 / 0) 60%), var(--c-primary);
+  background: linear-gradient(to bottom var(--in-oklab), rgb(255 255 255 / 0.22), rgb(255 255 255 / 0) 60%), var(--c-primary);
   color: var(--c-primary-text);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), 0 2px 8px color-mix(in srgb, var(--c-primary) 28%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), 0 2px 8px color-mix(in oklab, var(--c-primary) 28%, transparent);
 }
 .companion .c-tab[aria-current="page"] { background: var(--c-tab-selected); }
 .companion .c-online { background: var(--c-online); }
@@ -180,25 +278,34 @@
   backdrop-filter: blur(12px);
 }
 .companion .c-fade-top::before {
-  background: linear-gradient(to bottom, var(--c-bg) 62%, color-mix(in srgb, var(--c-bg) 70%, transparent) 84%, transparent);
-  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent);
-  mask-image: linear-gradient(to bottom, #000 84%, transparent);
+  background: linear-gradient(
+    to bottom var(--in-oklab),
+    color-mix(in oklab, var(--c-bg) 82%, transparent) 0%,
+    color-mix(in oklab, var(--c-bg) 44%, transparent) 64%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(to bottom, #000 58%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 58%, transparent 100%);
 }
 .companion .c-fade-bottom::before {
-  background: linear-gradient(to top, var(--c-bg) 55%, color-mix(in srgb, var(--c-bg) 70%, transparent) 80%, transparent);
+  background: linear-gradient(to top var(--in-oklab), var(--c-bg) 55%, color-mix(in oklab, var(--c-bg) 70%, transparent) 80%, transparent);
   -webkit-mask-image: linear-gradient(to top, #000 80%, transparent);
   mask-image: linear-gradient(to top, #000 80%, transparent);
 }
 
-/* Markdown inside bubbles: tighter rhythm than the workbench, harmonized with --c-* tokens. */
+/* Markdown inside bubbles: editorial readability for assistant replies, harmonized with --c-* tokens. */
 .companion .c-bubble-text { font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.companion .c-bubble-agent.c-bubble-text {
+  font-size: 15.5px;
+  line-height: 1.72;
+}
 .companion .c-bubble-text .prose {
   --tw-prose-body: currentColor;
   --tw-prose-headings: currentColor;
   --tw-prose-bold: currentColor;
   --tw-prose-links: var(--c-primary);
   --tw-prose-quotes: var(--c-text-muted);
-  --tw-prose-quote-borders: var(--c-accent);
+  --tw-prose-quote-borders: var(--c-primary);
   --tw-prose-hr: var(--c-border);
   --tw-prose-code: currentColor;
   --tw-prose-counters: var(--c-text-muted);
@@ -211,23 +318,26 @@
 .companion .c-bubble-text p + p,
 .companion .c-bubble-text ul,
 .companion .c-bubble-text ol { margin-top: 0.5em; }
+.companion .c-bubble-agent.c-bubble-text p + p { margin-top: 0.72em; }
+.companion .c-bubble-agent.c-bubble-text ul,
+.companion .c-bubble-agent.c-bubble-text ol { margin-top: 0.62em; }
 .companion .c-bubble-text h1,
 .companion .c-bubble-text h2,
 .companion .c-bubble-text h3,
 .companion .c-bubble-text h4 {
   color: inherit;
   font-weight: 650;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-  margin-top: 0.75em;
-  margin-bottom: 0.3em;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  margin-top: 0.9em;
+  margin-bottom: 0.35em;
 }
 .companion .c-bubble-text :is(h1, h2, h3, h4):first-child { margin-top: 0; }
 .companion .c-bubble-text a {
   color: var(--c-primary);
   font-weight: 500;
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--c-primary) 45%, transparent);
+  text-decoration-color: color-mix(in oklab, var(--c-primary) 45%, transparent);
   text-underline-offset: 2px;
 }
 .companion .c-bubble-text a:hover {
@@ -235,13 +345,13 @@
   text-decoration-color: currentColor;
 }
 .companion .c-bubble-user.c-bubble-text .prose {
-  --tw-prose-links: color-mix(in srgb, var(--c-bubble-user-text) 92%, var(--c-accent));
-  --tw-prose-quotes: color-mix(in srgb, var(--c-bubble-user-text) 82%, transparent);
-  --tw-prose-quote-borders: color-mix(in srgb, var(--c-bubble-user-text) 55%, transparent);
+  --tw-prose-links: color-mix(in oklab, var(--c-bubble-user-text) 92%, var(--c-accent));
+  --tw-prose-quotes: color-mix(in oklab, var(--c-bubble-user-text) 82%, transparent);
+  --tw-prose-quote-borders: color-mix(in oklab, var(--c-bubble-user-text) 55%, transparent);
 }
 .companion .c-bubble-user.c-bubble-text a {
-  color: color-mix(in srgb, var(--c-bubble-user-text) 92%, var(--c-accent));
-  text-decoration-color: color-mix(in srgb, var(--c-bubble-user-text) 55%, transparent);
+  color: color-mix(in oklab, var(--c-bubble-user-text) 92%, var(--c-accent));
+  text-decoration-color: color-mix(in oklab, var(--c-bubble-user-text) 55%, transparent);
 }
 .companion .c-bubble-user.c-bubble-text a:hover {
   color: var(--c-bubble-user-text);
@@ -260,15 +370,39 @@
   color: var(--c-bubble-user-text);
   border-color: rgb(255 255 255 / 0.18);
 }
-.companion .c-bubble-text .code-content {
-  margin-top: 0.55em;
-  margin-bottom: 0.55em;
+.companion .c-bubble-text .code-content,
+.companion .code-content {
+  margin-top: 0.65em;
+  margin-bottom: 0.65em;
   border-radius: 14px;
   border: 0.5px solid var(--c-border);
-  background: var(--c-fill);
+  background: color-mix(in oklab, var(--c-surface) 70%, var(--c-fill));
+  color: var(--c-text);
+  box-shadow: inset 0 1px 0 var(--c-rim-soft);
+}
+.companion .code-content .code-header {
+  border-color: var(--c-border);
+  background: color-mix(in oklab, var(--c-fill) 74%, var(--c-surface));
+  color: var(--c-text-muted);
+}
+.companion .code-content .code-toolbar-btn {
+  color: var(--c-text-muted);
+}
+.companion .code-content .code-toolbar-btn:hover {
+  background: color-mix(in oklab, var(--c-surface) 75%, var(--c-fill));
   color: var(--c-text);
 }
-.companion .c-bubble-text .code-content pre {
+.companion .code-content .c-code-preview-btn {
+  background: var(--c-accent-soft);
+  color: var(--c-primary);
+  border: 0.5px solid color-mix(in oklab, var(--c-primary) 26%, transparent);
+}
+.companion .code-content .c-code-preview-btn:hover {
+  background: color-mix(in oklab, var(--c-primary) 18%, var(--c-accent-soft));
+  color: var(--c-primary);
+}
+.companion .c-bubble-text .code-content pre,
+.companion .code-content pre {
   margin: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -287,26 +421,40 @@
   color: var(--c-text);
 }
 .companion .c-bubble-text blockquote {
-  margin: 0.55em 0;
-  padding: 0.15em 0 0.15em 0.8em;
-  border-left: 2.5px solid var(--c-accent);
+  margin: 0.65em 0;
+  padding: 0.5em 0.9em;
+  border-left: 3px solid var(--c-primary);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in oklab, var(--c-accent-soft) 34%, var(--c-fill));
   color: var(--c-text-muted);
   font-style: normal;
 }
 .companion .c-bubble-user.c-bubble-text blockquote {
-  border-left-color: color-mix(in srgb, var(--c-bubble-user-text) 55%, transparent);
-  color: color-mix(in srgb, var(--c-bubble-user-text) 82%, transparent);
+  border-left-color: color-mix(in oklab, var(--c-bubble-user-text) 55%, transparent);
+  background: rgb(255 255 255 / 0.08);
+  color: color-mix(in oklab, var(--c-bubble-user-text) 82%, transparent);
 }
 .companion .c-bubble-text hr {
   margin: 0.75em 0;
   border: 0;
   border-top: 0.5px solid var(--c-border);
 }
-.companion .c-bubble-text [data-testid="markdown-data-table"] {
-  margin: 0.6em 0;
-  border-radius: 12px;
+.companion .c-bubble-text [data-testid="markdown-data-table"],
+.companion [data-testid="markdown-data-table"] {
+  margin: 0.65em 0;
+  border-radius: 14px;
   border: 0.5px solid var(--c-border);
-  background: color-mix(in srgb, var(--c-surface) 75%, var(--c-fill));
+  background: color-mix(in oklab, var(--c-surface) 78%, var(--c-fill));
+  box-shadow: inset 0 1px 0 var(--c-rim-soft);
+}
+.companion [data-testid="markdown-table-toolbar"] {
+  border-color: var(--c-border);
+  background: color-mix(in oklab, var(--c-fill) 72%, var(--c-surface));
+  color: var(--c-text-muted);
+}
+.companion [data-testid="markdown-table-toolbar"] button:hover {
+  background: color-mix(in oklab, var(--c-surface) 75%, var(--c-fill));
+  color: var(--c-text);
 }
 .companion .c-bubble-text [data-testid="markdown-data-table"]:focus-visible {
   outline: 2px solid var(--c-primary);
@@ -317,7 +465,7 @@
   color: var(--c-text);
 }
 .companion .c-bubble-text thead {
-  background: var(--c-fill);
+  background: color-mix(in oklab, var(--c-fill) 65%, var(--c-surface));
   color: var(--c-text-muted);
 }
 .companion .c-bubble-text th {
@@ -330,13 +478,13 @@
   color: var(--c-text);
 }
 .companion .c-bubble-text tbody tr:nth-child(even) {
-  background: color-mix(in srgb, var(--c-fill) 32%, transparent);
+  background: color-mix(in oklab, var(--c-fill) 32%, transparent);
 }
 .companion .c-bubble-text details {
   margin: 0.55em 0;
   border-radius: 12px;
   border: 0.5px solid var(--c-border);
-  background: color-mix(in srgb, var(--c-fill) 55%, transparent);
+  background: color-mix(in oklab, var(--c-fill) 55%, transparent);
 }
 .companion .c-bubble-text summary { color: var(--c-text); }
 
@@ -347,9 +495,9 @@
 }
 .companion .c-skeleton {
   background: linear-gradient(
-    90deg,
+    to right var(--in-oklab),
     var(--c-fill) 25%,
-    color-mix(in srgb, var(--c-surface) 65%, var(--c-fill)) 50%,
+    color-mix(in oklab, var(--c-surface) 65%, var(--c-fill)) 50%,
     var(--c-fill) 75%
   );
   background-size: 220% 100%;
@@ -471,6 +619,18 @@
 .companion .om-rise { animation: om-rise 0.18s ease-out; }
 @media (prefers-reduced-motion: reduce) {
   .companion .sheet-in, .companion .om-rise { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .companion .c-card-interactive,
+  .companion .c-card-interactive:hover,
+  .companion .c-card-interactive:active,
+  .companion .c-composer-shell,
+  .companion .c-disclosure,
+  .companion .c-pressable {
+    transition: none !important;
+    transform: none !important;
+    animation: none !important;
+  }
 }
 
 /* 动态: links in a post read as the companion color, not underlined. */
