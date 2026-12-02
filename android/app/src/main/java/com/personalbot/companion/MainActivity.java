@@ -34,6 +34,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -295,6 +296,24 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if ("system".equals(themeMode)) {
             applySystemBarTheme(themeMode, newConfig);
+        }
+        if (newConfig != null && web != null && isCompanion(currentUrl)) {
+            final boolean sysDark =
+                    (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            final String syncJs =
+                    "(function(d){try{var s=localStorage.getItem('nanobot-webui.theme');"
+                            + "if(s!=='light'&&s!=='dark'){"
+                            + "document.documentElement.classList.toggle('dark',d);"
+                            + "var m=document.querySelector('meta[name=\"theme-color\"]');"
+                            + "if(m){var c=m.getAttribute(d?'data-theme-color-dark':'data-theme-color-light');"
+                            + "if(c)m.setAttribute('content',c);}"
+                            + "window.dispatchEvent(new Event('companion-appearance'));"
+                            + "if(window.PersonalBotAndroid&&window.PersonalBotAndroid.setSystemBarTheme)"
+                            + "window.PersonalBotAndroid.setSystemBarTheme(d?'dark':'light');"
+                            + "}}catch(e){}})("
+                            + (sysDark ? "true" : "false")
+                            + ")";
+            web.evaluateJavascript(syncJs, null);
         }
     }
 
@@ -856,6 +875,16 @@ public class MainActivity extends Activity {
                     askForPhotos(true);
                 }
             });
+        }
+        if (web != null) {
+            web.evaluateJavascript(
+                    "if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()",
+                    null);
+            web.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(web.getWindowToken(), 0);
+            }
         }
         boolean canRead = MediaLibrary.canRead(this);
         attachSheet.show(canRead, themeMode);
