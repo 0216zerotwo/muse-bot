@@ -39,6 +39,20 @@ enum CompanionPalette {
     static var primaryText: Color {
         Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) : .white })
     }
+    /// 玻璃边缘的折射高光：浅色模式偏亮白，深色模式收敛，避免发灰。
+    static var rimHighlight: Color {
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.20) : UIColor(white: 1, alpha: 0.85) })
+    }
+    /// 柔和分层投影：浅色带一点暖棕，深色为更深的黑。
+    static var shadow: Color {
+        Color(uiColor: UIColor {
+            $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.42) : UIColor(red: 0.22, green: 0.13, blue: 0.08, alpha: 0.10)
+        })
+    }
+    /// 主题色的柔和底色（引用条、选中胶囊、图标底块）。
+    static var accentSoft: Color { primary.opacity(0.12) }
+    /// OKLCH 柔和绿：在线状态、完成态，不随头像主题色变化。
+    static var success: Color { fixed(light: (0.64, 0.13, 152), dark: (0.76, 0.13, 152)) }
 
     private typealias Step = (Double, Double, Double, Double)
     // Every view reads these on every redraw: the colours are worked out once per accent and kept.
@@ -48,6 +62,16 @@ enum CompanionPalette {
         let key = "\(light)|\(dark)"
         return cache.color(rgb: rgb, key: key) {
             makeToken(rgb: rgb, light: light, dark: dark)
+        }
+    }
+    /// A fixed OKLCH colour (lightness, chroma, hue) that ignores the avatar accent.
+    private static func fixed(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
+        // Keyed under the current accent too, so the shared cache is not flushed back and forth.
+        let rgb = UserDefaults.standard.array(forKey: "companion.palette.accent") as? [Double] ?? [0.8784, 0.4784, 0.2078]
+        return cache.color(rgb: rgb, key: "fixed|\(light)|\(dark)") {
+            let day = mapped(lightness: light.0, chroma: light.1, hue: light.2)
+            let night = mapped(lightness: dark.0, chroma: dark.1, hue: dark.2)
+            return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? night : day })
         }
     }
     private static func makeToken(rgb: [Double], light: Step, dark: Step) -> Color {
@@ -99,6 +123,7 @@ struct FloatingPanel: ViewModifier {
             .overlay(RoundedRectangle(cornerRadius: radius).fill(
                 LinearGradient(colors: [.white.opacity(0.09), .clear], startPoint: .top, endPoint: .bottom)).allowsHitTesting(false))
             .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(CompanionPalette.border).allowsHitTesting(false))
+            .modifier(SpecularRim(radius: radius, intensity: 0.8, style: .circular))
     }
 }
 
