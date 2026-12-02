@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -9,14 +19,20 @@ import {
   Copy,
   Download,
   Eye,
+  FileCode2,
+  FileText,
+  Globe,
   History,
+  Image as ImageIcon,
   Loader2,
   Maximize2,
   Minimize2,
   RotateCcw,
   Sparkles,
+  Workflow,
   WrapText,
   X,
+  type LucideIcon,
 } from "lucide-react";
 
 import { MarkdownText } from "@/components/MarkdownText";
@@ -50,7 +66,61 @@ const TYPE_BADGE: Record<ArtifactType, string> = {
   code: "代码",
 };
 
+/** 文件类型彩色微徽章：图标 + 低饱和底色，深浅色模式下都与正文混色保证可读。 */
+const TYPE_TONE: Record<ArtifactType, { hue: string; Icon: LucideIcon }> = {
+  html: { hue: "#e8590c", Icon: Globe },
+  svg: { hue: "#7c3aed", Icon: ImageIcon },
+  mermaid: { hue: "#0d9488", Icon: Workflow },
+  markdown: { hue: "#2563eb", Icon: FileText },
+  code: { hue: "#64748b", Icon: FileCode2 },
+};
+
+function toneStyle(hue: string) {
+  return {
+    background: `color-mix(in srgb, ${hue} 14%, transparent)`,
+    color: `color-mix(in srgb, ${hue} 82%, var(--c-text))`,
+  };
+}
+
 const PREVIEW_DEBOUNCE_MS = 250;
+
+/** 桌面分屏画布宽度（占聊天+画布总宽的百分比），可拖拽 / 键盘调节并持久化。 */
+export const ARTIFACT_WIDTH_STORAGE_KEY = "companion.artifact-width-pct";
+export const ARTIFACT_WIDTH_MIN_PCT = 32;
+export const ARTIFACT_WIDTH_MAX_PCT = 78;
+const ARTIFACT_WIDTH_STEP_PCT = 4;
+const ARTIFACT_WIDTH_DEFAULT_PCT = 46;
+const ARTIFACT_WIDTH_SPLIT_DEFAULT_PCT = 56;
+const ARTIFACT_WIDTH_EXPANDED_PCT = 72;
+
+function clampWidthPct(value: number): number {
+  return Math.min(ARTIFACT_WIDTH_MAX_PCT, Math.max(ARTIFACT_WIDTH_MIN_PCT, value));
+}
+
+function readStoredWidthPct(): number | null {
+  try {
+    const raw = window.localStorage.getItem(ARTIFACT_WIDTH_STORAGE_KEY);
+    if (raw === null) return null;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? clampWidthPct(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredWidthPct(value: number | null): void {
+  try {
+    if (value === null) window.localStorage.removeItem(ARTIFACT_WIDTH_STORAGE_KEY);
+    else window.localStorage.setItem(ARTIFACT_WIDTH_STORAGE_KEY, String(Math.round(value * 10) / 10));
+  } catch {
+    // 仅为本机偏好，存储不可用时静默降级。
+  }
+}
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+}
 
 type PaneMode = "preview" | "edit" | "split";
 
@@ -198,11 +268,14 @@ function ArtifactPreviewStage({
   title,
   code,
   isDark,
+  interactionLocked = false,
 }: {
   type: ArtifactType;
   title: string;
   code: string;
   isDark: boolean;
+  /** 拖拽调宽期间禁止 iframe 抢走指针事件。 */
+  interactionLocked?: boolean;
 }) {
   const htmlSrcDoc = useMemo(
     () => (type === "html" ? artifactHtmlDocument(code, isDark) : ""),
@@ -220,7 +293,10 @@ function ArtifactPreviewStage({
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         srcDoc={htmlSrcDoc}
-        className="h-full w-full rounded-2xl border border-om-border bg-white"
+        className={cn(
+          "h-full w-full rounded-2xl border border-om-border bg-white",
+          interactionLocked && "pointer-events-none select-none",
+        )}
       />
     );
   }
@@ -231,7 +307,10 @@ function ArtifactPreviewStage({
         sandbox=""
         referrerPolicy="no-referrer"
         srcDoc={svgSrcDoc}
-        className="h-full w-full rounded-2xl border border-om-border bg-transparent"
+        className={cn(
+          "h-full w-full rounded-2xl border border-om-border bg-transparent",
+          interactionLocked && "pointer-events-none select-none",
+        )}
       />
     );
   }
@@ -302,6 +381,11 @@ function ArtifactPaneContent({
   const [copied, setCopied] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
   const copyTimerRef = useRef<number | null>(null);
+  const [customWidthPct, setCustomWidthPct] = useState<number | null>(() => readStoredWidthPct());
+  const [resizing, setResizing] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startPct: number; containerWidth: number } | null>(null);
+  const saveShortcut = useMemo(() => (isApplePlatform() ? "⌘S" : "Ctrl S"), []);
 
   useEffect(
     () => () => {
@@ -442,6 +526,97 @@ function ArtifactPaneContent({
   const badgeText = artifact.type === "code" ? (artifact.language || "TEXT").toUpperCase() : TYPE_BADGE[artifact.type];
   const filename = downloadFilenameForCode(artifact.language, artifact.title);
   const effectiveMode: PaneMode = !canPreview ? "edit" : mode === "split" && !canSplit ? "preview" : mode;
+  const tone = TYPE_TONE[artifact.type];
+  const TypeIcon = tone.Icon;
+
+  // ── 分屏宽度：自定义宽度优先，否则按视图给默认值；「宽屏展开」是 72% 预设 ──
+  const baseWidthPct =
+    customWidthPct ?? (effectiveMode === "split" ? ARTIFACT_WIDTH_SPLIT_DEFAULT_PCT : ARTIFACT_WIDTH_DEFAULT_PCT);
+  const widthPct = expanded ? Math.max(ARTIFACT_WIDTH_EXPANDED_PCT, baseWidthPct) : baseWidthPct;
+
+  useEffect(() => {
+    if (resizing) return;
+    writeStoredWidthPct(customWidthPct);
+  }, [customWidthPct, resizing]);
+
+  useEffect(() => {
+    if (!resizing || typeof document === "undefined") return;
+    const { cursor, userSelect } = document.body.style;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = cursor;
+      document.body.style.userSelect = userSelect;
+    };
+  }, [resizing]);
+
+  const commitWidth = useCallback((next: number) => {
+    setCustomWidthPct(clampWidthPct(next));
+    setExpanded(false);
+  }, []);
+
+  const resetWidth = useCallback(() => {
+    dragRef.current = null;
+    setResizing(false);
+    setCustomWidthPct(null);
+    setExpanded(false);
+  }, []);
+
+  const handleResizeKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      let next: number | null = null;
+      // 分隔条位于画布左缘：向左移动 = 画布变宽，向右 = 变窄；Home/End 直达最小 / 最大值。
+      if (event.key === "ArrowLeft") next = widthPct + ARTIFACT_WIDTH_STEP_PCT;
+      else if (event.key === "ArrowRight") next = widthPct - ARTIFACT_WIDTH_STEP_PCT;
+      else if (event.key === "Home") next = ARTIFACT_WIDTH_MIN_PCT;
+      else if (event.key === "End") next = ARTIFACT_WIDTH_MAX_PCT;
+      if (next === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      commitWidth(next);
+    },
+    [commitWidth, widthPct],
+  );
+
+  const handleResizePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      const containerWidth = wrapperRef.current?.parentElement?.getBoundingClientRect().width ?? 0;
+      if (!containerWidth) return;
+      event.preventDefault();
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+        // 某些环境（如合成事件）不支持 pointer capture，拖拽仍可在热区内进行。
+      }
+      dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startPct: widthPct, containerWidth };
+      setResizing(true);
+    },
+    [widthPct],
+  );
+
+  const handleResizePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      commitWidth(drag.startPct + ((drag.startX - event.clientX) / drag.containerWidth) * 100);
+    },
+    [commitWidth],
+  );
+
+  const finishResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // 已自动释放。
+    }
+    setResizing(false);
+  }, []);
 
   const saveLabel =
     saveState.status === "saving"
@@ -453,6 +628,19 @@ function ArtifactPaneContent({
         : savedId
           ? "更新资源库"
           : "存入资源库";
+
+  const segmentButtonClass = (active: boolean) =>
+    cn(
+      "relative inline-flex min-h-8 items-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-[color,background-color,box-shadow] duration-200 motion-reduce:transition-none",
+      active ? "text-om-fg" : "c-muted hover:text-om-fg",
+    );
+  const segmentActiveStyle = {
+    background: "var(--c-segment-on)",
+    color: "var(--c-text)",
+    boxShadow: "0 1px 2px rgb(0 0 0 / 0.08), 0 3px 10px rgb(0 0 0 / 0.06), inset 0 1px 0 rgb(255 255 255 / 0.55)",
+  };
+  const capsuleClass =
+    "c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full border border-om-border px-3 text-[12.5px] font-medium text-om-fg disabled:opacity-60";
 
   const inner = (
     <div
@@ -466,33 +654,51 @@ function ArtifactPaneContent({
       className={cn(
         "c-glass-panel flex min-h-0 flex-col overflow-hidden border border-om-border text-om-fg outline-none",
         isDesktop
-          ? "h-full w-full rounded-[24px] shadow-sm"
+          ? "h-full w-full rounded-[24px] shadow-[0_1px_2px_rgb(0_0_0/0.04),0_12px_40px_rgb(0_0_0/0.08)]"
           : "sheet-in relative h-[94dvh] w-full rounded-t-[28px] shadow-2xl",
       )}
     >
-      {/* Header */}
+      {/* Header：类型徽章 + 标题 + 已修改暖点 | 视图分段控制器 | 宽屏 / 关闭 */}
       <header
-        className="flex shrink-0 items-center gap-2 border-b border-om-border px-4 py-3"
+        className="flex shrink-0 items-center gap-2 border-b border-om-border px-3.5 py-2.5 sm:px-4"
         style={!isDesktop ? { paddingTop: "max(0.75rem, env(safe-area-inset-top))" } : undefined}
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span
-              className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tracking-wide"
-              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
-            >
-              {badgeText}
-            </span>
-            <h2 className="truncate text-[15px] font-semibold leading-tight">{artifact.title}</h2>
-            {isDirty && (
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px]"
+            style={toneStyle(tone.hue)}
+          >
+            <TypeIcon className="h-[18px] w-[18px]" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h2 className="truncate text-[15px] font-semibold leading-tight tracking-[-0.01em]">{artifact.title}</h2>
+              {isDirty && (
+                <span
+                  data-testid="artifact-dirty-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: "var(--c-accent)", boxShadow: "0 0 0 3px color-mix(in srgb, var(--c-accent) 22%, transparent)" }}
+                  />
+                  已修改
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight">
               <span
-                data-testid="artifact-dirty-badge"
-                className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={{ background: "var(--c-fill)", color: "var(--c-primary)" }}
+                data-testid="artifact-type-badge"
+                className="shrink-0 rounded-[6px] px-1.5 py-px font-semibold tracking-wide"
+                style={toneStyle(tone.hue)}
               >
-                已修改
+                {badgeText}
               </span>
-            )}
+              <span className="c-muted truncate">{effectiveMode === "split" ? "实时分屏" : effectiveMode === "edit" ? "源码编辑" : "实时预览"}</span>
+            </div>
           </div>
         </div>
 
@@ -500,8 +706,7 @@ function ArtifactPaneContent({
           <button
             type="button"
             onClick={handleRevert}
-            className="c-pressable inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium"
-            style={{ background: "var(--c-fill)" }}
+            className="c-pressable inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-om-border px-2.5 text-[12px] font-medium"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             还原
@@ -512,19 +717,17 @@ function ArtifactPaneContent({
           <div
             role="tablist"
             aria-label="画布视图切换"
-            className="inline-flex shrink-0 items-center rounded-full p-0.5"
-            style={{ background: "var(--c-segment)" }}
+            data-testid="artifact-mode-switch"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[13px] p-[3px]"
+            style={{ background: "var(--c-segment)", boxShadow: "inset 0 1px 2px rgb(0 0 0 / 0.06)" }}
           >
             <button
               type="button"
               role="tab"
               aria-selected={effectiveMode === "preview"}
               onClick={() => setMode("preview")}
-              className={cn(
-                "inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium transition-colors",
-                effectiveMode === "preview" ? "shadow-sm" : "c-muted",
-              )}
-              style={effectiveMode === "preview" ? { background: "var(--c-segment-on)", color: "var(--c-text)" } : undefined}
+              className={segmentButtonClass(effectiveMode === "preview")}
+              style={effectiveMode === "preview" ? segmentActiveStyle : undefined}
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               预览
@@ -534,11 +737,8 @@ function ArtifactPaneContent({
               role="tab"
               aria-selected={effectiveMode === "edit"}
               onClick={() => setMode("edit")}
-              className={cn(
-                "inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium transition-colors",
-                effectiveMode === "edit" ? "shadow-sm" : "c-muted",
-              )}
-              style={effectiveMode === "edit" ? { background: "var(--c-segment-on)", color: "var(--c-text)" } : undefined}
+              className={segmentButtonClass(effectiveMode === "edit")}
+              style={effectiveMode === "edit" ? segmentActiveStyle : undefined}
             >
               <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
               编辑
@@ -549,11 +749,8 @@ function ArtifactPaneContent({
                 role="tab"
                 aria-selected={effectiveMode === "split"}
                 onClick={() => setMode("split")}
-                className={cn(
-                  "inline-flex min-h-8 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium transition-colors",
-                  effectiveMode === "split" ? "shadow-sm" : "c-muted",
-                )}
-                style={effectiveMode === "split" ? { background: "var(--c-segment-on)", color: "var(--c-text)" } : undefined}
+                className={segmentButtonClass(effectiveMode === "split")}
+                style={effectiveMode === "split" ? segmentActiveStyle : undefined}
               >
                 <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
                 分屏
@@ -603,6 +800,7 @@ function ArtifactPaneContent({
                 title={artifact.title}
                 code={debouncedCode}
                 isDark={isDark}
+                interactionLocked={resizing}
               />
             </div>
           </div>
@@ -612,6 +810,7 @@ function ArtifactPaneContent({
             title={artifact.title}
             code={debouncedCode}
             isDark={isDark}
+            interactionLocked={resizing}
           />
         ) : (
           <LiveCodeEditor
@@ -621,6 +820,10 @@ function ArtifactPaneContent({
             wrap={wrapSource}
             onToggleWrap={() => setWrapSource((v) => !v)}
           />
+        )}
+        {resizing && (
+          // 拖拽期间覆盖整块画布，防止 iframe / 编辑器吞掉指针事件导致拖拽中断。
+          <div data-testid="artifact-drag-shield" aria-hidden="true" className="absolute inset-0 z-10 cursor-col-resize" />
         )}
       </div>
 
@@ -645,27 +848,17 @@ function ArtifactPaneContent({
         </div>
       )}
 
-      {/* Footer Actions */}
+      {/* Footer Actions：轻量图标胶囊 + 渐变主 CTA */}
       <footer
-        className="flex shrink-0 flex-wrap items-center gap-2 border-t border-om-border px-3 py-2.5"
+        className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-om-border px-3 py-2.5"
         style={!isDesktop ? { paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" } : undefined}
       >
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium"
-          style={{ background: "var(--c-fill)" }}
-        >
+        <button type="button" onClick={handleCopy} className={capsuleClass}>
           {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
           {copied ? "已复制" : "复制源码"}
         </button>
 
-        <button
-          type="button"
-          onClick={handleDownload}
-          className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium"
-          style={{ background: "var(--c-fill)" }}
-        >
+        <button type="button" onClick={handleDownload} className={capsuleClass}>
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
           下载
         </button>
@@ -674,11 +867,12 @@ function ArtifactPaneContent({
           type="button"
           disabled={saveState.status === "saving"}
           onClick={() => void handleSave()}
-          className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium disabled:opacity-60"
+          title={`保存到资源库（${saveShortcut}）`}
+          className={capsuleClass}
           style={
             saveState.status === "saved"
-              ? { background: "var(--c-accent-soft)", color: "var(--c-primary)" }
-              : { background: "var(--c-fill)" }
+              ? { background: "var(--c-accent-soft)", color: "var(--c-primary)", borderColor: "transparent" }
+              : undefined
           }
         >
           {saveState.status === "saving" ? (
@@ -689,15 +883,17 @@ function ArtifactPaneContent({
             <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           {saveLabel}
+          <kbd
+            aria-hidden="true"
+            data-testid="artifact-save-shortcut"
+            className="c-muted ml-0.5 hidden rounded-[6px] border border-om-border px-1 py-px font-sans text-[10.5px] font-medium leading-none sm:inline-block"
+          >
+            {saveShortcut}
+          </kbd>
         </button>
 
         {savedId && (
-          <button
-            type="button"
-            onClick={() => setHistoryOpen(true)}
-            className="c-pressable inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium"
-            style={{ background: "var(--c-fill)" }}
-          >
+          <button type="button" onClick={() => setHistoryOpen(true)} className={capsuleClass}>
             <History className="h-3.5 w-3.5" aria-hidden="true" />
             版本历史
           </button>
@@ -706,7 +902,11 @@ function ArtifactPaneContent({
         <button
           type="button"
           onClick={handleRefine}
-          className="c-primary ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold"
+          className="c-primary ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
+          style={{
+            background:
+              "linear-gradient(135deg, color-mix(in srgb, var(--c-accent) 88%, white) 0%, var(--c-primary) 100%)",
+          }}
         >
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           让伙伴继续完善
@@ -735,18 +935,50 @@ function ArtifactPaneContent({
   );
 
   if (isDesktop) {
+    const roundedWidth = Math.round(widthPct);
     return (
       <div
+        ref={wrapperRef}
         data-expanded={expanded ? "true" : "false"}
+        data-resizing={resizing ? "true" : "false"}
         className={cn(
-          "h-full shrink-0 p-3 pl-0 transition-[width] duration-200",
-          expanded
-            ? "w-[72%] min-w-[600px] max-w-[1160px]"
-            : effectiveMode === "split"
-              ? "w-[56%] min-w-[500px] max-w-[920px]"
-              : "w-[46%] min-w-[380px] max-w-[680px]",
+          "relative h-full min-w-[340px] shrink-0 p-3 pl-0",
+          !resizing && "transition-[width] duration-200 motion-reduce:transition-none",
         )}
+        style={{ width: `${widthPct}%` }}
       >
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整画布宽度"
+          aria-valuemin={ARTIFACT_WIDTH_MIN_PCT}
+          aria-valuemax={ARTIFACT_WIDTH_MAX_PCT}
+          aria-valuenow={roundedWidth}
+          aria-valuetext={`画布宽度 ${roundedWidth}%`}
+          tabIndex={0}
+          title="拖拽或用 ← → 调整画布宽度，双击复位"
+          data-testid="artifact-resize-handle"
+          data-dragging={resizing ? "true" : "false"}
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={finishResize}
+          onPointerCancel={finishResize}
+          onLostPointerCapture={finishResize}
+          onDoubleClick={resetWidth}
+          onKeyDown={handleResizeKeyDown}
+          className="group/resize absolute inset-y-3 left-0 z-20 flex w-3 -translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center outline-none"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "h-12 w-1 rounded-full transition-[height,background-color,opacity,box-shadow] duration-150 motion-reduce:transition-none",
+              resizing
+                ? "h-20 opacity-100"
+                : "opacity-45 group-hover/resize:h-16 group-hover/resize:opacity-90 group-focus-visible/resize:h-16 group-focus-visible/resize:!bg-[color:var(--c-primary)] group-focus-visible/resize:opacity-100 group-focus-visible/resize:shadow-[0_0_0_3px_color-mix(in_srgb,var(--c-primary)_30%,transparent)]",
+            )}
+            style={{ background: resizing ? "var(--c-primary)" : "var(--c-text-muted)" }}
+          />
+        </div>
         {inner}
       </div>
     );

@@ -91,7 +91,8 @@ export function MuseTabBar({
   const tabs = order ? order.map((id) => TABS.find((t) => t.id === id)!) : TABS;
   return (
     <nav aria-label="主导航" className="flex justify-center">
-      <ul className="c-float flex w-full max-w-[420px] items-center gap-0.5 rounded-full px-3.5 py-1.5">
+      {/* 单行浮丸：移动端仅图标；桌面端（sm:）扩宽并显示 20px 图标 + 12.5px 短标签，始终 < 12% 视口高度。 */}
+      <ul className="c-float flex w-full max-w-[420px] items-center gap-0.5 rounded-full px-2.5 py-1.5 sm:max-w-[560px] sm:gap-1 sm:px-2">
         {tabs.map((item) => {
           const active = tab === item.id;
           const badge = badges[item.id] ?? 0;
@@ -102,17 +103,34 @@ export function MuseTabBar({
                 onClick={() => onTab(item.id)}
                 aria-label={badge ? `${item.label}（${badge}）` : item.label}
                 aria-current={active ? "page" : undefined}
-                className={cn("flex h-[46px] w-full items-center justify-center", active ? "text-om-ink-fg" : "text-om-muted")}
+                title={item.label}
+                className={cn(
+                  "group/tab flex h-[46px] w-full items-center justify-center sm:h-11",
+                  active ? "text-om-ink-fg" : "text-om-muted hover:text-om-fg",
+                )}
               >
                 <span
                   className={cn(
-                    "relative flex h-[46px] w-full max-w-[60px] items-center justify-center rounded-full transition-colors duration-300 motion-reduce:transition-none",
-                    active && "bg-om-ink",
+                    "relative flex h-[46px] w-full max-w-[60px] items-center justify-center gap-1.5 rounded-full transition-[background-color,box-shadow,color] duration-300 motion-reduce:transition-none sm:h-10 sm:max-w-none sm:px-2.5",
+                    "[&>svg]:shrink-0 sm:[&>svg]:h-5 sm:[&>svg]:w-5",
+                    active
+                      ? "bg-om-ink shadow-[0_2px_10px_color-mix(in_srgb,var(--c-primary)_32%,transparent),inset_0_1px_0_rgb(255_255_255/0.25)]"
+                      : "sm:group-hover/tab:bg-[color:var(--c-fill)]",
                   )}
                 >
                   {item.icon(active)}
+                  <span
+                    data-testid="tabbar-label"
+                    aria-hidden="true"
+                    className={cn(
+                      "hidden truncate text-[12.5px] leading-none sm:inline",
+                      active ? "font-semibold" : "font-medium",
+                    )}
+                  >
+                    {SHORT_LABEL[item.id] ?? item.label}
+                  </span>
                   {badge > 0 && (
-                    <span className="absolute right-2.5 top-1 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-om-danger px-1 text-[10px] font-bold text-white">
+                    <span className="absolute right-2.5 top-1 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-om-danger px-1 text-[10px] font-bold text-white sm:-right-0.5 sm:-top-1">
                       {badge}
                     </span>
                   )}
@@ -125,6 +143,9 @@ export function MuseTabBar({
     </nav>
   );
 }
+
+/** 桌面图文浮丸里的短标签（「主要聊天」太长，收敛为「聊天」）。 */
+const SHORT_LABEL: Partial<Record<MuseTab, string>> = { chat: "聊天" };
 
 type Pane = 0 | 1 | 2 | 3;
 

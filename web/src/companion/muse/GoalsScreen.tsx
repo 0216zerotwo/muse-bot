@@ -247,6 +247,8 @@ export function GoalsScreen({
         </section>
       )}
 
+      {loaded && goals.length > 0 && <GoalStatsBar tracked={tracked} finished={finished.length} />}
+
       <SectionHeader label="在跟进" dot />
       {loadError && !loaded ? (
         <div className="mx-4 mb-3 flex items-center gap-3 rounded-3xl border border-om-border bg-om-surface-2 px-4 py-3.5" role="alert">
@@ -278,125 +280,139 @@ export function GoalsScreen({
           </button>
         </div>
       ) : (
-        tracked.map((g) => (
-          <GoalRow
-            key={g.id}
-            goal={g}
-            live={isGoalBeingWorkedOn(working, g)}
-            onOpen={() => setSelected(g.id)}
-            onToggle={() => void change(g, { done: !g.done })}
-          />
-        ))
+        <div className="flex flex-col gap-2.5 px-4 pb-1" data-testid="goals-tracked-list">
+          {tracked.map((g) => (
+            <GoalRow
+              key={g.id}
+              goal={g}
+              live={isGoalBeingWorkedOn(working, g)}
+              onOpen={() => setSelected(g.id)}
+              onToggle={() => void change(g, { done: !g.done })}
+            />
+          ))}
+        </div>
       )}
 
       {finished.length > 0 && (
         <>
-          <div className="h-1.5" />
+          <div className="h-3" />
           <SectionHeader label="已完成" />
-          {(allFinished ? finished : finished.slice(0, 2)).map((g) => (
-            <GoalRow key={g.id} goal={g} onOpen={() => setSelected(g.id)} onToggle={() => void change(g, { done: !g.done })} />
-          ))}
+          <div className="flex flex-col gap-2.5 px-4" data-testid="goals-finished-list">
+            {(allFinished ? finished : finished.slice(0, 2)).map((g) => (
+              <GoalRow key={g.id} goal={g} onOpen={() => setSelected(g.id)} onToggle={() => void change(g, { done: !g.done })} />
+            ))}
+          </div>
           {!allFinished && finished.length > 2 && (
-            <button type="button" onClick={() => setAllFinished(true)} className="px-5 py-2 text-[13.5px] font-medium text-om-accent">
+            <button type="button" onClick={() => setAllFinished(true)} className="min-h-10 px-5 py-2 text-[13.5px] font-medium text-om-accent">
               再看 {finished.length - 2} 个
             </button>
           )}
         </>
       )}
 
-      {/* 例行: everything that runs on its own (the one place for it). */}
-      <div className="h-1.5" />
+      {/* 例行: everything that runs on its own (the one place for it), gathered in one grouped card. */}
+      <div className="h-3" />
       <SectionHeader label="例行" />
-      <button type="button" onClick={() => setProactive(true)} className="flex w-full items-center gap-3 py-2 pl-5 pr-4 text-left">
-        <BellRing size={20} className="shrink-0 text-om-accent" aria-hidden="true" />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-semibold">早报与主动关心</span>
-          <span className="block truncate text-[12.5px] text-om-muted">{routinesShort(routines) ?? "…"}</span>
-        </span>
-        <ChevronRight size={18} className="shrink-0 text-om-muted" aria-hidden="true" />
-      </button>
-      {jobNotice && (
-        <div className="mx-5 my-1.5 flex items-center gap-2 rounded-2xl bg-om-surface-2 px-3.5 py-2 text-[12.5px]" role="status">
-          <CheckCircle2 size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
-          <span className="min-w-0 flex-1">{jobNotice}</span>
-          <button type="button" onClick={() => setJobNotice(null)} className="shrink-0 text-[12px] text-om-muted">
-            知道了
-          </button>
-        </div>
-      )}
-      {jobs.length > 0 && (
-        <>
-          {jobs.map((job) => {
-            const isConfirmingDelete = confirmDeleteJobId === job.id;
-            const isRunning = runningJobId === job.id;
-            const isDeleting = deletingJobId === job.id;
-            return (
-              <div key={job.id} className="flex items-center gap-2.5 py-2 pl-5 pr-4">
-                <Zap size={20} className="shrink-0 text-om-accent" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[15px] font-semibold">{job.name}</div>
-                  <div className="truncate text-[12.5px] text-om-muted">
-                    {job.owner ? `${job.owner.emoji} ${job.owner.name} · ` : ""}
-                    {describeSchedule(job)}
-                    {job.enabled && job.state.next_run_at_ms ? ` · 下次 ${dayLabel(job.state.next_run_at_ms)}` : ""}
-                    {!job.enabled ? " · 已暂停" : ""}
+      <div className="c-card mx-4 overflow-hidden rounded-[20px]" data-testid="goals-routines-card">
+        <button
+          type="button"
+          onClick={() => setProactive(true)}
+          className="c-pressable flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left"
+        >
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-om-accent-soft text-om-accent" aria-hidden="true">
+            <BellRing size={18} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[15px] font-semibold">早报与主动关心</span>
+            <span className="block truncate text-[12.5px] text-om-muted">{routinesShort(routines) ?? "…"}</span>
+          </span>
+          <ChevronRight size={18} className="shrink-0 text-om-muted" aria-hidden="true" />
+        </button>
+        {jobNotice && (
+          <div className="mx-3 mb-2 flex items-center gap-2 rounded-2xl bg-om-surface-2 px-3.5 py-2 text-[12.5px]" role="status">
+            <CheckCircle2 size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
+            <span className="min-w-0 flex-1">{jobNotice}</span>
+            <button type="button" onClick={() => setJobNotice(null)} className="shrink-0 text-[12px] text-om-muted">
+              知道了
+            </button>
+          </div>
+        )}
+        {jobs.length > 0 && (
+          <>
+            {jobs.map((job) => {
+              const isConfirmingDelete = confirmDeleteJobId === job.id;
+              const isRunning = runningJobId === job.id;
+              const isDeleting = deletingJobId === job.id;
+              return (
+                <div key={job.id} className="flex items-center gap-2.5 border-t border-om-border px-4 py-2.5" data-testid="goals-routine-job">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-om-surface-2 text-om-accent" aria-hidden="true">
+                    <Zap size={18} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[15px] font-semibold">{job.name}</div>
+                    <div className="truncate text-[12.5px] text-om-muted">
+                      {job.owner ? `${job.owner.emoji} ${job.owner.name} · ` : ""}
+                      {describeSchedule(job)}
+                      {job.enabled && job.state.next_run_at_ms ? ` · 下次 ${dayLabel(job.state.next_run_at_ms)}` : ""}
+                      {!job.enabled ? " · 已暂停" : ""}
+                    </div>
                   </div>
+                  {isConfirmingDelete ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => setConfirmDeleteJobId(null)}
+                        className="rounded-full bg-om-surface-2 px-2.5 py-1 text-[12px] font-medium"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => void deleteJob(job)}
+                        className="rounded-full bg-om-danger px-2.5 py-1 text-[12px] font-semibold text-white disabled:opacity-50"
+                      >
+                        {isDeleting ? "删除中…" : "确认删除"}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={runningJobId !== null}
+                        onClick={() => void runJobNow(job)}
+                        aria-label={`立即运行 ${job.name}`}
+                        title="立即运行一次"
+                        className="inline-flex h-10 items-center gap-1 rounded-full bg-om-surface-2 px-3 text-[12px] font-medium text-om-accent disabled:opacity-50"
+                      >
+                        {isRunning ? (
+                          <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                        ) : (
+                          <Play size={12} aria-hidden="true" />
+                        )}
+                        {isRunning ? "运行中…" : "立即运行"}
+                      </button>
+                      <Switch checked={job.enabled} label={job.name} onChange={() => void toggleJob(job)} />
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteJobId(job.id)}
+                        aria-label={`删除例行任务 ${job.name}`}
+                        title="删除例行任务"
+                        className="grid h-10 w-10 place-items-center rounded-full text-om-muted hover:text-om-danger"
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
                 </div>
-                {isConfirmingDelete ? (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => setConfirmDeleteJobId(null)}
-                      className="rounded-full bg-om-surface-2 px-2.5 py-1 text-[12px] font-medium"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => void deleteJob(job)}
-                      className="rounded-full bg-om-danger px-2.5 py-1 text-[12px] font-semibold text-white disabled:opacity-50"
-                    >
-                      {isDeleting ? "删除中…" : "确认删除"}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={runningJobId !== null}
-                      onClick={() => void runJobNow(job)}
-                      aria-label={`立即运行 ${job.name}`}
-                      title="立即运行一次"
-                      className="inline-flex h-8 items-center gap-1 rounded-full bg-om-surface-2 px-2.5 text-[12px] font-medium text-om-accent disabled:opacity-50"
-                    >
-                      {isRunning ? (
-                        <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                      ) : (
-                        <Play size={12} aria-hidden="true" />
-                      )}
-                      {isRunning ? "运行中…" : "立即运行"}
-                    </button>
-                    <Switch checked={job.enabled} label={job.name} onChange={() => void toggleJob(job)} />
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteJobId(job.id)}
-                      aria-label={`删除例行任务 ${job.name}`}
-                      title="删除例行任务"
-                      className="grid h-8 w-8 place-items-center rounded-full text-om-muted hover:text-om-danger"
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </>
-      )}
-      <div className="px-5">
-        <TriggerList name={name} active={active} />
+              );
+            })}
+          </>
+        )}
+        <div className="border-t border-om-border px-4 empty:hidden">
+          <TriggerList name={name} active={active} />
+        </div>
       </div>
       <MuseSheet
         open={proactive}
@@ -410,23 +426,33 @@ export function GoalsScreen({
         <ProactivePanel />
       </MuseSheet>
 
-      <div className="mt-2.5 border-t border-om-border px-5 pb-1.5 pt-3.5">
+      {/* 定个新目标: 9 life areas as a 3×3 bento of tiles. */}
+      <div className="mt-5 px-5 pb-2.5">
         <h3 className="text-[17px] font-semibold">定个新目标</h3>
       </div>
-      {CATEGORIES.filter((c) => c.id !== "other").map((c) => (
-        <button
-          key={c.id}
-          type="button"
-          onClick={() => setSheetCategory(c)}
-          className="flex h-[50px] w-full items-center gap-3.5 pl-5 pr-2 text-left active:bg-om-surface-2"
-        >
-          <span className="text-om-fg">{c.icon({ size: 22 })}</span>
-          <span className="flex-1 text-[15px] font-medium">{c.label}</span>
-          <span className="flex h-10 w-10 items-center justify-center text-om-muted">
-            <Plus size={22} />
-          </span>
-        </button>
-      ))}
+      <div className="grid grid-cols-3 gap-2 px-4" data-testid="goal-category-grid">
+        {CATEGORIES.filter((c) => c.id !== "other").map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onClick={() => setSheetCategory(c)}
+            aria-label={`定一个${c.label}方面的目标`}
+            data-testid={`goal-category-tile-${c.id}`}
+            className="c-card c-card-interactive c-pressable relative flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-[18px] px-2 py-3 transition duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transform-none motion-reduce:transition-none"
+          >
+            <span className={cn("grid h-11 w-11 place-items-center rounded-2xl", c.tone)} aria-hidden="true">
+              {c.icon({ size: 22 })}
+            </span>
+            <span className="text-[13.5px] font-medium leading-none">{c.label}</span>
+            <span
+              className="absolute right-2 top-2 grid h-5 w-5 place-items-center rounded-full bg-om-surface-2 text-om-muted"
+              aria-hidden="true"
+            >
+              <Plus size={12} strokeWidth={2.5} />
+            </span>
+          </button>
+        ))}
+      </div>
 
       <GoalDetail
         goal={goal}
@@ -525,7 +551,38 @@ function progress(goal: Goal): { done: number; total: number } {
   return { done: goal.steps.filter((s) => s.status === "done").length, total: goal.steps.length };
 }
 
-/** One goal the way Muse lists it: a checkbox, the title, a two-line status, the cadence and progress. */
+/** A compact 3-cell bento on top of the page: how many are tracked, their average progress, how many are done. */
+function GoalStatsBar({ tracked, finished }: { tracked: Goal[]; finished: number }) {
+  const ratios = tracked.filter((g) => g.steps.length > 0).map((g) => progress(g).done / progress(g).total);
+  const average = ratios.length ? Math.round((ratios.reduce((sum, r) => sum + r, 0) / ratios.length) * 100) : 0;
+  const cells: Array<{ id: string; label: string; value: string; accent?: boolean }> = [
+    { id: "tracking", label: "跟进中", value: String(tracked.length) },
+    { id: "progress", label: "平均进度", value: `${average}%`, accent: true },
+    { id: "done", label: "已完成", value: String(finished) },
+  ];
+  return (
+    <div className="grid grid-cols-3 gap-2 px-4 pb-3" data-testid="goals-stats-bar">
+      {cells.map((cell) => (
+        <div
+          key={cell.id}
+          data-testid={`goals-stat-${cell.id}`}
+          className="c-card flex min-w-0 flex-col justify-center rounded-[18px] px-3 py-2.5"
+          style={cell.accent ? { background: "var(--c-accent-soft)" } : undefined}
+        >
+          <span
+            className="text-[22px] font-bold leading-tight tabular-nums"
+            style={cell.accent ? { color: "var(--c-primary)" } : undefined}
+          >
+            {cell.value}
+          </span>
+          <span className="mt-0.5 truncate text-[12px] font-medium text-om-muted">{cell.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One goal as a progress card: a checkbox, its area, the title, the next step, a full-width progress bar and the cadence. */
 function GoalRow({
   goal,
   live = false,
@@ -544,40 +601,67 @@ function GoalRow({
   const subtitle = next ? `下一步：${next.text}` : "";
   const cadence = goal.paused ? "已暂停" : goal.done ? "已完成" : goal.checkin ? `${describeCadence(goal.checkin)}问你` : "不定期跟进";
   return (
-    <div className="flex items-start pb-2.5 pl-[18px] pr-1 pt-2">
+    <div
+      data-testid="goal-card"
+      className={cn(
+        "c-card c-card-interactive flex items-start gap-1 rounded-[20px] p-4 pl-2.5 pr-1.5 transition duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:transform-none motion-reduce:transition-none",
+        (goal.done || goal.paused) && "opacity-80",
+      )}
+    >
       <button
         type="button"
         onClick={onToggle}
         aria-label={goal.done ? "标为没完成" : "标为完成"}
-        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center text-om-muted"
+        className={cn("-mt-1.5 grid h-10 w-10 shrink-0 place-items-center rounded-full", goal.done ? "text-emerald-500" : "text-om-muted")}
       >
         {goal.done ? <SquareCheck size={22} /> : <Square size={22} />}
       </button>
-      <button type="button" onClick={onOpen} className="ml-2.5 min-w-0 flex-1 pt-[3px] text-left">
-        <span className={cn("line-clamp-2 block text-[15px] font-semibold leading-snug", goal.done && "text-om-muted")}>{goal.title}</span>
-        {subtitle && !goal.done && <span className="mt-0.5 line-clamp-2 block text-[13px] leading-[18px] text-om-muted">{subtitle}</span>}
-        <span className="mt-0.5 flex items-center gap-2 text-[12px] text-om-muted">
-          {live && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-om-accent-soft px-2 py-0.5 text-[11px] font-semibold text-om-accent">
-              <Loader2 size={11} className="animate-spin" aria-hidden="true" /> 推进中
+      <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
+        {(goal.category || live) && (
+          <span className="mb-1.5 flex flex-wrap items-center gap-1.5">
+            <CategoryBadge id={goal.category} />
+            {live && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-om-accent-soft px-2 py-0.5 text-[11px] font-semibold text-om-accent">
+                <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> 推进中
+              </span>
+            )}
+          </span>
+        )}
+        <span className={cn("line-clamp-2 block text-[16px] font-semibold leading-snug", goal.done && "text-om-muted line-through decoration-1")}>{goal.title}</span>
+        {subtitle && !goal.done && <span className="mt-1 line-clamp-2 block text-[13px] leading-[18px] text-om-muted">{subtitle}</span>}
+        {total > 0 && !goal.done && (
+          <span className="mt-3 flex items-center gap-2.5" data-testid="goal-card-progress">
+            <span className="block h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-om-surface-2" aria-hidden="true">
+              <span
+                className={cn(
+                  "block h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none",
+                  !live && "bg-gradient-to-r from-emerald-400 to-emerald-500",
+                )}
+                style={{
+                  width: `${Math.max(pct, live ? 12 : 0)}%`,
+                  ...(live ? { background: "linear-gradient(90deg, var(--c-accent-soft), var(--c-primary))" } : {}),
+                }}
+              />
             </span>
-          )}
+            <span className="shrink-0 rounded-full bg-om-surface-2 px-2 py-0.5 text-[11.5px] font-semibold tabular-nums text-om-muted">
+              {doneSteps}/{total} 步
+            </span>
+          </span>
+        )}
+        <span className="mt-2 flex items-center gap-2 text-[12px] text-om-muted">
           <span className="truncate">
             {cadence}
             {due && !goal.done && !goal.paused ? ` · ${due}` : ""}
           </span>
-          {pct > 0 && !goal.done && <span className="shrink-0 font-medium text-emerald-600 dark:text-emerald-400">{pct}%</span>}
+          {pct > 0 && !goal.done && <span className="shrink-0 font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{pct}%</span>}
         </span>
-        {total > 0 && !goal.done && (
-          <span className="mt-1.5 block h-1.5 w-full max-w-[180px] overflow-hidden rounded-full bg-om-surface-2" aria-hidden="true">
-            <span
-              className={cn("block h-full rounded-full transition-[width] duration-300", live ? "bg-om-accent" : "bg-emerald-500")}
-              style={{ width: `${Math.max(pct, live ? 12 : 0)}%` }}
-            />
-          </span>
-        )}
       </button>
-      <button type="button" onClick={onOpen} aria-label={`「${goal.title}」详情`} className="flex h-10 w-10 shrink-0 items-center justify-center text-om-muted">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={`「${goal.title}」详情`}
+        className="-mt-1.5 grid h-10 w-10 shrink-0 place-items-center rounded-full text-om-muted"
+      >
         <MoreVertical size={20} />
       </button>
     </div>

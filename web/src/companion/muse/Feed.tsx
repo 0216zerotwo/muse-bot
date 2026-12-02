@@ -4,7 +4,7 @@
  * short read with its sources linked, maybe a picture, and ❤ · 讨论 · time · ⓘ. Ported in shape
  * from nanoMuse (vendor/nanomuse-web/web/src/screens/FeedScreen.tsx, GPL-3.0-or-later).
  */
-import { AlertCircle, Heart, Info, Loader2, MessageCircle, MessageSquarePlus, PenLine, Search, X } from "lucide-react";
+import { AlertCircle, Heart, Info, Loader2, MessageCircle, MessageSquarePlus, PenLine, Search, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { MarkdownText } from "@/components/MarkdownText";
@@ -24,6 +24,19 @@ const AREA_LABEL: Record<string, string> = {
   tech: "科技", ai: "AI", finance: "财经", news: "新闻", health: "健康", food: "美食", travel: "出行", learning: "学习",
   entertainment: "娱乐", sports: "体育", home: "家居", people: "人物", goals: "目标", other: "其他",
 };
+/** 话题胶囊的色相：低饱和底 + 与正文混色的前景，深浅色模式都可读。 */
+const AREA_HUE: Record<string, string> = {
+  tech: "#2563eb", ai: "#7c3aed", finance: "#059669", news: "#dc2626", health: "#16a34a", food: "#ea580c", travel: "#0891b2",
+  learning: "#ca8a04", entertainment: "#db2777", sports: "#65a30d", home: "#a16207", people: "#9333ea", goals: "#e11d48", other: "#64748b",
+};
+
+function areaTone(area: string) {
+  const hue = AREA_HUE[area] ?? AREA_HUE.other;
+  return {
+    background: `color-mix(in srgb, ${hue} 13%, transparent)`,
+    color: `color-mix(in srgb, ${hue} 80%, var(--c-text))`,
+  };
+}
 
 function normalizeTimestampMs(ts: unknown): number | null {
   if (ts === null || ts === undefined || typeof ts === "boolean") return null;
@@ -103,71 +116,102 @@ function PostCard({
   const body = String(post.body ?? "");
 
   return (
-    <article className="flex gap-3.5 px-4 pb-2 pt-5">
-      <span className="w-10 shrink-0 self-start pt-0.5" aria-hidden="true">
-        <EmojiIcon emoji={AREA_EMOJI[area] ?? "📝"} size={40} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <h3 className="text-[18px] font-bold leading-snug">{title}</h3>
-        <div className="feed-body mt-1 text-[16px] leading-relaxed">
-          <MarkdownText>{body}</MarkdownText>
-        </div>
-        {post.image && !imageHidden && (
+    <article
+      data-testid="feed-post-card"
+      className="c-card c-card-interactive group/post rounded-[22px] p-4 transition-transform duration-200 hover:-translate-y-0.5 motion-reduce:transform-none motion-reduce:transition-none sm:p-5"
+    >
+      <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+        <span
+          data-testid="feed-topic-pill"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full py-0.5 pl-1 pr-2.5 font-semibold"
+          style={areaTone(area)}
+        >
+          <span aria-hidden="true" className="grid h-5 w-5 place-items-center">
+            <EmojiIcon emoji={AREA_EMOJI[area] ?? "📝"} size={16} />
+          </span>
+          {AREA_LABEL[area] ?? "其他"}
+        </span>
+        <span className="c-muted truncate tabular-nums">{ago(post.ts)}</span>
+      </div>
+      <h3 className="mt-2.5 text-[17.5px] font-bold leading-snug tracking-[-0.01em]">{title}</h3>
+      <div className="feed-body mt-1.5 text-[15.5px] leading-[1.68]">
+        <MarkdownText>{body}</MarkdownText>
+      </div>
+      {post.image && !imageHidden && (
+        <button
+          type="button"
+          aria-label={`查看大图：${title}`}
+          onClick={() => {
+            if (!openViewer || !post.image) return;
+            openViewer(
+              [
+                {
+                  key: `feed:${post.id}`,
+                  kind: "image",
+                  url: post.image,
+                  name: `${title.slice(0, 32) || post.id}.jpg`,
+                  title,
+                  caption: AREA_LABEL[area] ?? "动态",
+                },
+              ],
+              0,
+            );
+          }}
+          className="mt-3.5 block w-full overflow-hidden rounded-2xl text-left focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+        >
+          <img
+            src={post.image}
+            alt={title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setImageHidden(true)}
+            className="aspect-[16/9] w-full object-cover transition-transform duration-500 ease-out group-hover/post:scale-[1.025] motion-reduce:transform-none motion-reduce:transition-none"
+            style={{ background: "var(--c-fill)" }}
+          />
+        </button>
+      )}
+      <div className="c-divider mt-3 flex items-center gap-1.5 border-t pt-2.5">
+        <button
+          type="button"
+          onClick={onLike}
+          aria-pressed={liked}
+          aria-label={liked ? "取消喜欢" : "喜欢"}
+          className="c-pressable grid h-9 min-w-9 place-items-center rounded-full px-2.5 transition-colors"
+          style={
+            liked
+              ? { background: "color-mix(in srgb, var(--c-primary) 13%, transparent)", color: "var(--c-primary)" }
+              : { background: "var(--c-fill)" }
+          }
+        >
+          <Heart className="h-[18px] w-[18px]" strokeWidth={1.9} fill={liked ? "var(--c-primary)" : "none"} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={onDiscuss}
+          className="c-pressable flex h-9 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium"
+          style={{ background: "var(--c-fill)" }}
+        >
+          <MessageCircle className="h-[17px] w-[17px]" strokeWidth={1.9} aria-hidden="true" /> 讨论
+        </button>
+        {onDiscussInSideChat && (
           <button
             type="button"
-            aria-label={`查看大图：${title}`}
-            onClick={() => {
-              if (!openViewer || !post.image) return;
-              openViewer(
-                [
-                  {
-                    key: `feed:${post.id}`,
-                    kind: "image",
-                    url: post.image,
-                    name: `${title.slice(0, 32) || post.id}.jpg`,
-                    title,
-                    caption: AREA_LABEL[area] ?? "动态",
-                  },
-                ],
-                0,
-              );
-            }}
-            className="mt-3 block w-full overflow-hidden rounded-2xl text-left focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+            onClick={onDiscussInSideChat}
+            aria-label={`新开旁聊深聊：${title}`}
+            className="c-pressable c-muted flex h-9 items-center gap-1 rounded-full px-2.5 text-[13px] hover:text-om-fg"
           >
-            <img
-              src={post.image}
-              alt={title}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setImageHidden(true)}
-              className="aspect-[16/9] w-full object-cover"
-              style={{ background: "var(--c-fill)" }}
-            />
+            <MessageSquarePlus className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+            旁聊深聊
           </button>
         )}
-        <div className="-ml-2 mt-2 flex items-center gap-0.5">
-          <button type="button" onClick={onLike} aria-pressed={liked} aria-label={liked ? "取消喜欢" : "喜欢"} className="c-pressable grid h-10 w-10 place-items-center rounded-full">
-            <Heart className="h-[22px] w-[22px]" strokeWidth={1.8} fill={liked ? "var(--c-primary)" : "none"} style={liked ? { color: "var(--c-primary)" } : undefined} />
-          </button>
-          <button type="button" onClick={onDiscuss} className="c-pressable flex min-h-10 items-center gap-1.5 rounded-full px-2 text-[15px]">
-            <MessageCircle className="h-[22px] w-[22px]" strokeWidth={1.8} aria-hidden="true" /> 讨论
-          </button>
-          {onDiscussInSideChat && (
-            <button
-              type="button"
-              onClick={onDiscussInSideChat}
-              aria-label={`新开旁聊深聊：${title}`}
-              className="c-pressable c-muted flex min-h-10 items-center gap-1 rounded-full px-2 text-[13.5px]"
-            >
-              <MessageSquarePlus className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-              旁聊深聊
-            </button>
-          )}
-          <span className="c-muted ml-auto text-[15px]">{ago(post.ts)}</span>
-          <button type="button" onClick={onInfo} aria-label="关于这条动态" className="c-pressable grid h-10 w-10 place-items-center rounded-full">
-            <Info className="h-[22px] w-[22px]" strokeWidth={1.8} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onInfo}
+          aria-label="关于这条动态"
+          className="c-pressable c-muted ml-auto grid h-9 w-9 place-items-center rounded-full hover:text-om-fg"
+        >
+          <Info className="h-[18px] w-[18px]" strokeWidth={1.8} aria-hidden="true" />
+        </button>
       </div>
     </article>
   );
@@ -411,23 +455,43 @@ export function FeedScreen({
         <button
           type="button"
           onClick={onEditInstructions}
-          className="c-pressable c-divider c-muted mt-3 block w-full truncate rounded-full border px-5 py-3 text-left text-[16px]"
+          data-testid="feed-instructions-card"
+          className="c-glass-panel c-pressable mt-3 flex w-full items-center gap-3 rounded-[20px] px-3.5 py-3 text-left"
         >
-          {data?.instructions ?? "…"}
+          <span
+            aria-hidden="true"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-[12px]"
+            style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+          >
+            <Sparkles className="h-[18px] w-[18px]" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span aria-hidden="true" className="c-muted block text-[11.5px] font-semibold tracking-wide">
+              关注方向
+            </span>
+            <span className="block truncate text-[15px] leading-snug">{data?.instructions ?? "…"}</span>
+          </span>
+          <span
+            aria-hidden="true"
+            className="c-muted inline-flex shrink-0 items-center gap-1 rounded-full border border-om-border px-2.5 py-1 text-[12px] font-medium"
+          >
+            <PenLine className="h-3.5 w-3.5" />
+            编辑
+          </span>
         </button>
       </div>
 
       {posts.length > 0 && (
         <div className="flex flex-col gap-2 px-5 pb-2 pt-1">
           <div className="relative flex items-center">
-            <Search className="c-muted pointer-events-none absolute left-3.5 h-4 w-4" aria-hidden="true" />
+            <Search className="c-muted pointer-events-none absolute left-3.5 z-10 h-4 w-4" aria-hidden="true" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               aria-label="搜索动态"
               placeholder="搜索动态标题、正文或话题…"
-              className="c-card min-h-10 w-full rounded-full pl-9 pr-9 text-[14px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+              className="c-card min-h-10 w-full rounded-full pl-9 pr-9 text-[16px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)] sm:text-[14px]"
             />
             {query && (
               <button
@@ -556,11 +620,11 @@ export function FeedScreen({
             <section key={group.key}>
               <h3
                 data-testid="feed-day-heading"
-                className="c-muted px-5 pb-1 pt-3 text-[12.5px] font-semibold tracking-wide"
+                className="c-muted flex items-center gap-1.5 px-5 pb-2 pt-4 text-[12.5px] font-semibold tracking-wide"
               >
                 {group.label}
               </h3>
-              <ul className="c-divider divide-y">
+              <ul className="flex flex-col gap-3 px-4">
                 {group.items.map((post) => (
                   <li key={post.id}>
                     <PostCard

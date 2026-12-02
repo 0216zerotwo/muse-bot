@@ -7,8 +7,11 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  FileText,
   FolderOpen,
   Globe,
+  HardDrive,
+  Layers,
   Loader2,
   MessageSquareQuote,
   Pencil,
@@ -17,6 +20,7 @@ import {
   Trash2,
   Upload,
   X,
+  type LucideIcon,
 } from "lucide-react";
 
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -589,11 +593,11 @@ export function KnowledgeVault({
 
   return (
     <div className="flex flex-col gap-4 px-4 pb-4" data-testid="knowledge-vault">
-      {/* Stats Strip */}
-      <div className="grid grid-cols-3 gap-2" aria-label="知识库统计">
-        <StatCard label="文档数" value={String(payload?.stats.doc_count ?? 0)} />
-        <StatCard label="知识分块" value={String(payload?.stats.chunk_count ?? 0)} />
-        <StatCard label="总大小" value={fileSize(payload?.stats.total_bytes ?? 0)} />
+      {/* Stats Bento */}
+      <div className="grid grid-cols-3 gap-2" aria-label="知识库统计" data-testid="knowledge-stats-bento">
+        <StatCard icon={FileText} label="文档数" value={String(payload?.stats.doc_count ?? 0)} />
+        <StatCard icon={Layers} label="知识分块" value={String(payload?.stats.chunk_count ?? 0)} />
+        <StatCard icon={HardDrive} label="总大小" value={fileSize(payload?.stats.total_bytes ?? 0)} />
       </div>
 
       {/* Live FTS5 Search Box */}
@@ -604,7 +608,7 @@ export function KnowledgeVault({
         }}
         className="relative flex items-center"
       >
-        <Search className="c-muted pointer-events-none absolute left-3.5 h-4 w-4" aria-hidden="true" />
+        <Search className="c-muted pointer-events-none absolute left-3.5 z-10 h-4 w-4" aria-hidden="true" />
         <input
           type="search"
           value={query}
@@ -615,7 +619,7 @@ export function KnowledgeVault({
         />
         {searching ? (
           <Loader2
-            className="c-muted pointer-events-none absolute right-3.5 h-4 w-4 animate-spin motion-reduce:animate-none"
+            className="c-muted pointer-events-none absolute right-3.5 z-10 h-4 w-4 animate-spin motion-reduce:animate-none"
             aria-hidden="true"
           />
         ) : query ? (
@@ -691,113 +695,141 @@ export function KnowledgeVault({
           setDragging(false);
         }}
         onDrop={handleDrop}
-        className="c-card flex flex-col gap-2.5 rounded-2xl border-dashed p-3.5 transition-colors"
-        style={{
-          borderWidth: "1.5px",
-          borderStyle: "dashed",
-          borderColor: dragging ? "var(--c-primary)" : "var(--c-border)",
-          background: dragging ? "var(--c-accent-soft)" : undefined,
-        }}
+        className="c-card flex flex-col gap-3 rounded-[18px] p-3"
       >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-            className="c-primary inline-flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold disabled:opacity-50"
-          >
-            {uploading ? (
-              <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : (
-              <Upload className="h-4 w-4" aria-hidden="true" />
-            )}
-            {uploading ? "上传中…" : "上传文档入库"}
-          </button>
-
-          <input
-            type="text"
-            value={uploadCollection}
-            onChange={(e) => setUploadCollection(e.target.value)}
-            list="kb-collection-suggestions"
-            aria-label="目标分组"
-            placeholder={collection ? `分组：${collection}` : "分组（默认）"}
-            className="min-h-10 min-w-[120px] flex-1 rounded-full px-3.5 text-[13px] outline-none placeholder:opacity-60"
-            style={{ background: "var(--c-fill)" }}
-          />
-          <datalist id="kb-collection-suggestions">
-            {(payload?.collections ?? ["默认"]).map((col) => (
-              <option key={col} value={col} />
-            ))}
-          </datalist>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ACCEPTED_FILE_TYPES}
-            aria-label="选择要上传的知识库文档"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) void handleFilesUpload(e.target.files);
-            }}
-          />
-        </div>
-        <p className="c-muted text-[12px] leading-snug">
-          {dragging
-            ? "松开即可将文件导入知识库"
-            : "支持拖拽或点击上传 Markdown、PDF、Word、Excel、PPT、HTML 及常见代码文本（单文件上限 20 MB）"}
-        </p>
-
-        {/* Paste Web URL Ingest Row */}
-        <form
-          onSubmit={(e) => void handleUrlIngest(e)}
-          noValidate
-          data-testid="knowledge-url-form"
-          className="flex flex-col gap-2 border-t pt-2.5"
-          style={{ borderColor: "var(--c-border)" }}
+        {/* Upper: drag-and-drop / click upload area */}
+        <div
+          data-testid="knowledge-upload-area"
+          data-dragging={dragging ? "true" : "false"}
+          className="flex flex-col gap-3 rounded-[14px] p-3.5 transition-colors duration-200 motion-reduce:transition-none"
+          style={{
+            borderWidth: "1.5px",
+            borderStyle: "dashed",
+            borderColor: dragging ? "var(--c-primary)" : "var(--c-border)",
+            background: dragging ? "var(--c-accent-soft)" : undefined,
+          }}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex min-w-[200px] flex-[2] items-center">
-              <Globe className="c-muted pointer-events-none absolute left-3 h-3.5 w-3.5" aria-hidden="true" />
-              <input
-                type="url"
-                value={urlInput}
-                onChange={(e) => {
-                  setUrlInput(e.target.value);
-                  if (uploadError) setUploadError(null);
-                }}
-                disabled={ingestingUrl}
-                aria-label="粘贴网页链接入库"
-                placeholder="粘贴网页链接 https://… 一键抓取入库"
-                className="min-h-10 w-full rounded-full pl-8 pr-3 text-[13px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
-                style={{ background: "var(--c-fill)" }}
-              />
-            </div>
+          <div className="flex items-start gap-3">
+            <span
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl transition-transform duration-200 motion-reduce:transition-none ${
+                dragging ? "scale-110 motion-reduce:scale-100" : ""
+              }`}
+              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+              aria-hidden="true"
+            >
+              <Upload className="h-[18px] w-[18px]" />
+            </span>
+            <p className="c-muted min-w-0 flex-1 pt-0.5 text-[12px] leading-snug">
+              {dragging
+                ? "松开即可将文件导入知识库"
+                : "支持拖拽或点击上传 Markdown、PDF、Word、Excel、PPT、HTML 及常见代码文本（单文件上限 20 MB）"}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="c-primary inline-flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold disabled:opacity-50"
+            >
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Upload className="h-4 w-4" aria-hidden="true" />
+              )}
+              {uploading ? "上传中…" : "上传文档入库"}
+            </button>
+
             <input
               type="text"
-              value={urlTitle}
-              onChange={(e) => setUrlTitle(e.target.value)}
-              disabled={ingestingUrl}
-              aria-label="网页自定义标题"
-              placeholder="自定义标题（可选）"
-              className="min-h-10 min-w-[130px] flex-1 rounded-full px-3.5 text-[13px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+              value={uploadCollection}
+              onChange={(e) => setUploadCollection(e.target.value)}
+              list="kb-collection-suggestions"
+              aria-label="目标分组"
+              placeholder={collection ? `分组：${collection}` : "分组（默认）"}
+              className="min-h-10 min-w-[120px] flex-1 rounded-full px-3.5 text-[13px] outline-none placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
               style={{ background: "var(--c-fill)" }}
             />
-            <button
-              type="submit"
-              disabled={ingestingUrl || !urlInput.trim()}
-              className="c-pressable inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold disabled:opacity-45"
-              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
-            >
-              {ingestingUrl ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              ) : (
-                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {ingestingUrl ? "抓取中…" : "抓取网页"}
-            </button>
+            <datalist id="kb-collection-suggestions">
+              {(payload?.collections ?? ["默认"]).map((col) => (
+                <option key={col} value={col} />
+              ))}
+            </datalist>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_FILE_TYPES}
+              aria-label="选择要上传的知识库文档"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) void handleFilesUpload(e.target.files);
+              }}
+            />
           </div>
-        </form>
+        </div>
+
+        {/* Lower: paste web URL one-tap ingest box */}
+        <div
+          data-testid="knowledge-url-box"
+          className="flex flex-col gap-2.5 rounded-[14px] p-3"
+          style={{ background: "var(--c-fill)" }}
+        >
+          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+            <Globe className="h-3.5 w-3.5" style={{ color: "var(--c-primary)" }} aria-hidden="true" />
+            <span>网页一键抓取</span>
+            <span className="c-muted text-[11.5px] font-normal">· 自动解析正文并切分索引</span>
+          </div>
+          <form
+            onSubmit={(e) => void handleUrlIngest(e)}
+            noValidate
+            data-testid="knowledge-url-form"
+            className="flex flex-col gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex min-w-[200px] flex-[2] items-center">
+                <Globe className="c-muted pointer-events-none absolute left-3 h-3.5 w-3.5" aria-hidden="true" />
+                <input
+                  type="url"
+                  value={urlInput}
+                  onChange={(e) => {
+                    setUrlInput(e.target.value);
+                    if (uploadError) setUploadError(null);
+                  }}
+                  disabled={ingestingUrl}
+                  aria-label="粘贴网页链接入库"
+                  placeholder="粘贴网页链接 https://… 一键抓取入库"
+                  className="min-h-10 w-full rounded-full pl-8 pr-3 text-[13px] outline-none ring-1 ring-inset ring-[color:var(--c-border)] placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+                  style={{ background: "var(--c-surface)" }}
+                />
+              </div>
+              <input
+                type="text"
+                value={urlTitle}
+                onChange={(e) => setUrlTitle(e.target.value)}
+                disabled={ingestingUrl}
+                aria-label="网页自定义标题"
+                placeholder="自定义标题（可选）"
+                className="min-h-10 min-w-[130px] flex-1 rounded-full px-3.5 text-[13px] outline-none ring-1 ring-inset ring-[color:var(--c-border)] placeholder:opacity-60 focus-visible:outline-2 focus-visible:outline-[color:var(--c-primary)]"
+                style={{ background: "var(--c-surface)" }}
+              />
+              <button
+                type="submit"
+                disabled={ingestingUrl || !urlInput.trim()}
+                className="c-pressable inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold disabled:opacity-45"
+                style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+              >
+                {ingestingUrl ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                ) : (
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {ingestingUrl ? "抓取中…" : "抓取网页"}
+              </button>
+            </div>
+          </form>
+        </div>
 
         {uploadStatus && (
           <div className="flex items-center gap-2 rounded-xl px-3 py-2 text-[12.5px]" style={{ background: "var(--c-fill)" }} role="status">
@@ -906,7 +938,7 @@ export function KnowledgeVault({
             </p>
           </div>
         ) : (
-          <ul className="c-card overflow-hidden rounded-2xl">
+          <ul className="flex flex-col gap-2" data-testid="knowledge-doc-list">
             {payload.documents.map((doc) => {
               const isEditing = editingId === doc.id;
               const isConfirmingDelete = confirmDeleteId === doc.id;
@@ -914,8 +946,10 @@ export function KnowledgeVault({
               return (
                 <li
                   key={doc.id}
-                  className="border-b px-3.5 py-3 last:border-b-0"
-                  style={{ borderColor: "var(--c-border)" }}
+                  data-testid="knowledge-doc-card"
+                  className={`c-card c-card-interactive rounded-[18px] px-3.5 py-3 transition-transform duration-200 motion-reduce:transition-none ${
+                    isEditing ? "" : "hover:-translate-y-px active:translate-y-0 motion-reduce:hover:translate-y-0"
+                  }`}
                 >
                   {isEditing ? (
                     <form onSubmit={(e) => void submitEdit(e, doc.id)} className="flex flex-col gap-2">
@@ -1038,7 +1072,7 @@ export function KnowledgeVault({
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="c-pressable min-h-8 rounded-full px-2.5 text-[12px]"
+                                  className="c-pressable min-h-10 rounded-full px-3 text-[12px]"
                                   style={{ background: "var(--c-fill)" }}
                                 >
                                   取消
@@ -1047,7 +1081,7 @@ export function KnowledgeVault({
                                   type="button"
                                   disabled={isDeleting}
                                   onClick={() => void handleDelete(doc.id)}
-                                  className="min-h-8 rounded-full px-3 text-[12px] font-semibold text-white disabled:opacity-50"
+                                  className="min-h-10 rounded-full px-3.5 text-[12px] font-semibold text-white disabled:opacity-50"
                                   style={{ background: "var(--c-danger-fill)" }}
                                 >
                                   {isDeleting ? "删除中…" : "确认删除"}
@@ -1062,7 +1096,7 @@ export function KnowledgeVault({
                                     onClick={() => void handleRefreshWebDoc(doc)}
                                     aria-label={`重新抓取「${doc.title}」`}
                                     title="重新抓取同步最新网页内容"
-                                    className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:text-om-fg disabled:opacity-50"
+                                    className="c-pressable c-muted grid h-10 w-10 place-items-center rounded-full hover:text-om-fg disabled:opacity-50"
                                   >
                                     <RefreshCw
                                       className={`h-4 w-4 ${isRefreshing ? "animate-spin motion-reduce:animate-none" : ""}`}
@@ -1075,7 +1109,7 @@ export function KnowledgeVault({
                                   onClick={() => startEdit(doc)}
                                   aria-label={`编辑「${doc.title}」`}
                                   title="编辑标题与分组"
-                                  className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:text-om-fg"
+                                  className="c-pressable c-muted grid h-10 w-10 place-items-center rounded-full hover:text-om-fg"
                                 >
                                   <Pencil className="h-4 w-4" aria-hidden="true" />
                                 </button>
@@ -1087,7 +1121,7 @@ export function KnowledgeVault({
                                   }}
                                   aria-label={`删除「${doc.title}」`}
                                   title="删除文档"
-                                  className="c-pressable c-muted grid h-9 w-9 place-items-center rounded-full hover:c-danger"
+                                  className="c-pressable c-muted grid h-10 w-10 place-items-center rounded-full hover:c-danger"
                                 >
                                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                                 </button>
@@ -1348,11 +1382,23 @@ export function KnowledgeVault({
   );
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
+function StatCard({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) {
   return (
-    <div className="c-card flex flex-col items-center justify-center rounded-2xl px-3 py-2.5 text-center">
-      <span className="text-[17px] font-bold tabular-nums leading-tight">{value}</span>
-      <span className="c-muted mt-0.5 text-[11.5px]">{label}</span>
+    <div
+      className="c-card flex min-w-0 flex-col gap-2 rounded-[18px] px-3 py-3"
+      data-testid="knowledge-stat-card"
+    >
+      <span
+        className="grid h-7 w-7 place-items-center rounded-[9px]"
+        style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+        aria-hidden="true"
+      >
+        <Icon className="h-3.5 w-3.5" strokeWidth={2.1} />
+      </span>
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate text-[19px] font-bold tabular-nums leading-tight tracking-tight">{value}</span>
+        <span className="c-muted mt-0.5 truncate text-[11.5px]">{label}</span>
+      </div>
     </div>
   );
 }
@@ -1395,8 +1441,9 @@ function KnowledgeHitCard({
           seg.matched ? (
             <mark
               key={idx}
-              className="rounded px-0.5 font-semibold"
-              style={{ background: "var(--c-accent-soft)", color: "var(--c-primary)" }}
+              data-testid="knowledge-hit-mark"
+              className="rounded-[4px] px-0.5 font-semibold text-inherit [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"
+              style={{ background: "color-mix(in srgb, var(--c-accent) 28%, transparent)", color: "inherit" }}
             >
               {seg.text}
             </mark>
