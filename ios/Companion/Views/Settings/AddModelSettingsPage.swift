@@ -45,7 +45,7 @@ struct AddModelSettingsPage: View {
                     }
                 }.padding(20)
             }
-            .background(CompanionPalette.surface)
+            .background(AmbientBackdrop())
             .navigationTitle("添加\(kindLabel)模型").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) {
                 Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("关闭")
@@ -145,7 +145,7 @@ private struct AddModelVendorPage: View {
             }.padding(20)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(CompanionPalette.surface)
+        .background(AmbientBackdrop())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {

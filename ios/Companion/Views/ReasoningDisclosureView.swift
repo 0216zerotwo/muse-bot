@@ -9,6 +9,7 @@ struct ReasoningDisclosureView: View {
     let reasoning: String
     let streaming: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var copied = false
 
@@ -42,23 +43,22 @@ struct ReasoningDisclosureView: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 Haptics.selection()
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(GlassTokens.spring(reduceMotion: reduceMotion)) {
                     expanded.toggle()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    if streaming {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(CompanionPalette.primary)
-                    }
+                HStack(spacing: 8) {
+                    thinkingBadge
                     Text(headerTitle)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    Text("约 \(GlassTokens.approximateLength(cleanReasoning)) 字")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .accessibilityHidden(true)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -79,18 +79,52 @@ struct ReasoningDisclosureView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CompanionPalette.surface.opacity(0.72), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(CompanionPalette.surface.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(streaming ? CompanionPalette.primary.opacity(0.32) : CompanionPalette.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(CompanionPalette.border, lineWidth: 1)
+                .allowsHitTesting(false)
         )
+        .overlay { if streaming { thinkingRim } }
+        .specularRim(radius: 16, intensity: 0.5)
+    }
+
+    /// `brain.head.profile` in a small tinted tile (static: no spinner, no pulse).
+    private var thinkingBadge: some View {
+        Image(systemName: "brain.head.profile")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(CompanionPalette.primary)
+            .frame(width: 22, height: 22)
+            .background(CompanionPalette.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    /// While it thinks: a static angular highlight around the card (it does not rotate).
+    private var thinkingRim: some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(
+                AngularGradient(colors: [CompanionPalette.primary.opacity(0.75), CompanionPalette.primary.opacity(0.10),
+                                         CompanionPalette.primary.opacity(0.45), CompanionPalette.primary.opacity(0.10),
+                                         CompanionPalette.primary.opacity(0.75)],
+                                center: .center),
+                lineWidth: 1.2
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// The 2pt gradient guide on the left of the thinking text.
+    private var guideAxis: some View {
+        Capsule()
+            .fill(LinearGradient(colors: [CompanionPalette.primary.opacity(0.65), CompanionPalette.primary.opacity(0.08)],
+                                 startPoint: .top, endPoint: .bottom))
+            .frame(width: 2)
+            .accessibilityHidden(true)
     }
 
     private var streamingPreviewBody: some View {
         HStack(alignment: .top, spacing: 8) {
-            Rectangle()
-                .fill(CompanionPalette.primary.opacity(0.45))
-                .frame(width: 2)
+            guideAxis
             Text(previewText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -105,12 +139,17 @@ struct ReasoningDisclosureView: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
                 .overlay(CompanionPalette.border)
-            Text(cleanReasoning)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top, spacing: 10) {
+                guideAxis
+                Text(cleanReasoning)
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button {

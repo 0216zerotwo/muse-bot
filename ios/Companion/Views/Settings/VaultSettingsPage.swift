@@ -272,7 +272,7 @@ struct VaultSettingsPage: View {
                     .padding(20)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .background(CompanionPalette.surface)
+                .background(AmbientBackdrop())
                 .navigationTitle(which.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

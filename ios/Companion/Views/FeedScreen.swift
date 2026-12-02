@@ -22,6 +22,7 @@ struct FeedScreen: View {
     @State private var filter: FeedFilter = .all
     @State private var optimisticLikes: [String: Bool] = [:]
     @State private var inFlightLikes: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onChat: () -> Void = {}
 
     private var posts: [TabRecord] { TabRecords.items(resource.payload, key: "posts") }
@@ -118,8 +119,8 @@ struct FeedScreen: View {
                 Text(resource.payload["instructions"].nonemptyString ?? "设置动态版块说明")
                     .lineLimit(1).font(.system(size: 16)).foregroundStyle(.secondary)
                     .padding(.horizontal, 20).padding(.vertical, 13).frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(Capsule().stroke(CompanionPalette.border, lineWidth: 1))
-            }.buttonStyle(.plain).padding(.horizontal, 20).padding(.bottom, 10)
+                    .liquidSurface(radius: 23)
+            }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 10)
 
             if !allPosts.isEmpty {
                 searchAndFilterBar
@@ -139,7 +140,8 @@ struct FeedScreen: View {
             }
             ForEach(list) { post in
                 postRow(post, liked: likes.contains(post.id))
-                Divider().overlay(CompanionPalette.border)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
             }
         }
     }
@@ -166,8 +168,8 @@ struct FeedScreen: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 38)
-            .background(CompanionPalette.elevated, in: Capsule())
-            .padding(.horizontal, 20)
+            .liquidSurface(radius: 19)
+            .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -245,31 +247,72 @@ struct FeedScreen: View {
     }
 
     private func postRow(_ post: TabRecord, liked: Bool) -> some View {
-        HStack(alignment: .top, spacing: 13) {
-            EmojiIcon(emoji: Self.areaEmoji[post["area"].stringValue] ?? "📝", size: 40).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(post.title).font(.system(size: 18, weight: .bold))
-                Markdown(post["body"].stringValue).markdownTextStyle { FontSize(16) }
-                if let image = post["image"].nonemptyString {
-                    RemotePicture(path: image, baseURL: store.baseURL, maxPixel: 1_100).frame(maxHeight: 220).clipShape(RoundedRectangle(cornerRadius: 16))
-                }
-                HStack(spacing: 4) {
-                    Button { toggleLike(post, currentlyLiked: liked) } label: {
-                        Image(systemName: liked ? "heart.fill" : "heart")
-                            .font(.system(size: 22))
-                            .frame(width: 44, height: 44)
-                            .foregroundStyle(liked ? CompanionPalette.primary : Color.primary)
-                            .scaleEffect(liked ? 1.06 : 1.0)
-                            .animation(.spring(response: 0.22, dampingFraction: 0.6), value: liked)
-                    }
-                    .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
-                    Button { discuss(post) } label: { Label("讨论", systemImage: "bubble.left").font(.system(size: 15)).frame(minHeight: 44) }
-                    Spacer(minLength: 0)
-                    Text(TabRecords.ago(post["ts"])).font(.system(size: 13)).foregroundStyle(.secondary)
-                    Button { info = post } label: { Image(systemName: "info.circle").font(.system(size: 20)).frame(width: 44, height: 44) }.accessibilityLabel("关于这条动态")
-                }.buttonStyle(.plain)
+        let image = post["image"].nonemptyString
+        return VStack(alignment: .leading, spacing: 0) {
+            if let image {
+                postHero(image)
             }
-        }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 7)
+            VStack(alignment: .leading, spacing: 10) {
+                if image == nil {
+                    topicEyebrow(post["area"].nonemptyString ?? "other")
+                }
+                Text(post.title).font(.system(size: 19, weight: .bold))
+                Markdown(post["body"].stringValue).markdownTextStyle { FontSize(16) }
+                postActions(post, liked: liked)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidSurface(radius: 22)
+    }
+
+    /// 有配图时：16:9 顶部出血大图，只裁上方两个圆角。
+    private func postHero(_ image: String) -> some View {
+        Color.clear
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .overlay {
+                RemotePicture(path: image, baseURL: store.baseURL, maxPixel: 1_100)
+                    .scaledToFill()
+                    .allowsHitTesting(false)
+            }
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, bottomLeadingRadius: 0,
+                                              bottomTrailingRadius: 0, topTrailingRadius: 22,
+                                              style: .continuous))
+    }
+
+    /// 无配图时：话题彩色胶囊眉标（颜色按话题稳定哈希）。
+    private func topicEyebrow(_ area: String) -> some View {
+        let color = Color(hue: GlassTokens.hue(for: area), saturation: 0.55, brightness: 0.78)
+        let label = Self.areaLabel[area] ?? "其他"
+        let emoji = Self.areaEmoji[area] ?? "📝"
+        return Text("\(emoji) \(label)")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(color.opacity(0.22), lineWidth: 0.5))
+    }
+
+    private func postActions(_ post: TabRecord, liked: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button { toggleLike(post, currentlyLiked: liked) } label: {
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .font(.system(size: 22))
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(liked ? CompanionPalette.primary : Color.primary)
+                    .scaleEffect(liked ? 1.06 : 1.0)
+                    .animation(GlassTokens.spring(reduceMotion: reduceMotion), value: liked)
+            }
+            .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
+            Button { discuss(post) } label: { Label("讨论", systemImage: "bubble.left").font(.system(size: 15)).frame(minHeight: 44) }
+            Spacer(minLength: 0)
+            Text(TabRecords.ago(post["ts"])).font(.system(size: 13)).foregroundStyle(.secondary)
+            Button { info = post } label: { Image(systemName: "info.circle").font(.system(size: 20)).frame(width: 44, height: 44) }.accessibilityLabel("关于这条动态")
+        }.buttonStyle(.plain)
     }
 
     private func infoSheet(_ post: TabRecord) -> some View {

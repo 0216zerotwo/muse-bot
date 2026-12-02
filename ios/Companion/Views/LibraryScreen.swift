@@ -112,8 +112,7 @@ struct LibraryScreen: View {
             }.buttonStyle(.plain)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(CompanionPalette.border))
+        .liquidSurface(radius: 14)
         .padding(.horizontal, 16)
     }
 
@@ -295,7 +294,7 @@ struct LibraryScreen: View {
                                 }
                                 Text(FileKinds.subtitle(kind, pages: nil, bytes: item["size"].intValue)).font(.caption).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.padding(12).background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                        }.padding(12).liquidSurface(radius: 16)
                     }.buttonStyle(.plain).contextMenu { creationMenu(item) }.padding(.horizontal, 16)
                 }
             }
@@ -343,8 +342,7 @@ struct LibraryScreen: View {
                 .accessibilityLabel("导入文档或网页到知识库")
             }
             .padding(14)
-            .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(CompanionPalette.border))
+            .liquidSurface(radius: 18)
             .padding(.horizontal, 16)
 
             // Search bar
@@ -363,8 +361,7 @@ struct LibraryScreen: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 42)
-            .background(CompanionPalette.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(CompanionPalette.border))
+            .liquidSurface(radius: 21)
             .padding(.horizontal, 16)
 
             // Collection filter pills
@@ -485,8 +482,7 @@ struct LibraryScreen: View {
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(CompanionPalette.border))
+                    .liquidSurface(radius: 16)
                     .padding(.horizontal, 16)
                 }
             }
@@ -584,8 +580,7 @@ struct LibraryScreen: View {
                         .accessibilityLabel("更多操作：\(doc.title)")
                     }
                     .padding(12)
-                    .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(CompanionPalette.border))
+                    .liquidSurface(radius: 16)
                     .contextMenu {
                         Button("阅读全文分块", systemImage: "doc.text.magnifyingglass") {
                             readingDoc = doc

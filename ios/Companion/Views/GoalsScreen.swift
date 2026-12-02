@@ -111,7 +111,7 @@ struct GoalsScreen: View {
                 Image(systemName: "bell.badge").font(.title2).foregroundStyle(CompanionPalette.primary)
                 VStack(alignment: .leading, spacing: 4) { Text("早报与主动关心").font(.system(size: 16, weight: .semibold)); Text(routineSummary).font(.system(size: 13)).foregroundStyle(.secondary) }
                 Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
-            }.padding(.horizontal, 20).frame(minHeight: 58)
+            }.padding(.horizontal, 16).frame(minHeight: 58).liquidSurface(radius: 18).padding(.horizontal, 16)
         }.buttonStyle(.plain)
         if let error = routines.error { ResourceErrorView(message: error, retry: { Task { await routines.load("/api/webui/companion/routines", store: store) } }) }
         ForEach(visibleJobs) { job in
@@ -291,8 +291,8 @@ struct GoalsScreen: View {
                     }
                     if totalSteps > 0 {
                         HStack(spacing: 8) {
-                            ProgressView(value: progress)
-                                .tint(isDone ? Color.green : (isPaused ? Color.secondary : CompanionPalette.primary))
+                            GradientProgressBar(value: progress)
+                                .saturation(isPaused ? 0 : 1)
                                 .frame(maxWidth: 160)
                             Text("\(doneSteps)/\(totalSteps) 步")
                                 .font(.caption.monospacedDigit())
@@ -309,8 +309,11 @@ struct GoalsScreen: View {
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .padding(.leading, 6)
+        .padding(.trailing, 14)
+        .liquidSurface(radius: 20, tint: isDone ? CompanionPalette.success : nil)
+        .padding(.horizontal, 16)
     }
 
     private func jobRow(_ job: TabRecord) -> some View {
@@ -496,8 +499,7 @@ struct GoalsScreen: View {
             }
         }
         .padding(14)
-        .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(CompanionPalette.border))
+        .liquidSurface(radius: 18)
         .opacity(paused ? 0.72 : 1)
         .padding(.horizontal, 16)
     }

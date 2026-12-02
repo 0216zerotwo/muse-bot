@@ -14,6 +14,19 @@ enum CompanionTab: String, CaseIterable, Identifiable {
         case .library: return "square.grid.2x2"
         }
     }
+    /// The filled variant shown while the tab is selected.
+    var selectedIcon: String {
+        switch self {
+        case .chat: return "bubble.left.fill"
+        case .feed: return "newspaper.fill"
+        case .ideas: return "lightbulb.fill"
+        case .goals: return "checkmark.square.fill"
+        case .helpers: return "person.2.fill"
+        case .library: return "square.grid.2x2.fill"
+        }
+    }
+    /// The 10pt caption under the tab bar icon (the button's accessibility label stays `rawValue`).
+    var shortTitle: String { self == .chat ? "聊天" : rawValue }
 }
 
 @MainActor
@@ -50,6 +63,7 @@ struct CompanionRootView: View {
     @ObservedObject private var inbox = IntentInbox.shared
     @State private var accentRevision = 0
     @State private var feedPosts: [JSONValue] = []
+    @Namespace private var tabHighlight
     @AppStorage("companion.tab-order") private var savedOrder = ""
 
     private var order: [CompanionTab] {
@@ -228,7 +242,7 @@ struct CompanionRootView: View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 ZStack(alignment: .top) {
-                    CompanionPalette.background.ignoresSafeArea()
+                    AmbientBackdrop()
                     // (A new accent redraws this root view; screens pick the colours up as they redraw.)
                     screen
                         // While typing, the keyboard takes the tab bar's place (it would only crowd the chat).
@@ -245,7 +259,8 @@ struct CompanionRootView: View {
                         }).accessibilityHidden(true)
                 }
                 if menu {
-                    Color.black.opacity(0.55).ignoresSafeArea()
+                    Rectangle().fill(.ultraThinMaterial).overlay(Color.black.opacity(0.32)).ignoresSafeArea()
+                        .contentShape(Rectangle())
                         .onTapGesture { toggleMenu(false) }
                         .accessibilityLabel("关闭菜单").accessibilityAddTraits(.isButton)
                     SideMenu(selectedTab: $selectedTab, order: order, onReorder: saveOrder,
@@ -254,7 +269,7 @@ struct CompanionRootView: View {
                              onBookmarks: { toggleMenu(false); activeSheet = .bookmarks })
                         .frame(width: min(360, geometry.size.width * 0.82))
                         .frame(maxHeight: .infinity)
-                        .background(CompanionPalette.background.ignoresSafeArea())
+                        .background(SideMenuSurface())
                         .transition(.move(edge: .leading))
                 }
             }
@@ -292,13 +307,12 @@ struct CompanionRootView: View {
                     Button { activeSheet = .identity; Haptics.selection() } label: {
                         VStack(spacing: 2) {
                             Text(store.companionName).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                            HStack(spacing: 4) {
-                                if store.running { ProgressView().controlSize(.mini) }
+                            HStack(spacing: 5) {
+                                if store.connected || store.running { StatusDot(thinking: store.running, size: 6) }
                                 Text(statusLine).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
                             }
-                        }.padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(CompanionPalette.surface, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(CompanionPalette.border))
+                        }.padding(.horizontal, 14).padding(.vertical, 6)
+                            .liquidSurface(radius: 14, highlighted: store.running)
                     }.buttonStyle(.plain).accessibilityHidden(true)
                 }.frame(maxWidth: .infinity)
                 HStack(alignment: .top) {
@@ -313,10 +327,15 @@ struct CompanionRootView: View {
         }
         .frame(height: 174)
         .background {
-            LinearGradient(stops: [.init(color: CompanionPalette.background, location: 0),
-                                   .init(color: CompanionPalette.background.opacity(0.97), location: 0.74),
-                                   .init(color: CompanionPalette.background.opacity(0), location: 1)],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top)
+            // A glass edge: the chat blurs as it slides under the header, fading out towards the bottom.
+            Rectangle().fill(.regularMaterial)
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0),
+                                           .init(color: .black.opacity(0.9), location: 0.62),
+                                           .init(color: .black.opacity(0), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .ignoresSafeArea(edges: .top)
                 .allowsHitTesting(false)
         }
     }
@@ -337,7 +356,7 @@ struct CompanionRootView: View {
                         Image(systemName: "cpu")
                             .font(.system(size: 18, weight: .medium))
                             .frame(width: 44, height: 44)
-                            .modifier(FloatingPanel(radius: 22))
+                            .liquidSurface(radius: 22)
                         if hasCustomPreset {
                             Circle()
                                 .fill(CompanionPalette.primary)
@@ -396,7 +415,7 @@ struct CompanionRootView: View {
                         Image(systemName: store.currentChatID != store.mainChatID ? "slider.horizontal.3" : "ellipsis")
                             .font(.system(size: 20))
                             .frame(width: 44, height: 44)
-                            .modifier(FloatingPanel(radius: 22))
+                            .liquidSurface(radius: 22)
                         if hasInstructionsOrPinned {
                             Circle()
                                 .fill(CompanionPalette.primary)
@@ -484,37 +503,70 @@ struct CompanionRootView: View {
         }.padding(.horizontal, 16).padding(.top, 174)
     }
     private var tabBar: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(order) { tab in
-                Button { select(tab) } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: tab.icon).font(.system(size: 24, weight: .regular))
-                            .frame(maxWidth: .infinity).frame(height: 46)
-                            .foregroundStyle(selectedTab == tab ? CompanionPalette.primaryText : Color.secondary)
-                            .background(selectedTab == tab ? CompanionPalette.primary : .clear, in: Capsule())
-                        if tab == .feed && unread > 0 {
-                            Text(unread > 99 ? "99+" : "\(unread)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                                .padding(4).background(.red, in: Capsule()).offset(x: -2, y: -2)
-                        }
-                    }
-                }.buttonStyle(.plain).accessibilityLabel(tab.rawValue)
-                    .accessibilityValue(tab == .feed && unread > 0 ? "\(unread) 条未读" : "")
-                    .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+                tabButton(tab)
             }
-        }.padding(.horizontal, 12).padding(.vertical, 6)
-            .modifier(FloatingPanel(radius: 32))
+        }.padding(.horizontal, 8).padding(.vertical, 6)
+            .animation(GlassTokens.spring(reduceMotion: reduceMotion), value: selectedTab)
+            .liquidSurface(radius: 32)
+            .modifier(GlassGroup())
             .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 4)
             .background {
                 // Content fades out behind the bar instead of showing below it (as the web app).
                 LinearGradient(stops: [.init(color: CompanionPalette.background.opacity(0), location: 0),
-                                       .init(color: CompanionPalette.background, location: 0.45)],
+                                       .init(color: CompanionPalette.background.opacity(0.85), location: 0.55)],
                                startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
             }
     }
+    /// One tab: a filled icon over a 10pt caption, and the accent capsule that slides between tabs.
+    private func tabButton(_ tab: CompanionTab) -> some View {
+        let selected = selectedTab == tab
+        return Button { select(tab) } label: {
+            VStack(spacing: 2) {
+                Image(systemName: selected ? tab.selectedIcon : tab.icon)
+                    .font(.system(size: 20, weight: selected ? .semibold : .regular))
+                    .frame(height: 24)
+                Text(tab.shortTitle)
+                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(selected ? CompanionPalette.primary : Color.secondary)
+            .frame(maxWidth: .infinity).frame(height: 48)
+            .background { tabHighlightCapsule(selected) }
+            .overlay(alignment: .topTrailing) { tabUnreadBadge(tab) }
+            .contentShape(Capsule())
+        }.buttonStyle(.plain).accessibilityLabel(tab.rawValue)
+            .accessibilityValue(tab == .feed && unread > 0 ? "\(unread) 条未读" : "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    @ViewBuilder
+    private func tabHighlightCapsule(_ selected: Bool) -> some View {
+        if selected {
+            Capsule()
+                .fill(CompanionPalette.primary.opacity(0.16))
+                .overlay(Capsule().strokeBorder(CompanionPalette.rimHighlight.opacity(0.5), lineWidth: 0.5))
+                .matchedGeometryEffect(id: "tab-highlight", in: tabHighlight)
+        }
+    }
+    @ViewBuilder
+    private func tabUnreadBadge(_ tab: CompanionTab) -> some View {
+        if tab == .feed && unread > 0 {
+            GradientBadge(text: unread > 99 ? "99+" : "\(unread)").offset(x: -4, y: -2)
+        }
+    }
     private func roundButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 22)).frame(width: 44, height: 44).modifier(FloatingPanel(radius: 22)) }
-            .buttonStyle(.plain).accessibilityLabel(label)
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .liquidSurface(radius: 22)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
+        .accessibilityLabel(label)
     }
     private func select(_ tab: CompanionTab) {
         Haptics.selection(); selectedTab = tab
