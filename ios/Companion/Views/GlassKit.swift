@@ -255,7 +255,11 @@ struct GlassGroup: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) { content }
+            if let spacing {
+                GlassEffectContainer(spacing: spacing) { content }
+            } else {
+                GlassEffectContainer { content }
+            }
         } else {
             content
         }
