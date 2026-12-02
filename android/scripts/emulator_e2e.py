@@ -755,7 +755,7 @@ def run_e2e(
             time.sleep(1.0)
         pre_uimode_pids = list(alive_pids)
         adb.shell("cmd uimode night yes", timeout=15, check=True)
-        time.sleep(3.0)
+        time.sleep(5.0)
         night_pids = adb.wait_for_foreground(timeout_sec=10.0)
         dark_png_path = out_dir / "05-android-dark-mode.png"
         dark_png_bytes = adb.capture_screenshot(dark_png_path)

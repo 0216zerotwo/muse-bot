@@ -294,23 +294,26 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if ("system".equals(themeMode)) {
-            applySystemBarTheme(themeMode, newConfig);
-        }
-        if (newConfig != null && web != null && isCompanion(currentUrl)) {
-            final boolean sysDark =
-                    (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        if (newConfig == null) return;
+        final boolean sysDark =
+                (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        applySystemBarTheme(sysDark ? "dark" : "light", newConfig);
+        if (web != null) {
             final String syncJs =
                     "(function(d){try{var s=localStorage.getItem('nanobot-webui.theme');"
-                            + "if(s!=='light'&&s!=='dark'){"
+                            + "if(s==='light'||s==='dark'){"
+                            + "if(window.PersonalBotAndroid&&window.PersonalBotAndroid.setSystemBarTheme)"
+                            + "window.PersonalBotAndroid.setSystemBarTheme(s);"
+                            + "return;}"
+                            + "var apply=function(){"
                             + "document.documentElement.classList.toggle('dark',d);"
+                            + "if(document.documentElement.hasAttribute('data-theme'))"
+                            + "document.documentElement.setAttribute('data-theme',d?'dark':'light');"
                             + "var m=document.querySelector('meta[name=\"theme-color\"]');"
                             + "if(m){var c=m.getAttribute(d?'data-theme-color-dark':'data-theme-color-light');"
-                            + "if(c)m.setAttribute('content',c);}"
-                            + "window.dispatchEvent(new Event('companion-appearance'));"
-                            + "if(window.PersonalBotAndroid&&window.PersonalBotAndroid.setSystemBarTheme)"
-                            + "window.PersonalBotAndroid.setSystemBarTheme(d?'dark':'light');"
-                            + "}}catch(e){}})("
+                            + "if(c)m.setAttribute('content',c);}};"
+                            + "apply();setTimeout(apply,250);setTimeout(apply,800);"
+                            + "}catch(e){}})("
                             + (sysDark ? "true" : "false")
                             + ")";
             web.evaluateJavascript(syncJs, null);
