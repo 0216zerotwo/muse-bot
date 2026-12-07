@@ -621,7 +621,7 @@ class MuseDB:
 
     def search_messages(
         self, query: str, *, chat_id: str | None = None, session_id: str | None = None,
-        roles: Sequence[str] | None = None, limit: int = 20,
+        roles: Sequence[str] | None = None, limit: int = 20, chat_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Search active messages using FTS5 trigram (>=3 chars) + LIKE fallback (1-2 char CJK/short terms)."""
         cleaned = (query or "").strip()[:2048]
@@ -650,6 +650,10 @@ class MuseDB:
         if chat_id is not None:
             where.append("m.chat_id = ?")
             params.append(chat_id)
+        if chat_ids is not None:
+            # Bind the list as one value so large chat indexes do not hit SQLite's parameter limit.
+            where.append("m.chat_id IN (SELECT value FROM json_each(?))")
+            params.append(_json_dumps(list(chat_ids)))
         if session_id is not None:
             where.append("m.session_id = ?")
             params.append(session_id)
@@ -664,7 +668,6 @@ class MuseDB:
         cols = "m.id, m.session_id, m.chat_id, m.turn_id, m.role, m.content, m.created_at, s.source, s.model, s.started_at AS session_started"
         with self._lock:
             conn = self._require_conn()
-            rows: list[sqlite3.Row] = []
             if fts_terms:
                 match_expr = " ".join('"' + t.replace('"', '""') + '"' for t in fts_terms)
                 sql = (

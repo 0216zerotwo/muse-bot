@@ -1,10 +1,10 @@
 """查找聊天记录: the words in any of the user's chats, newest first, cards and helpers' work left out."""
 
-import tempfile
 import unittest
-from pathlib import Path
 
 from _loader import chat_store, load, temp_dir
+
+from muse.db import MuseDB
 
 
 class ChatSearchTest(unittest.TestCase):
@@ -60,6 +60,33 @@ class ChatSearchTest(unittest.TestCase):
         self.assertEqual(self.search.search(self.store, "poster-secret")["hits"], [])
         # Missing any token does not match.
         self.assertEqual(self.search.search(self.store, "周六 灵隐寺")["hits"], [])
+
+    def test_indexed_search_applies_chat_scope_before_the_limit(self):
+        text = "预算清单"
+        with MuseDB(temp_dir("companion-search-db-") / "muse.db") as db:
+            side_session = db.create_session(self.side)
+            main_session = db.create_session(self.main)
+            helper_session = db.create_session(self.helper)
+            db.append_message(side_session, self.side, "user", text, created_at=1)
+            db.append_message(main_session, self.main, "user", text, created_at=2)
+            # Fill the candidate batch with newer hits from the helper chat.
+            for created_at in range(3, 63):
+                db.append_message(helper_session, self.helper, "user", text, created_at=created_at)
+
+            scopes = (
+                ("all", self.main, True),
+                ("main", self.main, False),
+                ("sides", self.side, False),
+                ("helpers", self.helper, True),
+            )
+            for query in ("预算清单", "预算"):
+                for scope, expected_chat, expected_more in scopes:
+                    with self.subTest(query=query, scope=scope):
+                        found = self.search.search(
+                            self.store, query, main_chat=self.main, scope=scope, limit=1, db=db,
+                        )
+                        self.assertEqual([hit["chat_id"] for hit in found["hits"]], [expected_chat])
+                        self.assertEqual(found["more"], expected_more)
 
 
 if __name__ == "__main__":
