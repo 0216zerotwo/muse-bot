@@ -309,12 +309,10 @@ test("Dockerfile, VPS shell scripts, and host companion-pair.py enforce v2.0 inv
   assert.match(dockerfile, /HERMES_HOME=\/opt\/data/);
   assert.match(dockerfile, /CMD \["musebot", "serve"\]/);
 
-  // install.sh invariants (v2.0 runtime + dual .prev rollback + muse.db 0600)
+  // install.sh invariants (v2.0 runtime + rollback + muse.db 0600)
   assert.match(installSh, /command: \["musebot", "serve"\]/);
   assert.match(installSh, /docker build -t companion-hermes:next/);
   assert.match(installSh, /rollback_upgrade/);
-  assert.match(installSh, /docker-compose\.yml\.prev/);
-  assert.match(installSh, /plugins\/companion\.prev/);
   assert.match(installSh, /chmod 600 "\$DATA\/muse\.db"/);
   assert.match(installSh, /"\$DATA\/knowledge\.db"/);
   assert.match(installSh, /"\$DATA\/bookmarks\.db"/);
@@ -580,6 +578,16 @@ function setupUpgradeTestHarness(tmpDir) {
   writeExec("chown", '#!/usr/bin/env bash\nexit 0\n');
   writeExec("sleep", '#!/usr/bin/env bash\nexit 0\n');
   writeExec("python3", '#!/usr/bin/env bash\nexit 0\n');
+  writeExec("cp", [
+    '#!/usr/bin/env bash',
+    'target="${!#}"',
+    'if [[ -n "${FAKE_FAIL_COPY_DEST:-}" && "$target" == */"$FAKE_FAIL_COPY_DEST" ]]; then',
+    '  echo "simulated copy failure: $target" >&2',
+    '  exit 1',
+    'fi',
+    'exec /usr/bin/cp "$@"',
+    '',
+  ].join("\n"));
   writeExec(
     "curl",
     `#!/usr/bin/env bash
@@ -659,6 +667,7 @@ esac
     ".installed": "",
     "VERSION": "v1.1.0\n",
     "domain": "bot.example.com\n",
+    "Caddyfile": "bot.example.com {\n  reverse_proxy 127.0.0.1:8766\n}\n",
     "Dockerfile": "FROM debian:13-slim\nCMD [\"hermes\", \"gateway\", \"run\"]\n",
     "docker-compose.yml": [
       "services:",
@@ -709,14 +718,14 @@ esac
     FAKE_CURL_HEALTH_CODE: healthCode,
   });
 
-  const runWithFakeBin = (bash, scriptPath, scriptArgs, cwd, healthCode) =>
+  const runWithFakeBin = (bash, scriptPath, scriptArgs, cwd, healthCode, extraEnv = {}) =>
     childProcess.spawnSync(
       bash,
       ["-c", 'export PATH="$1:$PATH"; shift; exec bash "$@"', "_", toPosixPath(fakeBin), toPosixPath(scriptPath), ...scriptArgs],
       {
         cwd,
         encoding: "utf8",
-        env: makeEnv(healthCode),
+        env: { ...makeEnv(healthCode), ...extraEnv },
       }
     );
 
@@ -828,8 +837,10 @@ test("install.sh automatically rolls back v1.x -> v2.0 upgrade on /webui/bootstr
   const { dockerState, appDir, bundleDir, runWithFakeBin } = setupUpgradeTestHarness(tmp);
   const stateDbPath = path.join(appDir, "data", "state.db");
   const stateDbShaBefore = sha256File(stateDbPath);
+  const caddyfile = path.join(appDir, "Caddyfile");
+  const oldCaddyfile = fs.readFileSync(caddyfile, "utf8");
 
-  const res = runWithFakeBin(bash, path.join(bundleDir, "install.sh"), ["--yes"], bundleDir, "000");
+  const res = runWithFakeBin(bash, path.join(bundleDir, "install.sh"), ["--yes", "upgrade.example.invalid"], bundleDir, "000");
   assert.equal(res.status, 1, "Expected install.sh to exit non-zero after health-check failure");
   assert.match(res.stderr, /已自动回滚到上一版本/);
 
@@ -837,6 +848,8 @@ test("install.sh automatically rolls back v1.x -> v2.0 upgrade on /webui/bootstr
   const restoredCompose = fs.readFileSync(path.join(appDir, "docker-compose.yml"), "utf8");
   assert.match(restoredCompose, /command: \["hermes", "gateway", "run"\]/);
   assert.equal(fs.existsSync(path.join(appDir, "docker-compose.yml.prev")), false);
+  assert.equal(fs.readFileSync(path.join(appDir, "domain"), "utf8"), "bot.example.com\n");
+  assert.equal(fs.readFileSync(caddyfile, "utf8"), oldCaddyfile);
 
   assert.equal(
     fs.readFileSync(path.join(appDir, "data", "plugins", "companion", "plugin.yaml"), "utf8"),
@@ -868,6 +881,58 @@ test("install.sh automatically rolls back v1.x -> v2.0 upgrade on /webui/bootstr
   assert.equal(composeUps.length, 2, `Expected 2 compose-up calls (upgrade + rollback), got: ${events.join("; ")}`);
   assert.match(composeUps[0], /img=v2\.0\.0-img\|plugin=0\|.*command: \["musebot", "serve"\]/);
   assert.match(composeUps[1], /img=v1\.1\.0-img\|plugin=1\|.*command: \["hermes", "gateway", "run"\]/);
+});
+
+test("install.sh aborts before changing the live installation when an upgrade backup fails", (t) => {
+  const bash = findGitBash();
+  if (!bash) {
+    t.skip("Git Bash not found on this Windows machine");
+    return;
+  }
+
+  const tmp = makeTempDir("musebot-upgrade-backup-failure-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { dockerState, appDir, bundleDir, runWithFakeBin } = setupUpgradeTestHarness(tmp);
+  const res = runWithFakeBin(bash, path.join(bundleDir, "install.sh"), ["--yes"], bundleDir, "200", {
+    FAKE_FAIL_COPY_DEST: "companion-web.prev",
+  });
+
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(res.stderr, /simulated copy failure: .*companion-web\.prev/);
+  assert.equal(fs.existsSync(path.join(appDir, "hermes", "pyproject.toml")), true);
+  assert.equal(fs.existsSync(path.join(appDir, "data", "plugins", "companion", "plugin.yaml")), true);
+  assert.equal(fs.existsSync(path.join(appDir, "data", "companion-lib", "muse", "__init__.py")), true);
+  assert.equal(fs.readFileSync(path.join(dockerState, "images", "companion-hermes_latest"), "utf8").trim(), "v1.1.0-img");
+  assert.doesNotMatch(fs.readFileSync(path.join(dockerState, "events.log"), "utf8"), /^compose-up\|/m);
+});
+
+test("install.sh rolls back when copying upgrade files fails before container startup", (t) => {
+  const bash = findGitBash();
+  if (!bash) {
+    t.skip("Git Bash not found on this Windows machine");
+    return;
+  }
+
+  const tmp = makeTempDir("musebot-upgrade-copy-failure-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { dockerState, appDir, bundleDir, runWithFakeBin } = setupUpgradeTestHarness(tmp);
+  const stateDb = path.join(appDir, "data", "state.db");
+  const oldStateHash = sha256File(stateDb);
+  const res = runWithFakeBin(bash, path.join(bundleDir, "install.sh"), ["--yes"], bundleDir, "200", {
+    FAKE_FAIL_COPY_DEST: "companion-web.new",
+  });
+
+  assert.equal(res.status, 1, `Expected a failed upgrade.\n${res.stdout}\n${res.stderr}`);
+  assert.match(res.stderr, /simulated copy failure: .*companion-web\.new/);
+  assert.match(res.stderr, /已自动回滚到上一版本/);
+  assert.match(fs.readFileSync(path.join(appDir, "data", "companion-web", "companion.html"), "utf8"), /v1\.1\.0/);
+  assert.equal(fs.existsSync(path.join(appDir, "data", "plugins", "companion", "plugin.yaml")), true);
+  assert.equal(fs.existsSync(path.join(appDir, "muse")), false);
+  assert.equal(fs.existsSync(path.join(appDir, "data", "companion-web.new")), false);
+  assert.equal(fs.readFileSync(path.join(appDir, "VERSION"), "utf8").trim(), "v1.1.0");
+  assert.equal(fs.readFileSync(path.join(dockerState, "images", "companion-hermes_latest"), "utf8").trim(), "v1.1.0-img");
+  assert.equal(sha256File(stateDb), oldStateHash);
+  assert.doesNotMatch(fs.readFileSync(path.join(dockerState, "events.log"), "utf8"), /^compose-up\|/m);
 });
 
 test("GitHub Actions workflows pin action SHAs, drop checkout credentials, and enforce CI/release gates", () => {
