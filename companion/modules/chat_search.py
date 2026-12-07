@@ -246,7 +246,7 @@ def _search_musedb(
         found = list(
             conn_db.search_messages(
                 query,
-                chat_id=target_chat_id,
+                chat_ids=list(allowed),
                 roles=roles,
                 limit=fetch_limit,
             )
