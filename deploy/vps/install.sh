@@ -189,78 +189,78 @@ say "构建镜像（第一次要几分钟，会下载浏览器、Python 和语�
 printf 'data\ncaddy\n' > "$HERE/.dockerignore"
 docker build -t companion-hermes:next -f "$HERE/Dockerfile" "$HERE"
 
+STAGED_PATHS=("$APP/muse" "$APP/companion" "$APP/pyproject.toml" "$APP/uv.lock" "$DATA/companion-web")
+UPGRADE_PATHS=(
+  "${STAGED_PATHS[@]}"
+  "$APP/Dockerfile" "$APP/docker-compose.yml" "$APP/Caddyfile" "$APP/.dockerignore" "$APP/domain"
+  "$APP/VERSION" "$APP/LICENSE" "$APP/NOTICE"
+  "$APP/install.sh" "$APP/uninstall.sh" "$APP/README.md" "$APP/tools/companion-pair.py"
+)
+LEGACY_PATHS=("$APP/hermes" "$DATA/plugins/companion" "$DATA/companion-lib")
+SAVED_IMAGE=0
+IMAGE_REPLACED=0
+COMPOSE_ATTEMPTED=0
+
 cleanup_backups() {
-  rm -rf \
-    "$APP/hermes.prev" \
-    "$APP/muse.prev" \
-    "$APP/companion.prev" \
-    "$APP/pyproject.toml.prev" \
-    "$APP/uv.lock.prev" \
-    "$APP/Dockerfile.prev" \
-    "$APP/docker-compose.yml.prev" \
-    "$APP/VERSION.prev" \
-    "$APP/LICENSE.prev" \
-    "$APP/NOTICE.prev" \
-    "$DATA/plugins/companion.prev" \
-    "$DATA/companion-lib.prev" \
-    "$DATA/companion-web.prev"
+  local target
+  for target in "${UPGRADE_PATHS[@]}" "${LEGACY_PATHS[@]}"; do
+    rm -rf -- "$target.prev"
+  done
 }
 
 rollback_upgrade() {
-  warn "新版本未能正常启动，正在回滚到上一版本..."
-  if docker image inspect companion-hermes:prev >/dev/null 2>&1; then
-    docker tag companion-hermes:prev companion-hermes:latest
+  local target failed=0
+  warn "升级未完成，正在回滚到上一版本..."
+  if [ "$IMAGE_REPLACED" -eq 1 ]; then
+    if [ "$SAVED_IMAGE" -eq 1 ]; then
+      docker tag companion-hermes:prev companion-hermes:latest || failed=1
+    else
+      failed=1
+    fi
   fi
-  if [ -d "$APP/hermes.prev" ]; then
-    rm -rf "$APP/hermes" && mv "$APP/hermes.prev" "$APP/hermes"
+  for target in "${UPGRADE_PATHS[@]}"; do
+    if [ -e "$target.prev" ] || [ -L "$target.prev" ]; then
+      if [ "$target" = "$APP/Caddyfile" ] && [ ! -L "$target.prev" ]; then
+        # Restore in place so a running Caddy container also sees the restored bind mount.
+        cp -a -- "$target.prev" "$target" && rm -f -- "$target.prev" || failed=1
+      else
+        rm -rf -- "$target" && mv -- "$target.prev" "$target" || failed=1
+      fi
+    else
+      rm -rf -- "$target" || failed=1
+    fi
+  done
+  for target in "${LEGACY_PATHS[@]}"; do
+    if [ -e "$target.prev" ] || [ -L "$target.prev" ]; then
+      rm -rf -- "$target" && mv -- "$target.prev" "$target" || failed=1
+    fi
+  done
+  for target in "${STAGED_PATHS[@]}"; do
+    rm -rf -- "$target.new" || failed=1
+  done
+  if [ "$COMPOSE_ATTEMPTED" -eq 1 ] && [ "$failed" -eq 0 ]; then
+    (cd "$APP" && docker compose up -d --no-build) || failed=1
   fi
-  if [ -d "$APP/muse.prev" ]; then
-    rm -rf "$APP/muse" && mv "$APP/muse.prev" "$APP/muse"
+  [ "$failed" -eq 0 ]
+}
+
+rollback_on_exit() {
+  local status="$1"
+  if [ "$status" -eq 0 ]; then return; fi
+  if rollback_upgrade; then
+    warn "已自动回滚到上一版本" >&2
   else
-    rm -rf "$APP/muse"
+    warn "自动回滚未完成，请检查保留的 .prev 备份和 Docker 日志" >&2
   fi
-  if [ -d "$APP/companion.prev" ]; then
-    rm -rf "$APP/companion" && mv "$APP/companion.prev" "$APP/companion"
-  else
-    rm -rf "$APP/companion"
-  fi
-  if [ -f "$APP/pyproject.toml.prev" ]; then
-    mv -f "$APP/pyproject.toml.prev" "$APP/pyproject.toml"
-  else
-    rm -f "$APP/pyproject.toml"
-  fi
-  if [ -f "$APP/uv.lock.prev" ]; then
-    mv -f "$APP/uv.lock.prev" "$APP/uv.lock"
-  else
-    rm -f "$APP/uv.lock"
-  fi
-  if [ -f "$APP/Dockerfile.prev" ]; then
-    mv -f "$APP/Dockerfile.prev" "$APP/Dockerfile"
-  fi
-  if [ -f "$APP/docker-compose.yml.prev" ]; then
-    mv -f "$APP/docker-compose.yml.prev" "$APP/docker-compose.yml"
-  fi
-  if [ -f "$APP/VERSION.prev" ]; then
-    mv -f "$APP/VERSION.prev" "$APP/VERSION"
-  fi
-  if [ -f "$APP/LICENSE.prev" ]; then
-    mv -f "$APP/LICENSE.prev" "$APP/LICENSE"
-  fi
-  if [ -f "$APP/NOTICE.prev" ]; then
-    mv -f "$APP/NOTICE.prev" "$APP/NOTICE"
-  fi
-  if [ -d "$DATA/plugins/companion.prev" ]; then
-    mkdir -p "$DATA/plugins"
-    rm -rf "$DATA/plugins/companion" && mv "$DATA/plugins/companion.prev" "$DATA/plugins/companion"
-  fi
-  if [ -d "$DATA/companion-lib.prev" ]; then
-    rm -rf "$DATA/companion-lib" && mv "$DATA/companion-lib.prev" "$DATA/companion-lib"
-  fi
-  if [ -d "$DATA/companion-web.prev" ]; then
-    rm -rf "$DATA/companion-web" && mv "$DATA/companion-web.prev" "$DATA/companion-web"
-  fi
-  chown -R 10000:10000 "$DATA"
-  (cd "$APP" && docker compose up -d --no-build) || true
+  exit "$status"
+}
+
+install_directory() {
+  local source="$1" target="$2"
+  rm -rf -- "$target.new"
+  cp -r -- "$source" "$target.new"
+  rm -rf -- "$target"
+  mv -- "$target.new" "$target"
 }
 
 # ---------- 原子放置程序（数据目录保留） ----------
@@ -272,32 +272,34 @@ chmod 700 "$DATA"
 if [ "$UPGRADE" -eq 1 ]; then
   cleanup_backups
   if docker image inspect companion-hermes:latest >/dev/null 2>&1; then
-    docker tag companion-hermes:latest companion-hermes:prev || true
+    docker tag companion-hermes:latest companion-hermes:prev
+    SAVED_IMAGE=1
   fi
-  if [ -d "$APP/hermes" ]; then mv "$APP/hermes" "$APP/hermes.prev"; fi
-  if [ -d "$APP/muse" ]; then cp -a "$APP/muse" "$APP/muse.prev"; fi
-  if [ -d "$APP/companion" ]; then cp -a "$APP/companion" "$APP/companion.prev"; fi
-  if [ -f "$APP/pyproject.toml" ]; then cp -a "$APP/pyproject.toml" "$APP/pyproject.toml.prev"; fi
-  if [ -f "$APP/uv.lock" ]; then cp -a "$APP/uv.lock" "$APP/uv.lock.prev"; fi
-  if [ -f "$APP/Dockerfile" ]; then cp -a "$APP/Dockerfile" "$APP/Dockerfile.prev"; fi
-  if [ -f "$APP/docker-compose.yml" ]; then cp -a "$APP/docker-compose.yml" "$APP/docker-compose.yml.prev"; fi
-  if [ -f "$APP/VERSION" ]; then cp -a "$APP/VERSION" "$APP/VERSION.prev"; fi
-  if [ -f "$APP/LICENSE" ]; then cp -a "$APP/LICENSE" "$APP/LICENSE.prev"; fi
-  if [ -f "$APP/NOTICE" ]; then cp -a "$APP/NOTICE" "$APP/NOTICE.prev"; fi
-  if [ -d "$DATA/plugins/companion" ]; then mv "$DATA/plugins/companion" "$DATA/plugins/companion.prev"; fi
-  if [ -d "$DATA/companion-lib" ]; then mv "$DATA/companion-lib" "$DATA/companion-lib.prev"; fi
-  if [ -d "$DATA/companion-web" ]; then cp -a "$DATA/companion-web" "$DATA/companion-web.prev"; fi
+  # Finish every copy before moving legacy paths that the running container may still use.
+  for target in "${UPGRADE_PATHS[@]}"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then cp -a -- "$target" "$target.prev"; fi
+  done
+  trap 'rollback_on_exit "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  for target in "${LEGACY_PATHS[@]}"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then mv -- "$target" "$target.prev"; fi
+  done
 fi
 
 docker tag companion-hermes:next companion-hermes:latest
+IMAGE_REPLACED=1
 docker rmi companion-hermes:next >/dev/null 2>&1 || true
 
-rm -rf "$APP/muse.new" && cp -r "$HERE/muse" "$APP/muse.new" && rm -rf "$APP/muse" && mv "$APP/muse.new" "$APP/muse"
-rm -rf "$APP/companion.new" && cp -r "$HERE/companion" "$APP/companion.new" && rm -rf "$APP/companion" && mv "$APP/companion.new" "$APP/companion"
-cp "$HERE/pyproject.toml" "$APP/pyproject.toml.new" && mv -f "$APP/pyproject.toml.new" "$APP/pyproject.toml"
-cp "$HERE/uv.lock" "$APP/uv.lock.new" && mv -f "$APP/uv.lock.new" "$APP/uv.lock"
-rm -rf "$DATA/companion-web.new" && cp -r "$HERE/web" "$DATA/companion-web.new" && rm -rf "$DATA/companion-web" && mv "$DATA/companion-web.new" "$DATA/companion-web"
-mkdir -p "$APP/tools" && cp "$HERE/tools/companion-pair.py" "$APP/tools/"
+install_directory "$HERE/muse" "$APP/muse"
+install_directory "$HERE/companion" "$APP/companion"
+cp "$HERE/pyproject.toml" "$APP/pyproject.toml.new"
+mv -f "$APP/pyproject.toml.new" "$APP/pyproject.toml"
+cp "$HERE/uv.lock" "$APP/uv.lock.new"
+mv -f "$APP/uv.lock.new" "$APP/uv.lock"
+install_directory "$HERE/web" "$DATA/companion-web"
+mkdir -p "$APP/tools"
+cp "$HERE/tools/companion-pair.py" "$APP/tools/"
 cp "$HERE/install.sh" "$HERE/uninstall.sh" "$HERE/README.md" "$HERE/Dockerfile" "$APP/"
 if [ -f "$HERE/VERSION" ]; then cp "$HERE/VERSION" "$APP/VERSION"; fi
 if [ -f "$HERE/LICENSE" ]; then cp "$HERE/LICENSE" "$APP/LICENSE"; fi
@@ -404,12 +406,9 @@ COMPOSE
 # ---------- 启动并验证 ----------
 say "启动"
 cd "$APP"
+COMPOSE_ATTEMPTED=1
 if ! docker compose up -d --no-build; then
   docker logs companion --tail 80 >&2 || true
-  if [ "$UPGRADE" -eq 1 ]; then
-    rollback_upgrade
-    die "新版本容器启动失败，已自动回滚到上一版本"
-  fi
   die "伙伴容器启动失败。看日志：docker logs companion --tail 80"
 fi
 rm -f "$APP/.uninstalled"
@@ -427,12 +426,9 @@ for _ in $(seq 1 "$HEALTH_ATTEMPTS"); do
 done
 if [ "$STARTED" -ne 1 ]; then
   docker logs companion --tail 80 >&2 || true
-  if [ "$UPGRADE" -eq 1 ]; then
-    rollback_upgrade
-    die "新版本伙伴没有启动起来，已自动回滚到上一版本"
-  fi
   die "伙伴没有启动起来。看日志：docker logs companion --tail 80"
 fi
+trap - EXIT INT TERM
 cleanup_backups
 rm -rf "$DATA/companion-lib"
 if [ -f "$DATA/muse.db" ]; then chmod 600 "$DATA/muse.db"; fi
