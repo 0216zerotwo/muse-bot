@@ -1228,30 +1228,20 @@ def _preview_or_apply_bookmarks(
     if not apply:
         return len(valid), warnings
 
-    if mode == "replace" and bookmarks.bookmarks_db_path().is_file():
-        with bookmarks._open_db() as (conn, _):
-            with bookmarks._tx_on(conn):
-                conn.execute("DELETE FROM bookmarks")
-                conn.execute("DELETE FROM bookmarks_fts")
+    if not valid and (mode != "replace" or not bookmarks.bookmarks_db_path().is_file()):
+        return 0, warnings
 
     imported = 0
-    for item in valid:
-        try:
-            bookmarks.add_bookmark(
-                chat_id=item["chat_id"],
-                turn_id=item["turn_id"],
-                role=item["role"],
-                text=item["text"],
-                chat_title=item["chat_title"],
-                speaker=item["speaker"],
-                note=item["note"],
-                tags=item["tags"],
-                message_at_ms=item["message_at_ms"],
-                store=store,
-            )
-            imported += 1
-        except ValueError as exc:
-            warnings.append(f"收藏条目导入跳过：{exc}")
+    with bookmarks._open_db() as (conn, _), bookmarks._tx_on(conn):
+        if mode == "replace":
+            conn.execute("DELETE FROM bookmarks")
+            conn.execute("DELETE FROM bookmarks_fts")
+        for item in valid:
+            try:
+                bookmarks.add_bookmark(**item, store=store, connection=conn)
+                imported += 1
+            except ValueError as exc:
+                warnings.append(f"收藏条目导入跳过：{exc}")
     return imported, warnings
 
 
