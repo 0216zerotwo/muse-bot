@@ -605,6 +605,40 @@ class CronSubsystemTest(unittest.TestCase):
                 cron_jobs.resume_job(job["id"])
                 self.assertTrue(cron_jobs.get_job(job["id"])["enabled"])
 
+    def test_cron_create_preserves_unreadable_jobs_file(self):
+        with tempfile.TemporaryDirectory() as tmp, muse_home_override(tmp):
+            jobs_file = cron_jobs.get_jobs_file()
+            jobs_file.parent.mkdir(parents=True)
+            request = {"action": "create", "prompt": "提醒我喝水", "schedule": "every 25m"}
+
+            for contents in (b'{"jobs": [{"id": "saved-reminder"}]', b'{"jobs": "invalid"}'):
+                with self.subTest(contents=contents):
+                    jobs_file.write_bytes(contents)
+                    result = json.loads(_handle_cronjob_manage(request))
+                    self.assertEqual(jobs_file.read_bytes(), contents)
+                    self.assertFalse(result["success"])
+                    self.assertIn("cron/jobs.json", result["error"])
+
+            legacy = b'{"jobs": {"saved-reminder": {"prompt": "existing reminder"}}}'
+            jobs_file.write_bytes(legacy)
+            read_text = Path.read_text
+
+            def read_with_error(path, *args, **kwargs):
+                if path == jobs_file:
+                    raise PermissionError("simulated unreadable jobs file")
+                return read_text(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", read_with_error):
+                result = json.loads(_handle_cronjob_manage(request))
+            self.assertEqual(jobs_file.read_bytes(), legacy)
+            self.assertFalse(result["success"])
+            self.assertIn("cron/jobs.json", result["error"])
+
+            result = json.loads(_handle_cronjob_manage(request))
+            self.assertTrue(result["success"])
+            self.assertEqual(cron_jobs.get_job("saved-reminder")["prompt"], "existing reminder")
+            self.assertEqual(len(cron_jobs.list_jobs()), 2)
+
     def test_self_trigger_loopback_exemption_and_ssrf_enforcement(self):
         base = "http://127.0.0.1:8766"
         self.assertTrue(

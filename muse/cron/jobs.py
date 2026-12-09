@@ -312,25 +312,23 @@ def compute_next_run(schedule: dict[str, Any], last_run_at: Optional[str] = None
     return None
 
 
-def load_jobs() -> list[dict[str, Any]]:
-    """Load all jobs from ``<HOME>/cron/jobs.json``."""
-    jobs_file = get_jobs_file()
-    if not jobs_file.is_file():
-        return []
+def load_jobs(*, require_valid: bool = False) -> list[dict[str, Any]]:
+    """Load jobs, optionally rejecting a store that cannot be read or decoded."""
     try:
-        raw = json.loads(jobs_file.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        logger.warning("muse.cron: failed to read jobs.json (%s)", type(exc).__name__)
-        return []
-    if isinstance(raw, list):
-        return [j for j in raw if isinstance(j, dict)]
-    if isinstance(raw, dict):
-        items = raw.get("jobs")
+        raw = json.loads(get_jobs_file().read_text(encoding="utf-8-sig"))
+        items = raw.get("jobs") if isinstance(raw, dict) else raw
         if isinstance(items, list):
             return [j for j in items if isinstance(j, dict)]
         if isinstance(items, dict):
             return [{**v, "id": v.get("id") or k} for k, v in items.items() if isinstance(v, dict)]
-    return []
+        raise ValueError("invalid jobs.json structure")
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        logger.warning("muse.cron: failed to read jobs.json (%s)", type(exc).__name__)
+        if require_valid:
+            raise ValueError("无法读取定时任务文件 cron/jobs.json，请检查文件后重试") from exc
+        return []
 
 
 def save_jobs(jobs: list[dict[str, Any]]) -> None:
@@ -434,7 +432,7 @@ def create_job(
         job.setdefault(k, v)
 
     with _jobs_lock():
-        jobs = load_jobs()
+        jobs = load_jobs(require_valid=True)
         jobs.append(job)
         save_jobs(jobs)
     notify_scheduler_wake()
