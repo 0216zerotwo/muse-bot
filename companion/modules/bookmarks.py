@@ -734,8 +734,9 @@ def add_bookmark(
     message_at_ms: int | None = None,
     store: Any = None,
     home: Path | str | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
-    """Create or idempotently upsert a bookmark for `(chat_id, turn_id, role)`."""
+    """Upsert a bookmark for `(chat_id, turn_id, role)`, reusing an active transaction if supplied."""
     cid = _normalize_chat_id(chat_id)
     tid = _normalize_turn_id(turn_id)
     norm_role = _normalize_role(role, default="assistant")
@@ -757,8 +758,11 @@ def add_bookmark(
     if eff_msg_ms <= 0:
         eff_msg_ms = now_ms
 
-    with _open_db(home) as (conn, _):
-        with _tx_on(conn):
+    with contextlib.ExitStack() as stack:
+        if connection is None:
+            connection, _ = stack.enter_context(_open_db(home))
+        transaction = contextlib.nullcontext(connection) if connection.in_transaction else _tx_on(connection)
+        with transaction as conn:
             existing = conn.execute(
                 "SELECT rowid, * FROM bookmarks WHERE chat_id = ? AND turn_id = ? AND role = ?",
                 (cid, tid, norm_role),

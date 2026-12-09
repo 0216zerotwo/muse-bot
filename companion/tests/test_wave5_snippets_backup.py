@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import importlib
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -646,6 +647,48 @@ class ProfileBackupIsolationAndRestoreTest(unittest.TestCase):
             self.assertEqual(restored_routines["checkin_interval_h"], 4)
             self.assertFalse(dst_feed.payload()["daily"])
             self.assertEqual(dst_feed.payload()["time"], "09:15")
+
+    def test_replace_bookmarks_rolls_back_on_sqlite_error(self) -> None:
+        from companion.modules import bookmarks, profile_backup
+
+        with tempfile.TemporaryDirectory() as tmp, muse_home_override(tmp):
+            original = bookmarks.add_bookmark(
+                chat_id="example-chat", turn_id="original", text="原有项目笔记",
+            )
+            with bookmarks._open_db() as (conn, _):
+                conn.execute(
+                    "CREATE TRIGGER reject_second_bookmark BEFORE INSERT ON bookmarks "
+                    "WHEN new.turn_id = 'second' "
+                    "BEGIN SELECT RAISE(ABORT, 'simulated bookmark write failure'); END"
+                )
+
+            payload = {
+                "action": "apply",
+                "mode": "replace",
+                "data": {
+                    "schema": "musebot.profile.v1",
+                    "sections": {
+                        "bookmarks": [
+                            {"chat_id": "example-chat", "turn_id": "first", "text": "第一条新收藏"},
+                            {"chat_id": "example-chat", "turn_id": "second", "text": "第二条新收藏"},
+                        ],
+                    },
+                },
+            }
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "simulated bookmark write failure"):
+                profile_backup.import_profile(payload)
+
+            remaining = bookmarks.list_bookmarks()["bookmarks"]
+            self.assertEqual([item["id"] for item in remaining], [original["id"]])
+            with bookmarks._open_db() as (conn, _):
+                indexed = conn.execute("SELECT content FROM bookmarks_fts").fetchall()
+                self.assertEqual([row["content"] for row in indexed], ["原有项目笔记"])
+                conn.execute("DROP TRIGGER reject_second_bookmark")
+
+            result = profile_backup.import_profile(payload)
+            self.assertEqual(result["imported"]["bookmarks"], 2)
+            restored = bookmarks.list_bookmarks()["bookmarks"]
+            self.assertEqual({item["turn_id"] for item in restored}, {"first", "second"})
 
     def test_replace_mode_and_5mb_size_limit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, muse_home_override(tmp):
